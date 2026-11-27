@@ -1,14 +1,18 @@
 import {
+  BadRequestException,
   Body,
   Controller,
   Delete,
   HttpCode,
   Param,
+  PayloadTooLargeException,
   Patch,
   Post,
   Put,
+  Req,
   UseGuards,
 } from '@nestjs/common';
+import type { FastifyRequest } from 'fastify';
 import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
@@ -33,6 +37,10 @@ import {
   UpdateProductInput,
   UpdateSizeInput,
 } from './catalog.service';
+import {
+  ProductImageService,
+  StoredProductImage,
+} from './product-image.service';
 
 interface SetAvailabilityRequest {
   active: boolean;
@@ -58,13 +66,78 @@ interface SetPriceRequest {
 @UseGuards(RolesGuard)
 @Roles(UserRole.ADMIN)
 export class CatalogAdminController {
-  constructor(private readonly catalogService: CatalogService) {}
+  constructor(
+    private readonly catalogService: CatalogService,
+    private readonly productImageService: ProductImageService,
+  ) {}
 
   // --- Products ------------------------------------------------------
 
   @Post('products')
   createProduct(@Body() body: CreateProductInput): Promise<AdminProductDto> {
     return this.catalogService.createProduct(body);
+  }
+
+  /**
+   * `POST /admin/products/:id/image` (multipart, campo `file`). Sólo admin
+   * — a diferencia de `setAvailability`, acá no hay excepción para staff:
+   * la matriz de permisos del diseño deja la foto del producto como parte
+   * del ABM de catálogo completo, no del día a día de mostrador/cocina.
+   *
+   * Genera dos WebP (detalle 1200px, tarjeta 600px — ver
+   * `ProductImageService.store`) y los persiste en el producto mediante
+   * `catalogService.updateProduct`, que ya tira 404 si el id no existe.
+   */
+  @Post('products/:id/image')
+  async uploadProductImage(
+    @Param('id') id: string,
+    @Req() request: FastifyRequest,
+  ): Promise<StoredProductImage> {
+    const part = await request.file();
+    if (!part) {
+      throw new BadRequestException(
+        'Falta el archivo de la imagen (campo "file")',
+      );
+    }
+
+    // El límite de 8 MB ya se aplica en la capa de multipart
+    // (`registerUploadPlugins`), mientras se lee el stream: busboy corta la
+    // lectura ahí y marca `part.file.truncated`. Según la carrera entre el
+    // evento `limit` y el fin del stream, `toBuffer()` puede tirar
+    // `RequestFileTooLargeError` por su cuenta, o resolver con el buffer
+    // parcial sin tirar — por eso ambos casos se tratan acá como 413, sin
+    // confiar únicamente en que `toBuffer()` haya tirado. Lo que nunca se
+    // hace es comparar `buffer.length` contra un límite propio: la verdad
+    // de si se cortó viene siempre de busboy (`truncated`/el código de
+    // error de la librería), nunca de un chequeo manual después del hecho.
+    let buffer: Buffer;
+    try {
+      buffer = await part.toBuffer();
+    } catch (err) {
+      if (err instanceof Error && (err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') {
+        throw new PayloadTooLargeException(
+          'El archivo supera el límite de 8 MB',
+        );
+      }
+      throw err;
+    }
+    if (part.file.truncated) {
+      throw new PayloadTooLargeException(
+        'El archivo supera el límite de 8 MB',
+      );
+    }
+
+    const stored = await this.productImageService.store(
+      buffer,
+      part.mimetype,
+    );
+
+    await this.catalogService.updateProduct(id, {
+      imageUrl: stored.imageUrl,
+      imageThumbUrl: stored.imageThumbUrl,
+    });
+
+    return stored;
   }
 
   @Patch('products/:id')
