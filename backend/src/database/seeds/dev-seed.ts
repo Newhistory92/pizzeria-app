@@ -258,17 +258,28 @@ interface ZoneSeed {
 /**
  * Dos zonas reales de Gran San Juan (capital ~ -31.54,-68.54): "Capital -
  * Centro" cubre el microcentro y "Rivadavia" el departamento vecino al
- * oeste. Los rangos de longitud no se superponen (Centro: -68.540 a
- * -68.530; Rivadavia: -68.570 a -68.550), así que ambos polígonos son
+ * oeste. Los rangos de longitud no se superponen (Centro: -68.548 a
+ * -68.522; Rivadavia: -68.570 a -68.550), así que ambos polígonos son
  * disjuntos. El punto de prueba del brief (-31.537,-68.536) cae dentro de
  * "Capital - Centro".
+ *
+ * El polígono y la tarifa de "Capital - Centro" se eligieron a propósito
+ * para NO coincidir con los fixtures de `zones.e2e-spec.ts`/
+ * `zones-admin.e2e-spec.ts` (Task 11), que usan el mismo punto de prueba:
+ * esos tests crean su propia zona ahí mismo con tarifas de 50000 a 120000 y
+ * esperan que `/zones/resolve` (que siempre devuelve la zona MÁS BARATA
+ * entre las que cubren el punto) resuelva a SU zona. Una tarifa más barata
+ * acá competiría con esos tests si la semilla de desarrollo llega a
+ * correr en paralelo con ellos (worker concurrente de Jest, o datos de
+ * una corrida manual de `seed:dev` que quedaron en la base). Por eso esta
+ * tarifa es más cara que cualquiera de las que usan esos tests.
  */
 const ZONES: ZoneSeed[] = [
   {
     name: 'Capital - Centro',
     polygon:
-      'POLYGON((-68.540 -31.540, -68.540 -31.530, -68.530 -31.530, -68.530 -31.540, -68.540 -31.540))',
-    deliveryFeeCents: 70000,
+      'POLYGON((-68.548 -31.548, -68.548 -31.522, -68.522 -31.522, -68.522 -31.548, -68.548 -31.548))',
+    deliveryFeeCents: 160000,
     etaMinMinutes: 20,
     etaMaxMinutes: 35,
   },
@@ -276,7 +287,7 @@ const ZONES: ZoneSeed[] = [
     name: 'Rivadavia',
     polygon:
       'POLYGON((-68.570 -31.550, -68.570 -31.530, -68.550 -31.530, -68.550 -31.550, -68.570 -31.550))',
-    deliveryFeeCents: 110000,
+    deliveryFeeCents: 190000,
     etaMinMinutes: 30,
     etaMaxMinutes: 50,
   },
