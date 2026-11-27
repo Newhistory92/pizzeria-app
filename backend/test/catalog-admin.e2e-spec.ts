@@ -314,4 +314,220 @@ describe('ABM de catálogo para admin (e2e)', () => {
       });
     expect(res.status).toBe(400);
   });
+
+  // --- Task 9 bugfix: `UPDATE ... RETURNING` vía `dataSource.query()` cruda
+  // devuelve una tupla `[rows, rowCount]`, no las filas directamente (a
+  // diferencia de `INSERT`/`SELECT`). Estos tests ejercitan el endpoint HTTP
+  // real y aseveran el body de la respuesta, no sólo el status: así prueban
+  // que el campo actualizado realmente vuelve, no `undefined`.
+
+  it('PATCH /admin/sizes/:id devuelve el tamaño actualizado', async () => {
+    const sizeId = await seedSize('Chica bug test');
+
+    const res = await request(server)
+      .patch(`/admin/sizes/${sizeId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Chica renombrada', sortOrder: 7 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(sizeId);
+    expect(res.body.name).toBe('Chica renombrada');
+    expect(res.body.sortOrder).toBe(7);
+  });
+
+  it('PATCH /admin/sizes/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/sizes/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH /admin/crusts/:id devuelve la masa actualizada', async () => {
+    const crustRes = await request(server)
+      .post('/admin/crusts')
+      .set(auth(adminToken))
+      .send({ name: 'Masa bug test' });
+    expect(crustRes.status).toBe(201);
+    const crustId = crustRes.body.id as string;
+
+    const res = await request(server)
+      .patch(`/admin/crusts/${crustId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Masa renombrada' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(crustId);
+    expect(res.body.name).toBe('Masa renombrada');
+
+    await dataSource.query(`delete from crusts where id = $1`, [crustId]);
+  });
+
+  it('PATCH /admin/crusts/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/crusts/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH /admin/ingredients/:id devuelve el ingrediente actualizado', async () => {
+    const ingredientRes = await request(server)
+      .post('/admin/ingredients')
+      .set(auth(adminToken))
+      .send({
+        name: 'Ingrediente bug test',
+        unit: 'kg',
+        costPerUnitCents: 100000,
+      });
+    expect(ingredientRes.status).toBe(201);
+    const ingredientId = ingredientRes.body.id as string;
+
+    const res = await request(server)
+      .patch(`/admin/ingredients/${ingredientId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Ingrediente renombrado', costPerUnitCents: 250000 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(ingredientId);
+    expect(res.body.name).toBe('Ingrediente renombrado');
+    expect(res.body.costPerUnitCents).toBe(250000);
+
+    await dataSource.query(`delete from ingredients where id = $1`, [
+      ingredientId,
+    ]);
+  });
+
+  it('PATCH /admin/ingredients/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/ingredients/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH /admin/modifier-groups/:id devuelve el grupo actualizado', async () => {
+    const groupRes = await request(server)
+      .post('/admin/modifier-groups')
+      .set(auth(adminToken))
+      .send({ name: 'Grupo bug test', minSelect: 0, maxSelect: 1 });
+    expect(groupRes.status).toBe(201);
+    const groupId = groupRes.body.id as string;
+
+    const res = await request(server)
+      .patch(`/admin/modifier-groups/${groupId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Grupo renombrado', maxSelect: 3 });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(groupId);
+    expect(res.body.name).toBe('Grupo renombrado');
+    expect(res.body.maxSelect).toBe(3);
+
+    await dataSource.query(`delete from modifier_groups where id = $1`, [
+      groupId,
+    ]);
+  });
+
+  it('PATCH /admin/modifier-groups/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/modifier-groups/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH /admin/modifier-options/:id devuelve la opción actualizada', async () => {
+    const groupRes = await request(server)
+      .post('/admin/modifier-groups')
+      .set(auth(adminToken))
+      .send({ name: 'Grupo para opcion bug test', minSelect: 0, maxSelect: 1 });
+    expect(groupRes.status).toBe(201);
+    const groupId = groupRes.body.id as string;
+
+    const optionRes = await request(server)
+      .post('/admin/modifier-options')
+      .set(auth(adminToken))
+      .send({ modifierGroupId: groupId, name: 'Opcion bug test' });
+    expect(optionRes.status).toBe(201);
+    const optionId = optionRes.body.id as string;
+
+    const res = await request(server)
+      .patch(`/admin/modifier-options/${optionId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Opcion renombrada' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(optionId);
+    expect(res.body.name).toBe('Opcion renombrada');
+
+    await dataSource.query(`delete from modifier_options where id = $1`, [
+      optionId,
+    ]);
+    await dataSource.query(`delete from modifier_groups where id = $1`, [
+      groupId,
+    ]);
+  });
+
+  it('PATCH /admin/modifier-options/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/modifier-options/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('PATCH /admin/products/:id/availability con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/products/00000000-0000-0000-0000-000000000000/availability')
+      .set(auth(adminToken))
+      .send({ active: false });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/sizes/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/sizes/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/crusts/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/crusts/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/ingredients/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/ingredients/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/modifier-groups/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/modifier-groups/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/modifier-options/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/modifier-options/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
 });

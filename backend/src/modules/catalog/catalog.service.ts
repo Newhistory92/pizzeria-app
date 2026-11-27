@@ -743,11 +743,18 @@ export class CatalogService {
    * el resto del catálogo.
    */
   async setProductAvailability(id: string, active: boolean): Promise<void> {
-    const result = await this.dataSource.query(
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; tomar `result.length` directamente siempre
+    // da 2 (el tamaño de la tupla), nunca 0.
+    const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
       `update products set active = $2 where id = $1 returning id`,
       [id, active],
     );
-    if (result.length === 0) {
+    if (rows.length === 0) {
       throw new NotFoundException(`Producto ${id} no encontrado`);
     }
   }
@@ -784,7 +791,17 @@ export class CatalogService {
       return { id: row.id, name: row.name, sortOrder: row.sort_order };
     }
     values.push(id);
-    const rows = await this.dataSource.query(
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; tomar `rows[0]` sobre el resultado crudo da
+    // la sub-lista de filas, no la primera fila.
+    const [rows]: [
+      Array<{ id: string; name: string; sort_order: number }>,
+      number,
+    ] = await this.dataSource.query(
       `update sizes set ${sets.join(', ')} where id = $${idx}
        returning id, name, sort_order`,
       values,
@@ -822,12 +839,20 @@ export class CatalogService {
       if (!row) throw new NotFoundException(`Masa ${id} no encontrada`);
       return row;
     }
-    const [row] = await this.dataSource.query(
-      `update crusts set name = $2 where id = $1 returning id, name`,
-      [id, input.name],
-    );
-    if (!row) throw new NotFoundException(`Masa ${id} no encontrada`);
-    return row;
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; `const [row] = ...` sobre el resultado crudo
+    // asigna la sub-lista de filas a `row`, no la primera fila.
+    const [rows]: [Array<{ id: string; name: string }>, number] =
+      await this.dataSource.query(
+        `update crusts set name = $2 where id = $1 returning id, name`,
+        [id, input.name],
+      );
+    if (rows.length === 0) throw new NotFoundException(`Masa ${id} no encontrada`);
+    return rows[0];
   }
 
   async deleteCrust(id: string): Promise<void> {
@@ -910,7 +935,24 @@ export class CatalogService {
       return this.mapIngredientRow(row);
     }
     values.push(id);
-    const rows = await this.dataSource.query(
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; tomar `rows[0]` sobre el resultado crudo da
+    // la sub-lista de filas, no la primera fila.
+    const [rows]: [
+      Array<{
+        id: string;
+        name: string;
+        unit: string;
+        stock_quantity: string;
+        min_stock: string;
+        cost_per_unit_cents: number;
+      }>,
+      number,
+    ] = await this.dataSource.query(
       `update ingredients set ${sets.join(', ')} where id = $${idx}
        returning id, name, unit, stock_quantity, min_stock, cost_per_unit_cents`,
       values,
@@ -982,7 +1024,23 @@ export class CatalogService {
       return this.mapModifierGroupRow(row);
     }
     values.push(id);
-    const rows = await this.dataSource.query(
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; tomar `rows[0]` sobre el resultado crudo da
+    // la sub-lista de filas, no la primera fila.
+    const [rows]: [
+      Array<{
+        id: string;
+        product_id: string | null;
+        name: string;
+        min_select: number;
+        max_select: number;
+      }>,
+      number,
+    ] = await this.dataSource.query(
       `update modifier_groups set ${sets.join(', ')} where id = $${idx}
        returning id, product_id, name, min_select, max_select`,
       values,
@@ -1043,16 +1101,28 @@ export class CatalogService {
         name: row.name,
       };
     }
-    const [row] = await this.dataSource.query(
+    // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+    // filas directamente), el driver de Postgres de TypeORM envuelve el
+    // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+    // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+    // `case "UPDATE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+    // desestructurar esa tupla; `const [row] = ...` sobre el resultado crudo
+    // asigna la sub-lista de filas (siempre truthy, aunque esté vacía) a
+    // `row`, por lo que `!row` nunca detecta el caso "no encontrado".
+    const [rows]: [
+      Array<{ id: string; modifier_group_id: string; name: string }>,
+      number,
+    ] = await this.dataSource.query(
       `update modifier_options set name = $2 where id = $1
        returning id, modifier_group_id, name`,
       [id, input.name],
     );
-    if (!row) throw new NotFoundException(`Opción ${id} no encontrada`);
+    if (rows.length === 0)
+      throw new NotFoundException(`Opción ${id} no encontrada`);
     return {
-      id: row.id,
-      modifierGroupId: row.modifier_group_id,
-      name: row.name,
+      id: rows[0].id,
+      modifierGroupId: rows[0].modifier_group_id,
+      name: rows[0].name,
     };
   }
 
@@ -1098,11 +1168,19 @@ export class CatalogService {
     label: string,
   ): Promise<void> {
     try {
-      const result = await this.dataSource.query(
+      // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
+      // filas directamente), el driver de Postgres de TypeORM envuelve el
+      // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
+      // se llama `dataSource.query()` crudo (ver `PostgresQueryRunner.query()`:
+      // `case "DELETE": result.raw = [raw.rows, raw.rowCount]`). Hay que
+      // desestructurar esa tupla; `result.length` sobre el resultado crudo
+      // siempre da 2 (el tamaño de la tupla), nunca 0, así que un id
+      // inexistente nunca tiraba 404.
+      const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
         `delete from ${table} where id = $1 returning id`,
         [id],
       );
-      if (result.length === 0) {
+      if (rows.length === 0) {
         throw new NotFoundException(`${label} ${id} no encontrado`);
       }
     } catch (error) {
