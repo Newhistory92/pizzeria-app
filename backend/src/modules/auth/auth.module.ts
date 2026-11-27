@@ -25,5 +25,9 @@ import { StaffWhitelistService } from './staff-whitelist.service';
       useFactory: () => new OAuth2Client(),
     },
   ],
+  // `RolesGuard` y `StaffWhitelistService` se exportan para que otros
+  // módulos (ej. `CatalogModule`, Task 9) puedan aplicar `@UseGuards(RolesGuard)`
+  // en sus propios controllers sin reinventar la autorización por rol.
+  exports: [RolesGuard, StaffWhitelistService],
 })
 export class AuthModule {}

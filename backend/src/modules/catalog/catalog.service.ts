@@ -1,6 +1,16 @@
-import { Injectable, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
-import { DataSource } from 'typeorm';
+import { DataSource, EntityManager } from 'typeorm';
+
+/** Código de error de Postgres para violación de foreign key (ON DELETE sin CASCADE). */
+const FK_VIOLATION = '23503';
+/** Código de error de Postgres para violación de unique constraint. */
+const UNIQUE_VIOLATION = '23505';
 
 export interface PublicCatalogProductDto {
   id: string;
@@ -77,6 +87,139 @@ export interface ProductCustomizationDto {
   crusts: ProductCustomizationCrustDto[];
   ingredients: ProductCustomizationIngredientDto[];
   modifierGroups: ProductCustomizationModifierGroupDto[];
+}
+
+// --- ABM de admin (Task 9) ---------------------------------------------
+
+export interface AdminProductSizeInput {
+  sizeId: string;
+  basePriceCents: number;
+  active?: boolean;
+}
+
+export interface CreateProductInput {
+  categoryId: string;
+  name: string;
+  description?: string | null;
+  imageUrl?: string | null;
+  imageThumbUrl?: string | null;
+  allowsHalves?: boolean;
+  active?: boolean;
+  sizes?: AdminProductSizeInput[];
+}
+
+export interface UpdateProductInput {
+  categoryId?: string;
+  name?: string;
+  description?: string | null;
+  imageUrl?: string | null;
+  imageThumbUrl?: string | null;
+  allowsHalves?: boolean;
+  active?: boolean;
+  sizes?: AdminProductSizeInput[];
+}
+
+export interface AdminProductDto {
+  id: string;
+  categoryId: string;
+  name: string;
+  description: string | null;
+  imageUrl: string | null;
+  imageThumbUrl: string | null;
+  allowsHalves: boolean;
+  active: boolean;
+  deletedAt: Date | null;
+}
+
+export interface CreateSizeInput {
+  name: string;
+  sortOrder?: number;
+}
+
+export interface UpdateSizeInput {
+  name?: string;
+  sortOrder?: number;
+}
+
+export interface AdminSizeDto {
+  id: string;
+  name: string;
+  sortOrder: number;
+}
+
+export interface CreateCrustInput {
+  name: string;
+}
+
+export interface UpdateCrustInput {
+  name?: string;
+}
+
+export interface AdminCrustDto {
+  id: string;
+  name: string;
+}
+
+export interface CreateIngredientInput {
+  name: string;
+  unit: string;
+  stockQuantity?: string;
+  minStock?: string;
+  costPerUnitCents: number;
+}
+
+export interface UpdateIngredientInput {
+  name?: string;
+  unit?: string;
+  stockQuantity?: string;
+  minStock?: string;
+  costPerUnitCents?: number;
+}
+
+export interface AdminIngredientDto {
+  id: string;
+  name: string;
+  unit: string;
+  stockQuantity: string;
+  minStock: string;
+  costPerUnitCents: number;
+}
+
+export interface CreateModifierGroupInput {
+  productId?: string | null;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+}
+
+export interface UpdateModifierGroupInput {
+  productId?: string | null;
+  name?: string;
+  minSelect?: number;
+  maxSelect?: number;
+}
+
+export interface AdminModifierGroupDto {
+  id: string;
+  productId: string | null;
+  name: string;
+  minSelect: number;
+  maxSelect: number;
+}
+
+export interface CreateModifierOptionInput {
+  modifierGroupId: string;
+  name: string;
+}
+
+export interface UpdateModifierOptionInput {
+  name?: string;
+}
+
+export interface AdminModifierOptionDto {
+  id: string;
+  modifierGroupId: string;
+  name: string;
 }
 
 /**
@@ -401,5 +544,581 @@ export class CatalogService {
       maxSelect: group.max_select,
       options: optionsByGroup.get(group.id) ?? [],
     }));
+  }
+
+  // --- ABM de admin (Task 9) ---------------------------------------------
+  //
+  // Reglas de autorización por rol (quién puede llamar cada método) viven
+  // en `CatalogAdminController` vía `RolesGuard`/`@Roles`, no acá: el
+  // servicio no conoce roles, solo ejecuta la operación una vez que el
+  // controller ya decidió que el request puede pasar.
+  //
+  // `products.deleted_at` es borrado lógico (ver comentario en
+  // `Product`); el resto de las entidades de este bloque (sizes, crusts,
+  // ingredients, modifier groups/options) no tienen columna `deleted_at`
+  // en el esquema de Task 7 — a diferencia de `products`, nada referencia
+  // sus filas por snapshot histórico, así que un alta/baja acá es un
+  // `DELETE` real, protegido por las FK (`ON DELETE` sin `CASCADE` en las
+  // tablas que lo necesitan) en vez de un flag.
+
+  private assertCents(value: unknown, field: string): void {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new BadRequestException(
+        `${field} debe ser un entero en centavos`,
+      );
+    }
+  }
+
+  private async findProductRow(id: string): Promise<AdminProductDto | null> {
+    const [row] = await this.dataSource.query(
+      `select id, category_id, name, description, image_url, image_thumb_url,
+              allows_halves, active, deleted_at
+       from products
+       where id = $1`,
+      [id],
+    );
+    return row ? this.mapProductRow(row) : null;
+  }
+
+  private mapProductRow(row: {
+    id: string;
+    category_id: string;
+    name: string;
+    description: string | null;
+    image_url: string | null;
+    image_thumb_url: string | null;
+    allows_halves: boolean;
+    active: boolean;
+    deleted_at: Date | null;
+  }): AdminProductDto {
+    return {
+      id: row.id,
+      categoryId: row.category_id,
+      name: row.name,
+      description: row.description,
+      imageUrl: row.image_url,
+      imageThumbUrl: row.image_thumb_url,
+      allowsHalves: row.allows_halves,
+      active: row.active,
+      deletedAt: row.deleted_at,
+    };
+  }
+
+  private async upsertProductSize(
+    manager: EntityManager,
+    productId: string,
+    size: AdminProductSizeInput,
+  ): Promise<void> {
+    await manager.query(
+      `insert into product_sizes (product_id, size_id, base_price_cents, active)
+       values ($1, $2, $3, $4)
+       on conflict (product_id, size_id) do update
+         set base_price_cents = excluded.base_price_cents,
+             active = excluded.active`,
+      [productId, size.sizeId, size.basePriceCents, size.active ?? true],
+    );
+  }
+
+  /**
+   * Valida todos los precios por tamaño ANTES de escribir nada. Validar
+   * recién al insertar cada fila dejaba, con un precio inválido a mitad de
+   * la lista, un producto ya insertado en la base pero una respuesta 400 —
+   * un reintento del cliente creía que no había pasado nada cuando en
+   * realidad quedaba una fila huérfana.
+   */
+  private assertSizesCents(sizes: AdminProductSizeInput[] | undefined): void {
+    for (const size of sizes ?? []) {
+      this.assertCents(size.basePriceCents, 'sizes[].basePriceCents');
+    }
+  }
+
+  async createProduct(input: CreateProductInput): Promise<AdminProductDto> {
+    this.assertSizesCents(input.sizes);
+
+    return this.dataSource.transaction(async (manager) => {
+      const [row] = await manager.query(
+        `insert into products
+           (category_id, name, description, image_url, image_thumb_url, allows_halves, active)
+         values ($1, $2, $3, $4, $5, $6, $7)
+         returning id, category_id, name, description, image_url, image_thumb_url,
+                   allows_halves, active, deleted_at`,
+        [
+          input.categoryId,
+          input.name,
+          input.description ?? null,
+          input.imageUrl ?? null,
+          input.imageThumbUrl ?? null,
+          input.allowsHalves ?? false,
+          input.active ?? true,
+        ],
+      );
+
+      for (const size of input.sizes ?? []) {
+        await this.upsertProductSize(manager, row.id, size);
+      }
+
+      return this.mapProductRow(row);
+    });
+  }
+
+  /**
+   * `PATCH /admin/products/:id` (solo admin): actualiza campos del producto
+   * y/o sus precios por tamaño. No toca `active` vía este método para nada
+   * relacionado a disponibilidad — eso es `setProductAvailability`, el único
+   * camino admin+staff.
+   */
+  async updateProduct(
+    id: string,
+    input: UpdateProductInput,
+  ): Promise<AdminProductDto> {
+    this.assertSizesCents(input.sizes);
+
+    const existing = await this.findProductRow(id);
+    if (!existing) {
+      throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      const sets: string[] = [];
+      const values: unknown[] = [];
+      let idx = 1;
+
+      const set = (column: string, value: unknown): void => {
+        sets.push(`${column} = $${idx++}`);
+        values.push(value);
+      };
+
+      if (input.categoryId !== undefined) set('category_id', input.categoryId);
+      if (input.name !== undefined) set('name', input.name);
+      if (input.description !== undefined)
+        set('description', input.description);
+      if (input.imageUrl !== undefined) set('image_url', input.imageUrl);
+      if (input.imageThumbUrl !== undefined)
+        set('image_thumb_url', input.imageThumbUrl);
+      if (input.allowsHalves !== undefined)
+        set('allows_halves', input.allowsHalves);
+      if (input.active !== undefined) set('active', input.active);
+
+      if (sets.length > 0) {
+        values.push(id);
+        await manager.query(
+          `update products set ${sets.join(', ')} where id = $${idx}`,
+          values,
+        );
+      }
+
+      for (const size of input.sizes ?? []) {
+        await this.upsertProductSize(manager, id, size);
+      }
+    });
+
+    const updated = await this.findProductRow(id);
+    return updated!;
+  }
+
+  /**
+   * `DELETE /admin/products/:id` (solo admin): borrado lógico. Nunca borra
+   * la fila — pedidos pasados y `getProductForCustomization` (Task 8)
+   * necesitan seguir resolviendo el producto por id después de esto.
+   * Idempotente: si ya estaba borrado, no es un error.
+   */
+  async softDeleteProduct(id: string): Promise<void> {
+    const existing = await this.findProductRow(id);
+    if (!existing) {
+      throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+    if (existing.deletedAt) {
+      return;
+    }
+    await this.dataSource.query(
+      `update products set deleted_at = now() where id = $1`,
+      [id],
+    );
+  }
+
+  /**
+   * `PATCH /admin/products/:id/availability` (admin + staff): el único
+   * endpoint de este archivo que staff puede llamar. Cocina puede marcar
+   * "se acabó la mozzarella" (`active = false`) sin poder tocar precio ni
+   * el resto del catálogo.
+   */
+  async setProductAvailability(id: string, active: boolean): Promise<void> {
+    const result = await this.dataSource.query(
+      `update products set active = $2 where id = $1 returning id`,
+      [id, active],
+    );
+    if (result.length === 0) {
+      throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+  }
+
+  // --- Sizes ---------------------------------------------------------
+
+  async createSize(input: CreateSizeInput): Promise<AdminSizeDto> {
+    const [row] = await this.dataSource.query(
+      `insert into sizes (name, sort_order) values ($1, $2)
+       returning id, name, sort_order`,
+      [input.name, input.sortOrder ?? 0],
+    );
+    return { id: row.id, name: row.name, sortOrder: row.sort_order };
+  }
+
+  async updateSize(id: string, input: UpdateSizeInput): Promise<AdminSizeDto> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+    if (input.name !== undefined) {
+      sets.push(`name = $${idx++}`);
+      values.push(input.name);
+    }
+    if (input.sortOrder !== undefined) {
+      sets.push(`sort_order = $${idx++}`);
+      values.push(input.sortOrder);
+    }
+    if (sets.length === 0) {
+      const [row] = await this.dataSource.query(
+        `select id, name, sort_order from sizes where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Tamaño ${id} no encontrado`);
+      return { id: row.id, name: row.name, sortOrder: row.sort_order };
+    }
+    values.push(id);
+    const rows = await this.dataSource.query(
+      `update sizes set ${sets.join(', ')} where id = $${idx}
+       returning id, name, sort_order`,
+      values,
+    );
+    if (rows.length === 0) throw new NotFoundException(`Tamaño ${id} no encontrado`);
+    return { id: rows[0].id, name: rows[0].name, sortOrder: rows[0].sort_order };
+  }
+
+  /**
+   * Borrado real (sin `deleted_at` en `sizes`): si el tamaño está en uso
+   * (`product_sizes`, `crust_prices`, etc., todas sin `ON DELETE CASCADE`
+   * hacia `sizes`), Postgres rechaza el `DELETE` con `23503` y lo
+   * traducimos a 409 en vez de dejar pasar un 500 crudo.
+   */
+  async deleteSize(id: string): Promise<void> {
+    await this.deleteById('sizes', id, 'Tamaño');
+  }
+
+  // --- Crusts ----------------------------------------------------------
+
+  async createCrust(input: CreateCrustInput): Promise<AdminCrustDto> {
+    const [row] = await this.dataSource.query(
+      `insert into crusts (name) values ($1) returning id, name`,
+      [input.name],
+    );
+    return { id: row.id, name: row.name };
+  }
+
+  async updateCrust(id: string, input: UpdateCrustInput): Promise<AdminCrustDto> {
+    if (input.name === undefined) {
+      const [row] = await this.dataSource.query(
+        `select id, name from crusts where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Masa ${id} no encontrada`);
+      return row;
+    }
+    const [row] = await this.dataSource.query(
+      `update crusts set name = $2 where id = $1 returning id, name`,
+      [id, input.name],
+    );
+    if (!row) throw new NotFoundException(`Masa ${id} no encontrada`);
+    return row;
+  }
+
+  async deleteCrust(id: string): Promise<void> {
+    await this.deleteById('crusts', id, 'Masa');
+  }
+
+  /** `PUT /admin/crusts/:id/prices/:sizeId`: alta o reemplazo del extra por tamaño. */
+  async setCrustPrice(
+    crustId: string,
+    sizeId: string,
+    extraPriceCents: number,
+  ): Promise<void> {
+    this.assertCents(extraPriceCents, 'extraPriceCents');
+    await this.dataSource.query(
+      `insert into crust_prices (crust_id, size_id, extra_price_cents)
+       values ($1, $2, $3)
+       on conflict (crust_id, size_id) do update
+         set extra_price_cents = excluded.extra_price_cents`,
+      [crustId, sizeId, extraPriceCents],
+    );
+  }
+
+  async deleteCrustPrice(crustId: string, sizeId: string): Promise<void> {
+    await this.dataSource.query(
+      `delete from crust_prices where crust_id = $1 and size_id = $2`,
+      [crustId, sizeId],
+    );
+  }
+
+  // --- Ingredients -------------------------------------------------------
+
+  async createIngredient(
+    input: CreateIngredientInput,
+  ): Promise<AdminIngredientDto> {
+    this.assertCents(input.costPerUnitCents, 'costPerUnitCents');
+    const [row] = await this.dataSource.query(
+      `insert into ingredients (name, unit, stock_quantity, min_stock, cost_per_unit_cents)
+       values ($1, $2, $3, $4, $5)
+       returning id, name, unit, stock_quantity, min_stock, cost_per_unit_cents`,
+      [
+        input.name,
+        input.unit,
+        input.stockQuantity ?? '0',
+        input.minStock ?? '0',
+        input.costPerUnitCents,
+      ],
+    );
+    return this.mapIngredientRow(row);
+  }
+
+  async updateIngredient(
+    id: string,
+    input: UpdateIngredientInput,
+  ): Promise<AdminIngredientDto> {
+    if (input.costPerUnitCents !== undefined) {
+      this.assertCents(input.costPerUnitCents, 'costPerUnitCents');
+    }
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+    const set = (column: string, value: unknown): void => {
+      sets.push(`${column} = $${idx++}`);
+      values.push(value);
+    };
+    if (input.name !== undefined) set('name', input.name);
+    if (input.unit !== undefined) set('unit', input.unit);
+    if (input.stockQuantity !== undefined)
+      set('stock_quantity', input.stockQuantity);
+    if (input.minStock !== undefined) set('min_stock', input.minStock);
+    if (input.costPerUnitCents !== undefined)
+      set('cost_per_unit_cents', input.costPerUnitCents);
+
+    if (sets.length === 0) {
+      const [row] = await this.dataSource.query(
+        `select id, name, unit, stock_quantity, min_stock, cost_per_unit_cents
+         from ingredients where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+      return this.mapIngredientRow(row);
+    }
+    values.push(id);
+    const rows = await this.dataSource.query(
+      `update ingredients set ${sets.join(', ')} where id = $${idx}
+       returning id, name, unit, stock_quantity, min_stock, cost_per_unit_cents`,
+      values,
+    );
+    if (rows.length === 0)
+      throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+    return this.mapIngredientRow(rows[0]);
+  }
+
+  async deleteIngredient(id: string): Promise<void> {
+    await this.deleteById('ingredients', id, 'Ingrediente');
+  }
+
+  private mapIngredientRow(row: {
+    id: string;
+    name: string;
+    unit: string;
+    stock_quantity: string;
+    min_stock: string;
+    cost_per_unit_cents: number;
+  }): AdminIngredientDto {
+    return {
+      id: row.id,
+      name: row.name,
+      unit: row.unit,
+      stockQuantity: row.stock_quantity,
+      minStock: row.min_stock,
+      costPerUnitCents: Number(row.cost_per_unit_cents),
+    };
+  }
+
+  // --- Modifier groups / options ------------------------------------------
+
+  async createModifierGroup(
+    input: CreateModifierGroupInput,
+  ): Promise<AdminModifierGroupDto> {
+    const [row] = await this.dataSource.query(
+      `insert into modifier_groups (product_id, name, min_select, max_select)
+       values ($1, $2, $3, $4)
+       returning id, product_id, name, min_select, max_select`,
+      [input.productId ?? null, input.name, input.minSelect, input.maxSelect],
+    );
+    return this.mapModifierGroupRow(row);
+  }
+
+  async updateModifierGroup(
+    id: string,
+    input: UpdateModifierGroupInput,
+  ): Promise<AdminModifierGroupDto> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+    const set = (column: string, value: unknown): void => {
+      sets.push(`${column} = $${idx++}`);
+      values.push(value);
+    };
+    if (input.productId !== undefined) set('product_id', input.productId);
+    if (input.name !== undefined) set('name', input.name);
+    if (input.minSelect !== undefined) set('min_select', input.minSelect);
+    if (input.maxSelect !== undefined) set('max_select', input.maxSelect);
+
+    if (sets.length === 0) {
+      const [row] = await this.dataSource.query(
+        `select id, product_id, name, min_select, max_select
+         from modifier_groups where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Grupo ${id} no encontrado`);
+      return this.mapModifierGroupRow(row);
+    }
+    values.push(id);
+    const rows = await this.dataSource.query(
+      `update modifier_groups set ${sets.join(', ')} where id = $${idx}
+       returning id, product_id, name, min_select, max_select`,
+      values,
+    );
+    if (rows.length === 0) throw new NotFoundException(`Grupo ${id} no encontrado`);
+    return this.mapModifierGroupRow(rows[0]);
+  }
+
+  async deleteModifierGroup(id: string): Promise<void> {
+    await this.deleteById('modifier_groups', id, 'Grupo de modificadores');
+  }
+
+  private mapModifierGroupRow(row: {
+    id: string;
+    product_id: string | null;
+    name: string;
+    min_select: number;
+    max_select: number;
+  }): AdminModifierGroupDto {
+    return {
+      id: row.id,
+      productId: row.product_id,
+      name: row.name,
+      minSelect: row.min_select,
+      maxSelect: row.max_select,
+    };
+  }
+
+  async createModifierOption(
+    input: CreateModifierOptionInput,
+  ): Promise<AdminModifierOptionDto> {
+    const [row] = await this.dataSource.query(
+      `insert into modifier_options (modifier_group_id, name)
+       values ($1, $2)
+       returning id, modifier_group_id, name`,
+      [input.modifierGroupId, input.name],
+    );
+    return {
+      id: row.id,
+      modifierGroupId: row.modifier_group_id,
+      name: row.name,
+    };
+  }
+
+  async updateModifierOption(
+    id: string,
+    input: UpdateModifierOptionInput,
+  ): Promise<AdminModifierOptionDto> {
+    if (input.name === undefined) {
+      const [row] = await this.dataSource.query(
+        `select id, modifier_group_id, name from modifier_options where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Opción ${id} no encontrada`);
+      return {
+        id: row.id,
+        modifierGroupId: row.modifier_group_id,
+        name: row.name,
+      };
+    }
+    const [row] = await this.dataSource.query(
+      `update modifier_options set name = $2 where id = $1
+       returning id, modifier_group_id, name`,
+      [id, input.name],
+    );
+    if (!row) throw new NotFoundException(`Opción ${id} no encontrada`);
+    return {
+      id: row.id,
+      modifierGroupId: row.modifier_group_id,
+      name: row.name,
+    };
+  }
+
+  async deleteModifierOption(id: string): Promise<void> {
+    await this.deleteById('modifier_options', id, 'Opción de modificador');
+  }
+
+  /** `PUT /admin/modifier-options/:id/prices/:sizeId`: alta o reemplazo del precio por tamaño. */
+  async setModifierOptionPrice(
+    modifierOptionId: string,
+    sizeId: string,
+    priceCents: number,
+  ): Promise<void> {
+    this.assertCents(priceCents, 'priceCents');
+    await this.dataSource.query(
+      `insert into modifier_option_prices (modifier_option_id, size_id, price_cents)
+       values ($1, $2, $3)
+       on conflict (modifier_option_id, size_id) do update
+         set price_cents = excluded.price_cents`,
+      [modifierOptionId, sizeId, priceCents],
+    );
+  }
+
+  async deleteModifierOptionPrice(
+    modifierOptionId: string,
+    sizeId: string,
+  ): Promise<void> {
+    await this.dataSource.query(
+      `delete from modifier_option_prices where modifier_option_id = $1 and size_id = $2`,
+      [modifierOptionId, sizeId],
+    );
+  }
+
+  /**
+   * `DELETE` genérico para las entidades de este bloque que no tienen
+   * borrado lógico. Traduce una violación de FK (`23503`, la fila está en
+   * uso por otra tabla) a 409 en vez de un 500 crudo, y un id inexistente a
+   * 404.
+   */
+  private async deleteById(
+    table: string,
+    id: string,
+    label: string,
+  ): Promise<void> {
+    try {
+      const result = await this.dataSource.query(
+        `delete from ${table} where id = $1 returning id`,
+        [id],
+      );
+      if (result.length === 0) {
+        throw new NotFoundException(`${label} ${id} no encontrado`);
+      }
+    } catch (error) {
+      const code =
+        (error as { code?: string; driverError?: { code?: string } })
+          ?.driverError?.code ??
+        (error as { code?: string })?.code;
+      if (code === FK_VIOLATION) {
+        throw new ConflictException(
+          `${label} ${id} está en uso y no se puede borrar`,
+        );
+      }
+      if (code === UNIQUE_VIOLATION) {
+        throw new ConflictException(`${label} ${id} ya existe`);
+      }
+      throw error;
+    }
   }
 }
