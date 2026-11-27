@@ -35,11 +35,26 @@ interface SizeSeed {
   sortOrder: number;
 }
 
-/** "Única" cubre productos sin variantes de tamaño (bebidas, postres). */
+/**
+ * "Única" cubre productos sin variantes de tamaño (bebidas, postres).
+ *
+ * Nombres elegidos a propósito para NO coincidir con 'Chica'/'Grande':
+ * `catalog-public.e2e-spec.ts`/`catalog-admin.e2e-spec.ts` insertan filas
+ * de `sizes` efímeras con esos nombres literales (sin buscar una existente
+ * primero), y `sizes.name` no tiene constraint de unicidad en la base. Si
+ * esta semilla usara esos mismos nombres, `upsertSize` podría — bajo `npm
+ * test` sin `--runInBand` (workers concurrentes) — encontrar y adoptar la
+ * fila de esa OTRA spec en vez de la propia; si esa spec la borra en su
+ * `afterEach` mientras la nuestra todavía la está usando (ej. al escribir
+ * `crust_prices`), la escritura falla con una violación de FK. "Individual"
+ * y "Familiar" son nombres igual de reales para tamaños de pizza (de hecho,
+ * más habituales que "Chica"/"Grande" en una pizzería argentina) y no
+ * colisionan con ningún fixture de la suite.
+ */
 const SIZES: SizeSeed[] = [
-  { name: 'Chica', sortOrder: 0 },
+  { name: 'Individual', sortOrder: 0 },
   { name: 'Mediana', sortOrder: 1 },
-  { name: 'Grande', sortOrder: 2 },
+  { name: 'Familiar', sortOrder: 2 },
   { name: 'Única', sortOrder: 3 },
 ];
 
@@ -71,12 +86,12 @@ interface CrustPriceSeed {
 
 /** Solo tiene sentido para los tamaños de pizza; "Única" no lleva masa. */
 const CRUST_PRICES: CrustPriceSeed[] = [
-  { crust: 'Tradicional', size: 'Chica', extraPriceCents: 0 },
+  { crust: 'Tradicional', size: 'Individual', extraPriceCents: 0 },
   { crust: 'Tradicional', size: 'Mediana', extraPriceCents: 0 },
-  { crust: 'Tradicional', size: 'Grande', extraPriceCents: 0 },
-  { crust: 'Rellena de muzzarella', size: 'Chica', extraPriceCents: 120000 },
+  { crust: 'Tradicional', size: 'Familiar', extraPriceCents: 0 },
+  { crust: 'Rellena de muzzarella', size: 'Individual', extraPriceCents: 120000 },
   { crust: 'Rellena de muzzarella', size: 'Mediana', extraPriceCents: 150000 },
-  { crust: 'Rellena de muzzarella', size: 'Grande', extraPriceCents: 180000 },
+  { crust: 'Rellena de muzzarella', size: 'Familiar', extraPriceCents: 180000 },
 ];
 
 interface IngredientSeed {
@@ -143,15 +158,15 @@ const PIZZA_EXTRAS: ModifierGroupSeed[] = [
     options: [
       {
         name: 'Muzzarella extra',
-        prices: { Chica: 80000, Mediana: 100000, Grande: 130000 },
+        prices: { Individual: 80000, Mediana: 100000, Familiar: 130000 },
       },
       {
         name: 'Panceta extra',
-        prices: { Chica: 100000, Mediana: 130000, Grande: 160000 },
+        prices: { Individual: 100000, Mediana: 130000, Familiar: 160000 },
       },
       {
         name: 'Aceitunas extra',
-        prices: { Chica: 60000, Mediana: 80000, Grande: 100000 },
+        prices: { Individual: 60000, Mediana: 80000, Familiar: 100000 },
       },
     ],
   },
@@ -164,9 +179,9 @@ const PRODUCTS: ProductSeed[] = [
     description: 'Salsa de tomate y muzzarella.',
     allowsHalves: true,
     sizes: [
-      { size: 'Chica', basePriceCents: 450000 },
+      { size: 'Individual', basePriceCents: 450000 },
       { size: 'Mediana', basePriceCents: 600000 },
-      { size: 'Grande', basePriceCents: 800000 },
+      { size: 'Familiar', basePriceCents: 800000 },
     ],
     ingredients: [
       { ingredient: 'Salsa de tomate', quantity: '0.200' },
@@ -176,14 +191,19 @@ const PRODUCTS: ProductSeed[] = [
     extras: PIZZA_EXTRAS,
   },
   {
-    name: 'Napolitana',
+    // Nombre completo ("clásica"), no el genérico 'Napolitana' a secas: ver
+    // el comentario de `SIZES` más arriba — mismo motivo, pero acá aplica a
+    // `catalog-public.e2e-spec.ts`, que inserta su propio producto efímero
+    // llamado exactamente 'Napolitana'. Es un nombre igual de real: muchas
+    // pizzerías argentinas listan la variante clásica así en el menú.
+    name: 'Napolitana clásica',
     category: 'Pizzas',
     description: 'Muzzarella, tomate en rodajas, ajo y orégano.',
     allowsHalves: true,
     sizes: [
-      { size: 'Chica', basePriceCents: 480000 },
+      { size: 'Individual', basePriceCents: 480000 },
       { size: 'Mediana', basePriceCents: 650000 },
-      { size: 'Grande', basePriceCents: 850000 },
+      { size: 'Familiar', basePriceCents: 850000 },
     ],
     ingredients: [
       { ingredient: 'Salsa de tomate', quantity: '0.200' },
@@ -198,9 +218,9 @@ const PRODUCTS: ProductSeed[] = [
     description: 'Muzzarella, jamón y morrones asados.',
     allowsHalves: true,
     sizes: [
-      { size: 'Chica', basePriceCents: 500000 },
+      { size: 'Individual', basePriceCents: 500000 },
       { size: 'Mediana', basePriceCents: 680000 },
-      { size: 'Grande', basePriceCents: 880000 },
+      { size: 'Familiar', basePriceCents: 880000 },
     ],
     ingredients: [
       { ingredient: 'Salsa de tomate', quantity: '0.200' },
@@ -211,14 +231,16 @@ const PRODUCTS: ProductSeed[] = [
     extras: PIZZA_EXTRAS,
   },
   {
-    name: 'Fugazzeta',
+    // Idem Napolitana clásica: `catalog-admin.e2e-spec.ts` crea su propio
+    // producto llamado exactamente 'Fugazzeta' vía POST /admin/products.
+    name: 'Fugazzeta clásica',
     category: 'Pizzas',
     description: 'Doble muzzarella y cebolla.',
     allowsHalves: true,
     sizes: [
-      { size: 'Chica', basePriceCents: 470000 },
+      { size: 'Individual', basePriceCents: 470000 },
       { size: 'Mediana', basePriceCents: 630000 },
-      { size: 'Grande', basePriceCents: 820000 },
+      { size: 'Familiar', basePriceCents: 820000 },
     ],
     ingredients: [
       { ingredient: 'Muzzarella', quantity: '0.400' },
@@ -578,7 +600,7 @@ async function assertValidPolygon(polygon: string): Promise<void> {
   }
 }
 
-async function upsertZone(zone: ZoneSeed): Promise<void> {
+async function upsertZone(zone: ZoneSeed): Promise<string> {
   await assertValidPolygon(zone.polygon);
 
   const [existing] = await dataSource.query(
@@ -600,13 +622,14 @@ async function upsertZone(zone: ZoneSeed): Promise<void> {
         zone.etaMaxMinutes,
       ],
     );
-    return;
+    return existing.id;
   }
-  await dataSource.query(
+  const [row] = await dataSource.query(
     `insert into delivery_zones
        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
      values
-       ($1, ST_SetSRID(ST_GeomFromText($2), 4326), $3, $4, $5, true)`,
+       ($1, ST_SetSRID(ST_GeomFromText($2), 4326), $3, $4, $5, true)
+     returning id`,
     [
       zone.name,
       zone.polygon,
@@ -615,17 +638,20 @@ async function upsertZone(zone: ZoneSeed): Promise<void> {
       zone.etaMaxMinutes,
     ],
   );
+  return row.id;
 }
 
 /** `business_hours` tiene `UNIQUE (day_of_week)`: `ON CONFLICT` es seguro acá. */
-async function upsertBusinessHours(hours: BusinessHoursSeed): Promise<void> {
-  await dataSource.query(
+async function upsertBusinessHours(hours: BusinessHoursSeed): Promise<string> {
+  const [row] = await dataSource.query(
     `insert into business_hours (day_of_week, open_time, close_time)
      values ($1, $2, $3)
      on conflict (day_of_week) do update
-       set open_time = excluded.open_time, close_time = excluded.close_time`,
+       set open_time = excluded.open_time, close_time = excluded.close_time
+     returning id`,
     [hours.dayOfWeek, hours.openTime, hours.closeTime],
   );
+  return row.id;
 }
 
 /** `staff_allowed_emails` tiene `UNIQUE (email)` (citext): `ON CONFLICT` es seguro acá. */
@@ -642,11 +668,34 @@ async function upsertAdminWhitelist(email: string): Promise<void> {
 // --- Orquestación ----------------------------------------------------------
 
 /**
+ * Ids reales que una corrida de `runDevSeed` creó/actualizó, agrupados por
+ * entidad. Pensado para que quien llama a `runDevSeed` (en particular los
+ * tests) pueda limpiar después *por id* sin tener que volver a buscar por
+ * nombre — buscar de nuevo por nombre desde afuera reabriría el mismo tipo
+ * de riesgo de colisión con fixtures de otras specs que los nombres de
+ * `SIZES`/`PRODUCTS` ya evitan en los datos (ver sus comentarios), y que
+ * devolver los ids reales directamente evita del todo para quien consume
+ * esta función.
+ */
+export interface DevSeedResult {
+  productIds: string[];
+  categoryIds: string[];
+  sizeIds: string[];
+  crustIds: string[];
+  ingredientIds: string[];
+  zoneIds: string[];
+  businessHourIds: string[];
+}
+
+/**
  * Corre la semilla completa. Pensada para llamarse tantas veces como se
  * quiera (ver tests de idempotencia): cada paso busca primero por clave
- * natural y actualiza en vez de duplicar.
+ * natural y actualiza en vez de duplicar. Devuelve los ids reales de todo
+ * lo que tocó (ver `DevSeedResult`).
  */
-export async function runDevSeed(options: DevSeedOptions): Promise<void> {
+export async function runDevSeed(
+  options: DevSeedOptions,
+): Promise<DevSeedResult> {
   if (!options.adminEmail || options.adminEmail.trim().length === 0) {
     throw new Error('runDevSeed requiere adminEmail');
   }
@@ -685,6 +734,7 @@ export async function runDevSeed(options: DevSeedOptions): Promise<void> {
     );
   }
 
+  const productIds: string[] = [];
   for (const product of PRODUCTS) {
     const categoryId = categoryIdByName.get(product.category);
     if (!categoryId) {
@@ -693,6 +743,7 @@ export async function runDevSeed(options: DevSeedOptions): Promise<void> {
       );
     }
     const productId = await upsertProduct(product, categoryId);
+    productIds.push(productId);
 
     for (const sizeSpec of product.sizes) {
       const sizeId = sizeIdByName.get(sizeSpec.size);
@@ -740,15 +791,27 @@ export async function runDevSeed(options: DevSeedOptions): Promise<void> {
     }
   }
 
+  const zoneIds: string[] = [];
   for (const zone of ZONES) {
-    await upsertZone(zone);
+    zoneIds.push(await upsertZone(zone));
   }
 
+  const businessHourIds: string[] = [];
   for (const hours of BUSINESS_HOURS) {
-    await upsertBusinessHours(hours);
+    businessHourIds.push(await upsertBusinessHours(hours));
   }
 
   await upsertAdminWhitelist(options.adminEmail);
+
+  return {
+    productIds,
+    categoryIds: Array.from(categoryIdByName.values()),
+    sizeIds: Array.from(sizeIdByName.values()),
+    crustIds: Array.from(crustIdByName.values()),
+    ingredientIds: Array.from(ingredientIdByName.values()),
+    zoneIds,
+    businessHourIds,
+  };
 }
 
 // --- CLI: `npm run seed:dev` ------------------------------------------------

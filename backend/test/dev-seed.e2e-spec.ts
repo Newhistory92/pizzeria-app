@@ -7,7 +7,7 @@ import {
 import request from 'supertest';
 import { AppModule } from '../src/app.module';
 import { dataSource } from '../src/database/data-source';
-import { runDevSeed, DEV_SEED_NAMES } from '../src/database/seeds/dev-seed';
+import { runDevSeed, DevSeedResult } from '../src/database/seeds/dev-seed';
 
 const ADMIN_EMAIL = 'dueño@pizzeria.com';
 
@@ -15,8 +15,8 @@ describe('Semilla de desarrollo (e2e)', () => {
   let app: NestFastifyApplication;
   let server: ReturnType<NestFastifyApplication['getHttpServer']>;
 
-  // Ids reales capturados después de cada `runDevSeed`, nunca nombres: ver
-  // `captureSeededIds`/`cleanUpSeededIds` más abajo.
+  // Ids reales devueltos por `runDevSeed` (ver `DevSeedResult`), nunca
+  // vueltos a buscar por nombre: ver el comentario de `recordSeedResult`.
   const seededProductIds = new Set<string>();
   const seededCategoryIds = new Set<string>();
   const seededCrustIds = new Set<string>();
@@ -25,73 +25,31 @@ describe('Semilla de desarrollo (e2e)', () => {
   const seededBusinessHourIds = new Set<string>();
 
   /**
-   * Captura los ids reales que la corrida de `runDevSeed` acaba de
-   * escribir, para poder limpiarlos después *por id*, nunca por nombre
-   * contra la tabla entera.
+   * Acumula los ids que `runDevSeed` devuelve. Nunca se buscan ids por
+   * nombre desde esta spec, para ninguna entidad: un `select ... where
+   * name = any(...)` corre el riesgo de capturar la fila de OTRA spec que
+   * use el mismo nombre literal para su propio fixture efímero (ver el
+   * comentario de `SIZES`/`PRODUCTS` en `dev-seed.ts`, donde además se
+   * eligieron nombres que no coinciden con los que usan
+   * `catalog-public.e2e-spec.ts`/`catalog-admin.e2e-spec.ts`), y bajo `npm
+   * test` sin `--runInBand` (workers concurrentes) el `delete ... where id
+   * = any(...)` de `cleanUpSeededIds` podría entonces borrar esa fila
+   * ajena de abajo suyo. Usar los ids que la propia llamada a `runDevSeed`
+   * devuelve evita esa consulta por nombre por completo, sin depender de
+   * que los nombres de los datos nunca choquen con los de otra spec.
    *
-   * Esto importa en particular para `sizes`: la semilla usa nombres
-   * literales ('Grande', 'Chica', ...) que `catalog-public.e2e-spec.ts`
-   * también usa para sus propios fixtures efímeros (inserta una fila nueva
-   * sin buscar una existente). Un `delete from sizes where name = any(...)`
-   * podría alcanzar la fila de esa otra spec si corre en paralelo (`npm
-   * test` sin `--runInBand` usa workers concurrentes) y romper su FK hacia
-   * `product_sizes`. Por eso esta spec no borra `sizes` en absoluto: son
-   * datos de referencia compartidos (cualquier corrida futura de la
-   * semilla los reutiliza por nombre vía `upsertSize`), y dejarlos no
-   * afecta a ninguna otra spec — ninguna cuenta filas totales de `sizes`.
-   *
-   * Tampoco se borran `product_sizes`, `product_ingredients`,
-   * `modifier_groups`, `modifier_options`, `modifier_option_prices` ni
-   * `crust_prices` de forma explícita: todas tienen `ON DELETE CASCADE`
-   * hacia `products`/`crusts` en las migraciones de Task 7, así que borrar
-   * el padre por id alcanza.
+   * `sizes` nunca se agrega acá ni se borra: son datos de referencia
+   * compartidos (ninguna otra spec cuenta filas totales de esa tabla), y
+   * dejarlos no afecta a nadie — ver `DevSeedResult.sizeIds` si se
+   * necesitaran para otra cosa.
    */
-  const captureSeededIds = async (): Promise<void> => {
-    const products: Array<{ id: string }> = await dataSource.query(
-      `select id from products where name = any($1)`,
-      [DEV_SEED_NAMES.products],
-    );
-    products.forEach((row) => seededProductIds.add(row.id));
-
-    const categories: Array<{ id: string }> = await dataSource.query(
-      `select id from categories where name = any($1)`,
-      [DEV_SEED_NAMES.categories],
-    );
-    categories.forEach((row) => seededCategoryIds.add(row.id));
-
-    const crusts: Array<{ id: string }> = await dataSource.query(
-      `select id from crusts where name = any($1)`,
-      [DEV_SEED_NAMES.crusts],
-    );
-    crusts.forEach((row) => seededCrustIds.add(row.id));
-
-    const ingredients: Array<{ id: string }> = await dataSource.query(
-      `select id from ingredients where name = any($1)`,
-      [DEV_SEED_NAMES.ingredients],
-    );
-    ingredients.forEach((row) => seededIngredientIds.add(row.id));
-
-    const zones: Array<{ id: string }> = await dataSource.query(
-      `select id from delivery_zones where name = any($1)`,
-      [DEV_SEED_NAMES.zones],
-    );
-    zones.forEach((row) => seededZoneIds.add(row.id));
-
-    // `business_hours` no tiene nombre para buscar por clave natural. Como
-    // `runDevSeed` acaba de hacer `ON CONFLICT (day_of_week) DO UPDATE`
-    // para los 7 días (0 a 6, ver `CHK_business_hours_day_of_week_range`),
-    // las filas que existen en la tabla EN ESTE INSTANTE son, por
-    // construcción, las que nuestra propia corrida acaba de escribir —
-    // capturamos sus ids ahora y borramos por esos ids ids más tarde
-    // (nunca con un `delete from business_hours` sin `where`): si otra
-    // spec (`store-admin`/`store-status`) reemplaza una de estas filas por
-    // una suya entre esta captura y la limpieza, el id cambia (nunca se
-    // reusa un id de Postgres) y el `delete ... where id = any(...)` de
-    // `cleanUpSeededIds` simplemente no la toca.
-    const hours: Array<{ id: string }> = await dataSource.query(
-      `select id from business_hours where day_of_week between 0 and 6`,
-    );
-    hours.forEach((row) => seededBusinessHourIds.add(row.id));
+  const recordSeedResult = (result: DevSeedResult): void => {
+    result.productIds.forEach((id) => seededProductIds.add(id));
+    result.categoryIds.forEach((id) => seededCategoryIds.add(id));
+    result.crustIds.forEach((id) => seededCrustIds.add(id));
+    result.ingredientIds.forEach((id) => seededIngredientIds.add(id));
+    result.zoneIds.forEach((id) => seededZoneIds.add(id));
+    result.businessHourIds.forEach((id) => seededBusinessHourIds.add(id));
   };
 
   const cleanUpSeededIds = async (): Promise<void> => {
@@ -166,8 +124,8 @@ describe('Semilla de desarrollo (e2e)', () => {
   });
 
   it('la semilla deja un catálogo navegable y un admin habilitado', async () => {
-    await runDevSeed({ adminEmail: 'dueño@pizzeria.com' });
-    await captureSeededIds();
+    const result = await runDevSeed({ adminEmail: 'dueño@pizzeria.com' });
+    recordSeedResult(result);
 
     const catalogo = await request(server).get('/catalog');
     expect(catalogo.body.categories.length).toBeGreaterThanOrEqual(3);
@@ -187,9 +145,8 @@ describe('Semilla de desarrollo (e2e)', () => {
   });
 
   it('la semilla es idempotente: correrla dos veces no duplica nada', async () => {
-    await runDevSeed({ adminEmail: 'dueño@pizzeria.com' });
-    await runDevSeed({ adminEmail: 'dueño@pizzeria.com' });
-    await captureSeededIds();
+    recordSeedResult(await runDevSeed({ adminEmail: 'dueño@pizzeria.com' }));
+    recordSeedResult(await runDevSeed({ adminEmail: 'dueño@pizzeria.com' }));
 
     const catalogo = await request(server).get('/catalog');
     const nombres = catalogo.body.categories
