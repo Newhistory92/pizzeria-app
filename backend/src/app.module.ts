@@ -4,6 +4,7 @@ import { dataSource } from './database/data-source';
 import { HealthController } from './health/health.controller';
 import { AuthModule } from './modules/auth/auth.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
+import { StoreModule } from './modules/store/store.module';
 
 @Module({
   imports: [
@@ -16,6 +17,7 @@ import { DeliveryModule } from './modules/delivery/delivery.module';
     }),
     AuthModule,
     DeliveryModule,
+    StoreModule,
   ],
   controllers: [HealthController],
 })
