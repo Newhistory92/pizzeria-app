@@ -5,6 +5,7 @@ import { OAuth2Client } from 'google-auth-library';
 import jwt from 'jsonwebtoken';
 import { loadEnv } from '../../config/env';
 import { User, UserRole } from './entities/user.entity';
+import { StaffWhitelistService } from './staff-whitelist.service';
 
 /**
  * Token de inyección del `OAuth2Client` de `google-auth-library`. Se expone
@@ -17,6 +18,17 @@ export const GOOGLE_OAUTH_CLIENT = 'GOOGLE_OAUTH_CLIENT';
 
 /** Vigencia del JWT para clientes (Global Constraints del plan: 30 días). */
 const CUSTOMER_TOKEN_TTL = '30d';
+
+/**
+ * Vigencia del JWT para personal (`admin`, `staff`, `rider`): 12 horas
+ * (Global Constraints del plan). Más corta que la de `customer` porque,
+ * a diferencia del cliente, un token de personal otorga acceso a
+ * operaciones sensibles del local — y no hay tabla de refresh tokens que
+ * permita revocarlo antes de que expire, así que la ventana de exposición
+ * de un token robado o de un acceso que debería haberse revocado se acota
+ * reduciendo directamente cuánto dura.
+ */
+const STAFF_TOKEN_TTL = '12h';
 
 export interface UserDto {
   id: string;
@@ -43,20 +55,27 @@ export class AuthService {
   constructor(
     @InjectRepository(User) private readonly users: Repository<User>,
     @Inject(GOOGLE_OAUTH_CLIENT) private readonly googleClient: OAuth2Client,
+    private readonly staffWhitelist: StaffWhitelistService,
   ) {}
 
   /**
-   * Valida el `idToken` de Google, y busca o crea al `User` correspondiente.
-   * Google es la fuente de verdad del email: nunca se confía en uno que
-   * venga del body de la request. Todo usuario creado aquí arranca con rol
-   * `customer` — la resolución de roles de personal vía lista blanca es
-   * responsabilidad de Task 4, no de este método.
+   * Valida el `idToken` de Google, busca o crea al `User` correspondiente, y
+   * resuelve su rol. Google es la fuente de verdad del email: nunca se
+   * confía en uno que venga del body de la request.
+   *
+   * El rol sale de `StaffWhitelistService.resolveRole(email)`, con
+   * `customer` como default si el email no está en la lista blanca — y se
+   * recalcula en cada login, no sólo al crear el usuario. Esto es lo que
+   * permite que dar de alta (o de baja) un email en la lista blanca tenga
+   * efecto la próxima vez que esa persona inicia sesión, sin necesitar
+   * ninguna migración de datos sobre usuarios existentes.
    */
   async loginWithGoogle(idToken: string): Promise<LoginResult> {
     const identity = await this.verifyGoogleToken(idToken);
     const email = identity.email.toLowerCase();
+    const role = (await this.staffWhitelist.resolveRole(email)) ?? UserRole.CUSTOMER;
 
-    const user = await this.findOrCreateCustomer(email, identity);
+    const user = await this.findOrCreateUser(email, identity, role);
     const accessToken = this.issueAccessToken(user);
 
     return {
@@ -70,12 +89,17 @@ export class AuthService {
     };
   }
 
-  private async findOrCreateCustomer(
+  private async findOrCreateUser(
     email: string,
     identity: GoogleIdentity,
+    role: UserRole,
   ): Promise<User> {
     const existing = await this.users.findOne({ where: { email } });
     if (existing) {
+      if (existing.role !== role) {
+        existing.role = role;
+        return this.users.save(existing);
+      }
       return existing;
     }
 
@@ -83,7 +107,7 @@ export class AuthService {
       email,
       googleId: identity.sub,
       name: identity.name,
-      role: UserRole.CUSTOMER,
+      role,
     });
     return this.users.save(created);
   }
@@ -112,10 +136,21 @@ export class AuthService {
   }
 
   private issueAccessToken(user: User): string {
+    const expiresIn =
+      user.role === UserRole.CUSTOMER ? CUSTOMER_TOKEN_TTL : STAFF_TOKEN_TTL;
     return jwt.sign(
       { sub: user.id, email: user.email, role: user.role },
       this.env.JWT_SECRET,
-      { expiresIn: CUSTOMER_TOKEN_TTL },
+      { expiresIn },
     );
+  }
+
+  /** Usado por `GET /auth/me`: resuelve el `UserDto` a partir del `sub` del JWT ya validado por `RolesGuard`. */
+  async getUserById(id: string): Promise<UserDto | null> {
+    const user = await this.users.findOne({ where: { id } });
+    if (!user) {
+      return null;
+    }
+    return { id: user.id, email: user.email, name: user.name, role: user.role };
   }
 }
