@@ -98,8 +98,14 @@ describe('Lista blanca de personal y guard de roles (e2e)', () => {
     verifyIdToken.mockReset();
     // Limpia lo que insertan estos tests para que la suite se pueda correr
     // repetidamente contra la misma base.
+    // Nota: ni 'g-10' ni 'g-20' ni 'g-3' están en la lista de cleanup de
+    // `auth-customer.e2e-spec.ts` (que borra 'g-1' y 'g-2' de forma
+    // defensiva en su propio afterEach) — reusar cualquiera de esos dos
+    // ids acá hacía que, al correr ambos archivos en paralelo, el cleanup
+    // de aquel archivo borrara a mitad de este test un usuario que este
+    // mismo test recién había creado.
     await dataSource.query(
-      `delete from users where google_id in ('g-1', 'g-2', 'g-3')`,
+      `delete from users where google_id in ('g-10', 'g-20', 'g-3')`,
     );
     await dataSource.query(
       `delete from staff_allowed_emails where email ilike 'caja@pizzeria.com'`,
@@ -119,7 +125,7 @@ describe('Lista blanca de personal y guard de roles (e2e)', () => {
 
   it('un email en la lista blanca entra con su rol', async () => {
     await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'staff', active: true });
-    mockGoogleVerify({ email: 'caja@pizzeria.com', sub: 'g-2', name: 'Caja' });
+    mockGoogleVerify({ email: 'caja@pizzeria.com', sub: 'g-20', name: 'Caja' });
     const res = await request(server).post('/auth/google').send({ idToken: 'x' });
     expect(res.body.user.role).toBe('staff');
   });
@@ -133,7 +139,7 @@ describe('Lista blanca de personal y guard de roles (e2e)', () => {
   // Review Focus 1
   it('un empleado desactivado pierde el acceso aunque su JWT siga vigente', async () => {
     await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'staff', active: true });
-    mockGoogleVerify({ email: 'caja@pizzeria.com', sub: 'g-2', name: 'Caja' });
+    mockGoogleVerify({ email: 'caja@pizzeria.com', sub: 'g-20', name: 'Caja' });
     const { body } = await request(server).post('/auth/google').send({ idToken: 'x' });
     const token = body.accessToken;
 
@@ -145,7 +151,11 @@ describe('Lista blanca de personal y guard de roles (e2e)', () => {
   });
 
   it('un cliente con token vigente no se ve afectado por la lista blanca', async () => {
-    mockGoogleVerify({ email: 'ana@gmail.com', sub: 'g-1', name: 'Ana' });
+    // Nota: `ana@gmail.com`/`g-1` son el fixture de `auth-customer.e2e-spec.ts`
+    // (Task 3); se usa `ana2@gmail.com`/`g-10` acá para no competir por la
+    // misma fila contra la misma base real cuando Jest corre ambos archivos
+    // de test en paralelo.
+    mockGoogleVerify({ email: 'ana2@gmail.com', sub: 'g-10', name: 'Ana' });
     const { body } = await request(server).post('/auth/google').send({ idToken: 'x' });
     await request(server).get('/auth/me').set(auth(body.accessToken)).expect(200);
   });
