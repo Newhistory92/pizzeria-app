@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { dataSource } from './database/data-source';
 import { HealthController } from './health/health.controller';
 import { AuthModule } from './modules/auth/auth.module';
+import { CatalogModule } from './modules/catalog/catalog.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
 import { StoreModule } from './modules/store/store.module';
 
@@ -16,6 +17,7 @@ import { StoreModule } from './modules/store/store.module';
       retryDelay: 1000,
     }),
     AuthModule,
+    CatalogModule,
     DeliveryModule,
     StoreModule,
   ],
