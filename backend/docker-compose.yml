@@ -1,0 +1,28 @@
+services:
+  postgres:
+    image: postgis/postgis:18-3.6
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: pizzeria
+      POSTGRES_PASSWORD: pizzeria_dev_password
+      POSTGRES_DB: pizzeria
+    ports:
+      # Solo localhost: nunca 0.0.0.0:5432 ni 5432:5432 a secas.
+      # Puerto de host 55432 (no 5432) porque esta máquina ya tiene un
+      # PostgreSQL nativo (servicio de Windows postgresql-x64-16) escuchando
+      # en 5432 que no se debe tocar; el puerto interno del contenedor sigue
+      # siendo 5432.
+      - "127.0.0.1:55432:5432"
+    volumes:
+      # A partir de la imagen oficial de Postgres 18, el punto de montaje
+      # esperado es /var/lib/postgresql (no .../data): el propio contenedor
+      # crea subdirectorios por versión mayor, compatibles con pg_ctlcluster.
+      - pizzeria_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pizzeria -d pizzeria"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  pizzeria_postgres_data:
