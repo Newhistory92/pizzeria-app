@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import http from 'node:http';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -13,7 +14,10 @@ import sharp from 'sharp';
 import { AppModule } from '../src/app.module';
 import { dataSource } from '../src/database/data-source';
 import { loadEnv } from '../src/config/env';
-import { registerUploadPlugins } from '../src/config/uploads-fastify';
+import {
+  DRAIN_TIMEOUT_MS,
+  registerUploadPlugins,
+} from '../src/config/uploads-fastify';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 
 describe('Subida de fotos de producto (e2e)', () => {
@@ -100,6 +104,88 @@ describe('Subida de fotos de producto (e2e)', () => {
     return metadata.width;
   };
 
+  /**
+   * Manda una request multipart que nunca termina de mandarse sola (nunca
+   * se llama `req.end()`; se la deja escribiendo de a poco, "trickle",
+   * hasta que el propio test la corta): si el servidor esperase a que ese
+   * body termine sin ningún tope de tiempo/bytes, esta promesa jamás
+   * resolvería sola. Sirve para probar que el drenaje de body sin leer
+   * (`registerUploadPlugins`) está acotado, no esperando indefinidamente a
+   * un cliente lento o que no termina nunca — y que ni siquiera se dispara
+   * para una ruta que no es la de subida.
+   */
+  const postNeverEndingMultipart = (
+    path: string,
+  ): Promise<{ status: number; elapsedMs: number }> => {
+    const address = server.address() as { port: number };
+    const start = Date.now();
+
+    return new Promise((resolvePromise) => {
+      const boundary = '----jestNeverEndingBoundary';
+      const req = http.request({
+        host: '127.0.0.1',
+        port: address.port,
+        method: 'POST',
+        path,
+        headers: {
+          'Content-Type': `multipart/form-data; boundary=${boundary}`,
+        },
+      });
+
+      let settled = false;
+      let capturedStatus: number | undefined;
+      let trickle: NodeJS.Timeout;
+      let safetyNet: NodeJS.Timeout;
+
+      const finish = (status: number): void => {
+        if (settled) return;
+        settled = true;
+        clearInterval(trickle);
+        clearTimeout(safetyNet);
+        // Por acá ya se leyó la respuesta entera (o ya hubo un error), así
+        // que cerrar el socket del lado del cliente ahora es seguro — si no
+        // se hace, Jest se queda con el handle abierto y `afterAll` nunca
+        // llega a cerrar la app (keep-alive sin loro que lo cierre).
+        req.destroy();
+        resolvePromise({ status, elapsedMs: Date.now() - start });
+      };
+
+      req.on('response', (res) => {
+        capturedStatus = res.statusCode;
+        // Dejar de escribir apenas llegan los headers de la respuesta: una
+        // vez que el servidor cerró del lado suyo (lo que puede pasar casi
+        // enseguida después de responder, ver `drainUnreadUploadBody`),
+        // seguir escribiendo en el socket tira un error de lado del cliente
+        // que no tiene nada que ver con lo que este test verifica.
+        clearInterval(trickle);
+        res.resume();
+        res.on('end', () => finish(capturedStatus ?? -1));
+        res.on('error', () => finish(capturedStatus ?? -1));
+      });
+      // Si el servidor corta el socket (esperado, una vez que ya mandó la
+      // respuesta y la cerró del lado suyo) antes de que el cliente llegue
+      // a ver el `end` de arriba, no es una falla real si ya capturamos el
+      // status — es sólo la conexión cerrándose como se espera.
+      req.on('error', () => finish(capturedStatus ?? -1));
+
+      req.write(
+        `--${boundary}\r\n` +
+          'Content-Disposition: form-data; name="file"; filename="x.bin"\r\n' +
+          'Content-Type: application/octet-stream\r\n\r\n',
+      );
+      trickle = setInterval(() => {
+        if (!settled) {
+          req.write(Buffer.alloc(1024, 0x41));
+        }
+      }, 50);
+
+      // Red de seguridad del test mismo: si por lo que sea el servidor no
+      // contesta nunca, no dejar el test colgado para siempre — que falle
+      // la aserción de status/tiempo en vez de timeotear la suite entera.
+      safetyNet = setTimeout(() => finish(-2), 10000);
+    });
+  };
+
   beforeAll(async () => {
     env = loadEnv();
 
@@ -114,6 +200,14 @@ describe('Subida de fotos de producto (e2e)', () => {
     await registerUploadPlugins(app);
     await app.getHttpAdapter().getInstance().ready();
     server = app.getHttpServer();
+    // Escucha en un puerto propio (en vez de depender de que supertest la
+    // arranque sola en el primer `request(server)...`) porque los tests de
+    // DoS más abajo necesitan el puerto de antemano para armar una request
+    // HTTP cruda con `node:http`. `supertest` detecta que ya está
+    // escuchando y reusa esta misma instancia.
+    await new Promise<void>((resolveListen) => {
+      server.listen(0, '127.0.0.1', resolveListen);
+    });
 
     await dataSource.initialize();
 
@@ -247,5 +341,70 @@ describe('Subida de fotos de producto (e2e)', () => {
       .set(auth(staffToken))
       .attach('file', fixture('pizza.jpg'))
       .expect(403);
+  });
+
+  it('sirve el archivo subido con cache-control inmutable de un año', async () => {
+    const productId = await seedProduct();
+
+    const uploadRes = await request(server)
+      .post(`/admin/products/${productId}/image`)
+      .set(auth(adminToken))
+      .attach('file', fixture('pizza.jpg'));
+    expect(uploadRes.status).toBe(201);
+    diskPathOf(uploadRes.body.imageUrl); // registra para limpieza
+    diskPathOf(uploadRes.body.imageThumbUrl);
+
+    const base = env.PUBLIC_BASE_URL.replace(/\/+$/, '');
+    const relativeUrl = uploadRes.body.imageUrl.slice(base.length) as string;
+
+    const getRes = await request(server).get(relativeUrl);
+    expect(getRes.status).toBe(200);
+    expect(getRes.headers['cache-control']).toBe(
+      'public, max-age=31536000, immutable',
+    );
+  });
+
+  // --- DoS: drenaje del body sin leer, acotado y sólo en la ruta de subida ---
+  //
+  // Antes de estos dos tests, el hook que drena el body multipart sin leer
+  // (para no cortar la conexión en seco en vez de mandar el status real)
+  // corría para CUALQUIER ruta con `Content-Type: multipart/*`, sin tope de
+  // bytes ni de tiempo. Eso lo hacía explotable: un cliente sin autenticar
+  // podía abrir muchas conexiones contra cualquier URL con un body lento o
+  // que nunca termina y bloquear sockets indefinidamente sin nunca recibir
+  // su 401/404. Los dos tests de abajo prueban exactamente eso — que ya no
+  // pasa — mandando un body que literalmente nunca se termina de escribir
+  // (nunca se llama a `req.end()`), así que si el servidor esperase sin
+  // tope la respuesta jamás llegaría dentro del tiempo que se verifica acá.
+
+  it('un multipart sin auth a una ruta que no existe responde rápido, no se cuelga', async () => {
+    const { status, elapsedMs } = await postNeverEndingMultipart(
+      '/esto-no-existe',
+    );
+
+    // Esta ruta no es la de subida: el hook de drenaje no debería ni
+    // activarse, así que el 404 de Fastify llega casi al instante — muy
+    // por debajo de `DRAIN_TIMEOUT_MS`, que es el tope que aplicaría si el
+    // hook (por error) se disparara acá también.
+    expect(status).toBe(404);
+    expect(elapsedMs).toBeLessThan(DRAIN_TIMEOUT_MS);
+  });
+
+  it('una subida sin auth con body que nunca termina no se ingiere entero antes de responder', async () => {
+    const productId = await seedProduct();
+
+    const { status, elapsedMs } = await postNeverEndingMultipart(
+      `/admin/products/${productId}/image`,
+    );
+
+    // Sin token: `RolesGuard` rechaza con 401 antes de que el handler
+    // llegue a leer nada del body. El body nunca termina de mandarse solo
+    // (ver `postNeverEndingMultipart`), así que si el drenaje no tuviera
+    // tope de tiempo esta request jamás resolvería; que vuelva bien por
+    // debajo del tope de la red de seguridad del test (10s) — y cerca del
+    // tope real configurado, no mucho más — prueba que el tiempo de espera
+    // está acotado, no abierto.
+    expect(status).toBe(401);
+    expect(elapsedMs).toBeLessThan(DRAIN_TIMEOUT_MS + 2000);
   });
 });

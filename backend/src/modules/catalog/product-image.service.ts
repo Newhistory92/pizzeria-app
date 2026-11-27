@@ -9,6 +9,16 @@ import { loadEnv } from '../../config/env';
 const DETAIL_WIDTH_PX = 1200;
 /** Ancho (px) de la imagen de tarjeta/listado. */
 const CARD_WIDTH_PX = 600;
+/**
+ * Tope de megapíxeles de entrada que `sharp` acepta decodificar. El default
+ * de `sharp` (~268 MP) deja pasar un archivo chico (ej. un PNG/WebP de pocos
+ * KB puede declarar dimensiones como 20000x20000) cuya decodificación
+ * ocupa ~1 GB de RAM — una bomba de descompresión. 50 MP sigue siendo mucho
+ * más que cualquier foto de producto real (una foto de 8000x6000 de un
+ * celular son 48 MP) y descarta ese caso con un 400, no con el proceso
+ * quedándose sin memoria.
+ */
+const MAX_INPUT_PIXELS = 50_000_000;
 
 export interface StoredProductImage {
   imageUrl: string;
@@ -71,18 +81,29 @@ export class ProductImageService {
    * Intenta decodificar y re-codificar el buffer en los dos tamaños WebP.
    * `sharp` es el único que decide si el contenido es una imagen válida: si
    * no puede parsearlo (archivo corrupto, o que simplemente no es una
-   * imagen, sin importar su extensión o el `Content-Type` declarado), esta
-   * llamada tira y se traduce a un 400.
+   * imagen, sin importar su extensión o el `Content-Type` declarado), o si
+   * excede `MAX_INPUT_PIXELS` (ver comentario ahí — posible bomba de
+   * descompresión), esta llamada tira y se traduce a un 400.
+   *
+   * Decodifica una sola vez: `sharp(buffer, {limitInputPixels}).rotate()`
+   * construye el pipeline base, y cada tamaño sale de un `.clone()` de ese
+   * pipeline en vez de volver a llamar a `sharp(buffer)` — exactamente el
+   * uso documentado de `clone()` para evitar pagar el costo de decodificar
+   * la misma imagen de entrada dos veces.
    */
   private async renderSizes(buffer: Buffer): Promise<[Buffer, Buffer]> {
     try {
-      const detailBuffer = await sharp(buffer)
-        .rotate()
+      const pipeline = sharp(buffer, {
+        limitInputPixels: MAX_INPUT_PIXELS,
+      }).rotate();
+
+      const detailBuffer = await pipeline
+        .clone()
         .resize({ width: DETAIL_WIDTH_PX })
         .webp()
         .toBuffer();
-      const cardBuffer = await sharp(buffer)
-        .rotate()
+      const cardBuffer = await pipeline
+        .clone()
         .resize({ width: CARD_WIDTH_PX })
         .webp()
         .toBuffer();
