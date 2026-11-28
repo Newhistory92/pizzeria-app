@@ -5,6 +5,7 @@ import { HealthController } from './health/health.controller';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
+import { PricingModule } from './modules/pricing/pricing.module';
 import { StoreModule } from './modules/store/store.module';
 
 @Module({
@@ -19,6 +20,7 @@ import { StoreModule } from './modules/store/store.module';
     AuthModule,
     CatalogModule,
     DeliveryModule,
+    PricingModule,
     StoreModule,
   ],
   controllers: [HealthController],

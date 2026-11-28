@@ -64,7 +64,8 @@
       "ts"
     ],
     "rootDir": ".",
-    "testRegex": "(/test/.*|(\\.|/)(e2e-spec))\\.ts$",
+    "testRegex": "(\\.|/)e2e-spec\\.ts$",
+    "testPathIgnorePatterns": ["/node_modules/", "/dist/"],
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
