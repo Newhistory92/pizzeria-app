@@ -12,11 +12,23 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 
 /**
- * Mismo cuadrado de referencia que `zones.e2e-spec.ts`: cubre el punto de
- * prueba lat=-31.537, lng=-68.536 que usa el brief de esta tarea.
+ * Cuadrado propio de este archivo, deliberadamente alejado de los que usan
+ * `zones.e2e-spec.ts` (lng [-68.540,-68.528], lat [-31.542,-31.530]) y
+ * `zones-admin.e2e-spec.ts` (lng [-68.560,-68.550], lat [-31.560,-31.550]).
+ * `ZoneResolverService.resolveZoneForPoint` desempata por
+ * `delivery_fee_cents ASC` entre *todas* las zonas activas que cubren un
+ * punto, y como Jest corre los specs e2e en workers separados contra la
+ * misma base, si este cuadrado/punto overlapeara con el de otro archivo una
+ * corrida concurrente podría resolver a la zona más barata de ese otro
+ * archivo en lugar de la propia (ver hallazgo de review). Este rango
+ * (lng [-68.600,-68.590], lat [-31.600,-31.590]) no se superpone con
+ * ninguno de los anteriores en ninguna de las dos coordenadas.
  */
-const SQUARE_A =
-  'POLYGON((-68.540 -31.540, -68.540 -31.530, -68.530 -31.530, -68.530 -31.540, -68.540 -31.540))';
+const SQUARE_B =
+  'POLYGON((-68.600 -31.600, -68.600 -31.590, -68.590 -31.590, -68.590 -31.600, -68.600 -31.600))';
+
+/** Punto de prueba propio, dentro de SQUARE_B. */
+const TEST_POINT = { lat: -31.595, lng: -68.595 };
 
 interface AddressDto {
   id: string;
@@ -36,13 +48,14 @@ describe('Direcciones del cliente (e2e)', () => {
   let server: ReturnType<NestFastifyApplication['getHttpServer']>;
   let env: ReturnType<typeof loadEnv>;
 
-  let zoneId: string;
   let customerId: string;
   let otroUsuarioId: string;
   let customerToken: string;
 
   /** Direcciones creadas por los tests, borradas scoped por id en `afterEach`. */
   const createdAddressIds: string[] = [];
+  /** Zonas creadas por los tests, scoped por id y borradas en `afterEach`. */
+  const seededZoneIds: string[] = [];
 
   const auth = (token: string): Record<string, string> => ({
     Authorization: `Bearer ${token}`,
@@ -64,13 +77,28 @@ describe('Direcciones del cliente (e2e)', () => {
     return rows[0].id;
   };
 
+  /** Inserta la zona de prueba de este archivo, scoped por test. */
+  const seedZone = async (): Promise<string> => {
+    const rows = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro direcciones', ST_SetSRID(ST_GeomFromText($1), 4326), 150000, 30, 45, true)
+       returning id`,
+      [SQUARE_B],
+    );
+    const id = rows[0].id;
+    seededZoneIds.push(id);
+    return id;
+  };
+
   /** Inserta una dirección directo por SQL, para simular la de otro usuario. */
-  const seedAddressFor = async (userId: string): Promise<string> => {
+  const seedAddressFor = async (userId: string, zoneId: string): Promise<string> => {
     const rows = await dataSource.query(
       `insert into addresses (user_id, label, lat, lng, formatted_address, delivery_zone_id)
-       values ($1, 'Otra', -31.537, -68.536, 'Otra dirección', $2)
+       values ($1, 'Otra', $2, $3, 'Otra dirección', $4)
        returning id`,
-      [userId, zoneId],
+      [userId, TEST_POINT.lat, TEST_POINT.lng, zoneId],
     );
     createdAddressIds.push(rows[0].id);
     return rows[0].id;
@@ -92,16 +120,6 @@ describe('Direcciones del cliente (e2e)', () => {
 
     await dataSource.initialize();
 
-    const zoneRows = await dataSource.query(
-      `insert into delivery_zones
-        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
-       values
-        ('Centro direcciones', ST_SetSRID(ST_GeomFromText($1), 4326), 150000, 30, 45, true)
-       returning id`,
-      [SQUARE_A],
-    );
-    zoneId = zoneRows[0].id;
-
     customerId = await seedUser('cliente-direcciones@gmail.com', 'g-direcciones-1');
     otroUsuarioId = await seedUser('otro-direcciones@gmail.com', 'g-direcciones-2');
 
@@ -119,10 +137,15 @@ describe('Direcciones del cliente (e2e)', () => {
       ]);
       createdAddressIds.length = 0;
     }
+    if (seededZoneIds.length > 0) {
+      await dataSource.query(`delete from delivery_zones where id = any($1)`, [
+        seededZoneIds,
+      ]);
+      seededZoneIds.length = 0;
+    }
   });
 
   afterAll(async () => {
-    await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
     await dataSource.query(`delete from users where id = any($1)`, [
       [customerId, otroUsuarioId],
     ]);
@@ -131,13 +154,14 @@ describe('Direcciones del cliente (e2e)', () => {
   });
 
   it('guarda una dirección con la zona resuelta y su envío', async () => {
+    const zoneId = await seedZone();
     const res = await request(server)
       .post('/addresses')
       .set(auth(customerToken))
       .send({
         label: 'Casa',
-        lat: -31.537,
-        lng: -68.536,
+        lat: TEST_POINT.lat,
+        lng: TEST_POINT.lng,
         formattedAddress: 'Av. Libertador 1234',
         referenceNote: 'Portón verde',
       });
@@ -161,15 +185,16 @@ describe('Direcciones del cliente (e2e)', () => {
   });
 
   it('GET /addresses sólo devuelve las direcciones del usuario del token', async () => {
-    await seedAddressFor(otroUsuarioId);
+    const zoneId = await seedZone();
+    await seedAddressFor(otroUsuarioId, zoneId);
 
     const createRes = await request(server)
       .post('/addresses')
       .set(auth(customerToken))
       .send({
         label: 'Casa',
-        lat: -31.537,
-        lng: -68.536,
+        lat: TEST_POINT.lat,
+        lng: TEST_POINT.lng,
         formattedAddress: 'Av. Libertador 1234',
       });
     createdAddressIds.push(createRes.body.id);
