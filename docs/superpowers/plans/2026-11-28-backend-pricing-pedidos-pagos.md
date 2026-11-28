@@ -491,6 +491,17 @@ Columnas que el diseño fija y que las tareas siguientes dan por hechas:
 `amount_cents`, `cash_change_for_cents`, `idempotency_key`.
 `refunds` lleva `payment_id`, `mp_refund_id`, `amount_cents`, `reason`,
 `status`, `idempotency_key` (unique), `created_by`, `created_at`.
+`order_items` lleva `order_id`, `size_name_snapshot`, `crust_name_snapshot`,
+`unit_price_snapshot_cents`, `quantity`. `order_item_halves` lleva
+`order_item_id`, `half`, `product_name_snapshot`, `price_snapshot_cents`.
+`order_item_modifiers` lleva `order_item_half_id`, `kind`,
+`ingredient_id_snapshot` (nullable, sólo en un `remove`),
+`option_id_snapshot` (nullable, sólo en un `add`), `name_snapshot`,
+`price_snapshot_cents`. `order_status_history` lleva `order_id`, `status`,
+`changed_by_user_id` (nullable), `created_at`. Los `_snapshot` monetarios
+llevan sufijo `_cents` (no `_snapshot` a secas) para que el grep de
+"toda columna de dinero termina en `_cents`" (Global Constraints) siga
+valiendo sin excepción.
 
 - [ ] **Step 1: Escribir los tests que fallan**
 
@@ -590,6 +601,9 @@ idempotencia, local abierto y envío sin necesitar Mercado Pago.
 - Create: `backend/src/modules/orders/orders.controller.ts`
 - Modify: `backend/src/app.module.ts` (importar `OrdersModule`)
 - Test: `backend/test/orders-create.e2e-spec.ts`
+- Modify: `backend/test/store.e2e-spec.ts` (agrega un describe nuevo para los
+  tres tests que mutan `store_settings`/`business_hours` — ver nota debajo
+  del bloque de tests de este task)
 
 **Interfaces:**
 - Consumes: `PricingService.priceOrder` (Task 2); entidades de Task 3;
@@ -663,26 +677,28 @@ it('el mismo idempotencyKey dos veces devuelve el mismo pedido', async () => {
   expect(filas).toHaveLength(1);
 });
 
-// Review Focus 3
-it('con el local cerrado por horario el checkout se bloquea', async () => {
-  await cerrarPorHorario();
-  const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-3'));
-  expect(res.status).toBe(409);
-  expect(res.body.message).toMatch(/cerrado/i);
-});
-
-it('con los pedidos pausados a mano el checkout se bloquea', async () => {
-  await dataSource.query(`update store_settings set accepting_orders = false where id = 1`);
-  const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-4'));
-  expect(res.status).toBe(409);
-});
-
-it('un subtotal por debajo del mínimo se rechaza', async () => {
-  await dataSource.query(`update store_settings set min_order_amount_cents = 5000000 where id = 1`);
-  const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-5'));
-  expect(res.status).toBe(400);
-  expect(res.body.message).toMatch(/mínimo/i);
-});
+// Review Focus 3 — estos tres van en test/store.e2e-spec.ts (ver nota debajo
+// del bloque de tests), no acá:
+//
+// it('con el local cerrado por horario el checkout se bloquea', async () => {
+//   await seedHours({ ...horario que no cubre "ahora"... });
+//   const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-3'));
+//   expect(res.status).toBe(409);
+//   expect(res.body.message).toMatch(/cerrado/i);
+// });
+//
+// it('con los pedidos pausados a mano el checkout se bloquea', async () => {
+//   await setAcceptingOrders(false);
+//   const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-4'));
+//   expect(res.status).toBe(409);
+// });
+//
+// it('un subtotal por debajo del mínimo se rechaza', async () => {
+//   await dataSource.query(`update store_settings set min_order_amount_cents = 5000000 where id = 1`);
+//   const res = await request(server).post('/orders').set(auth(customerToken)).send(pedidoValido('k-5'));
+//   expect(res.status).toBe(400);
+//   expect(res.body.message).toMatch(/mínimo/i);
+// });
 
 // Review Focus 4
 it('si la zona de la dirección salió más caro, se cobra el envío que vio el cliente', async () => {
@@ -729,9 +745,24 @@ it('no acepta un importe enviado por el cliente', async () => {
 });
 ```
 
+**Por qué tres tests van en otro archivo:** `store_settings` y `business_hours`
+son filas/tablas globales de un solo local — el plan 1 ya tuvo una carrera real
+entre specs de archivos distintos mutándolas en paralelo (workers default de
+Jest) y la resolvió uniendo todo lo que las toca en `test/store.e2e-spec.ts`. Los
+tres tests de arriba comentados ("cerrado por horario", "pausado a mano",
+"debajo del mínimo") mutan esas mismas filas, así que agregan un describe nuevo
+al final de `test/store.e2e-spec.ts` (p. ej. `'Checkout bloqueado por
+configuración del local (e2e)'`), con su propio `beforeAll` que bootstrea
+`AppModule` (ya incluye `OrdersModule` una vez commiteado este task) y crea
+address/zona/cliente igual que el resto de este task. Reusan `seedHours` y
+`setAcceptingOrders` si ese archivo ya los expone en un scope accesible, o los
+redeclaran dentro del describe nuevo. El resto de los tests de este task (los
+no comentados arriba) sí van en `orders-create.e2e-spec.ts`: no tocan ningún
+recurso compartido entre archivos.
+
 - [ ] **Step 2: Correr los tests y verificar que fallan**
 
-Run: `npm test -- orders-create`
+Run: `npm test -- orders-create && npm test -- store.e2e-spec`
 Expected: FAIL — `/orders` no existe.
 
 - [ ] **Step 3: Implementar `OrdersService.createOrder`**
@@ -756,13 +787,20 @@ es `BadRequestException`). `expires_at` queda null: sólo expiran los
 
 - [ ] **Step 4: Correr los tests y verificar que pasan**
 
-Run: `npm test -- orders-create`
-Expected: PASS
+Run: `npm test -- orders-create && npm test -- store.e2e-spec`
+Expected: PASS en los dos archivos.
 
-- [ ] **Step 5: Commit**
+- [ ] **Step 5: Correr toda la suite**
+
+Run: `npm test`
+Expected: PASS — confirma que agregar un describe a `store.e2e-spec.ts` no
+reintrodujo la carrera que el plan 1 cerró (correr dos o tres veces si hay
+cualquier duda).
+
+- [ ] **Step 6: Commit**
 
 ```bash
-git add backend/src/modules/orders backend/src/app.module.ts backend/test/orders-create.e2e-spec.ts
+git add backend/src/modules/orders backend/src/app.module.ts backend/test/orders-create.e2e-spec.ts backend/test/store.e2e-spec.ts
 git commit -m "feat(orders): creación de pedido en efectivo con snapshot e idempotencia"
 ```
 
@@ -1064,9 +1102,11 @@ git commit -m "feat(orders): asignación de repartidor y cobro en efectivo desde
 
 **Files:**
 - Create: `backend/src/modules/payments/mercado-pago.client.ts`
+- Create: `backend/src/modules/payments/mercado-pago.module.ts`
 - Create: `backend/src/modules/payments/payments.module.ts`
 - Modify: `backend/src/config/env.ts` (`MP_ACCESS_TOKEN`, `MP_WEBHOOK_SECRET`, `APP_DEEP_LINK_BASE`)
 - Modify: `backend/.env.example`
+- Modify: `backend/src/modules/orders/orders.module.ts` (importar `MercadoPagoModule`)
 - Modify: `backend/src/modules/orders/orders.service.ts` (camino Mercado Pago)
 - Test: `backend/test/orders-mercadopago.e2e-spec.ts`
 
@@ -1074,6 +1114,17 @@ git commit -m "feat(orders): asignación de repartidor y cobro en efectivo desde
 - Consumes: `createOrder` (Task 4).
 - Produces el puerto que Task 9 y Task 10 también usan, con el token de
   inyección que los tests sobreescriben (mismo patrón que `GOOGLE_OAUTH_CLIENT`):
+
+**Decisión de wiring (por qué hay un módulo nuevo acá):** `OrdersService`
+necesita el cliente de Mercado Pago (este task) y, más adelante,
+`PaymentsService` necesita `OrdersService.transition` (Task 9) — un ciclo
+real entre `OrdersModule` y `PaymentsModule`. Para la mitad de ese ciclo que
+resuelve este task, el cliente de MP sale de un tercer módulo chico,
+`MercadoPagoModule` (sólo provee y exporta `MERCADO_PAGO_CLIENT`; no importa
+ni a `OrdersModule` ni a `PaymentsModule`), que tanto `OrdersModule` como
+`PaymentsModule` importan directamente. Así `OrdersModule` nunca necesita
+importar `PaymentsModule` para esto. La otra mitad del ciclo (Task 9) se
+resuelve con `forwardRef`, documentado ahí.
 
 ```ts
 export const MERCADO_PAGO_CLIENT = 'MERCADO_PAGO_CLIENT';
@@ -1154,6 +1205,14 @@ ser explícito y auditable, y la superficie que usamos son cuatro llamadas.
 (`totalCents / 100`): MP factura en unidades, no en centavos; la conversión vive
 sólo en este archivo.
 
+`mercado-pago.module.ts` es un `@Module` minúsculo: `providers: [{ provide:
+MERCADO_PAGO_CLIENT, useClass: MercadoPagoHttpClient }]`,
+`exports: [MERCADO_PAGO_CLIENT]`, sin `imports`. `payments.module.ts` lo
+importa (lo va a necesitar `PaymentsService` en Task 9/10) y también lo
+importa `orders.module.ts` (modificado en este task), así `OrdersService`
+inyecta `@Inject(MERCADO_PAGO_CLIENT) private readonly mercadoPago:
+MercadoPagoClient` sin que `OrdersModule` dependa de `PaymentsModule`.
+
 En `createOrder`, el camino Mercado Pago inserta el pedido con
 `status = pending_payment` y `expires_at = created_at + interval '30 minutes'`,
 y pide la preferencia **dentro** de la transacción: si MP falla, hace rollback y
@@ -1184,15 +1243,28 @@ declararse pagado solo.
 - Create: `backend/src/modules/payments/mercado-pago.signature.ts`
 - Create: `backend/src/modules/payments/payments.service.ts`
 - Create: `backend/src/modules/payments/payments.controller.ts`
+- Modify: `backend/src/modules/payments/payments.module.ts` (agregar `PaymentsService`, `PaymentsController`, importar `OrdersModule`, exportar `PaymentsService`)
 - Modify: `backend/src/app.module.ts` (importar `PaymentsModule`)
 - Test: `backend/test/payments-webhook.e2e-spec.ts`
 
 **Interfaces:**
-- Consumes: `MercadoPagoClient` (Task 8), `OrdersService.transition` (Task 6).
+- Consumes: `MercadoPagoClient` (Task 8), `OrdersService.transition` y
+  `OrdersService.findByIdFor` (Task 6/5).
 - Produces: `POST /payments/mercadopago/webhook` (público, sin JWT),
   `POST /orders/:id/payment/sync` (cliente dueño del pedido),
   `PaymentsService.confirmFromProvider(orderId: string): Promise<PaymentStatus>`,
   y `verifyWebhookSignature(input: { dataId: string; requestId: string | undefined; signatureHeader: string | undefined; secret: string }): boolean`.
+
+**Decisión de wiring (continúa la de Task 8):** `PaymentsModule` importa
+`OrdersModule` para usar `OrdersService`, pero `OrdersModule` va a necesitar
+importar `PaymentsModule` de vuelta en Task 10 (el admin de pedidos
+reembolsa al cancelar/rechazar) — un ciclo real entre ambos dominios, no un
+error de diseño. Se resuelve con `forwardRef`, en los dos lados: acá,
+`payments.module.ts` importa `forwardRef(() => OrdersModule)` (dejarlo así
+desde este task, no esperar a Task 10, porque NestJS exige `forwardRef` en
+ambos extremos de un ciclo o no alcanza con arreglarlo de un solo lado) y
+`PaymentsService` inyecta `@Inject(forwardRef(() => OrdersService))
+private readonly orders: OrdersService`.
 
 - [ ] **Step 1: Escribir los tests que fallan**
 
@@ -1302,6 +1374,14 @@ El webhook responde 200 incluso cuando no hay nada que hacer: un 500 hace que MP
 reintente para siempre. Un `data.id` que no corresponde a ningún pedido nuestro
 se registra y se responde 200 sin tocar nada.
 
+`POST /orders/:id/payment/sync` en `PaymentsController` primero resuelve el
+pedido con `this.orders.findByIdFor(orderId, request.user)` (ajeno ⇒
+`NotFoundException`, mismo criterio de visibilidad que Task 5) y recién
+después llama a `confirmFromProvider`, que para este camino usa
+`findPaymentByExternalReference` en lugar de `getPayment` (todavía no hay
+`mp_payment_id` guardado). Devuelve el pedido ya reconciliado
+(`OrdersService.findByIdFor` de nuevo, después de confirmar).
+
 - [ ] **Step 5: Correr los tests y verificar que pasan**
 
 Run: `npm test -- payments-webhook`
@@ -1323,14 +1403,31 @@ un pedido pago va a pasar desde la primera semana".
 
 **Files:**
 - Modify: `backend/src/modules/payments/payments.service.ts` (`refundOrder`)
-- Modify: `backend/src/modules/orders/orders-admin.controller.ts` (`cancel`)
-- Modify: `backend/src/modules/orders/orders.service.ts` (rechazo que dispara reembolso)
+- Modify: `backend/src/modules/orders/orders-admin.controller.ts` (`cancel`, y el
+  `reject` que ya existe desde Task 6, para disparar el reembolso)
+- Modify: `backend/src/modules/orders/orders.module.ts` (importar `PaymentsModule`)
 - Test: `backend/test/payments-refund.e2e-spec.ts`
 
 **Interfaces:**
-- Consumes: `MercadoPagoClient.refund` (Task 8), `transition` (Task 6).
+- Consumes: `MercadoPagoClient.refund` (Task 8), `transition` (Task 6),
+  `PaymentsService` exportado por `PaymentsModule` (Task 9).
 - Produces: `POST /admin/orders/:id/cancel` (body `{ reason }`, sólo `admin`) y
   `PaymentsService.refundOrder(orderId: string, reason: string, createdBy: string | null): Promise<void>`.
+
+**Decisión de wiring (cierra el ciclo de Task 8/9):** `orders.module.ts`
+importa `forwardRef(() => PaymentsModule)` (recíproco del `forwardRef` que
+`payments.module.ts` ya tiene sobre `OrdersModule` desde Task 9).
+`OrdersAdminController` (vive en `OrdersModule`) inyecta `PaymentsService`
+normal, sin `forwardRef` en el constructor: el `forwardRef` sólo hace falta
+donde el ciclo de módulos se cierra (los dos `imports`) y donde una clase
+inyecta algo de un módulo que todavía se está resolviendo; un controller no
+participa de ese ciclo de clases, sólo el `OrdersService ↔ PaymentsService`
+si en algún lugar se inyectaran entre sí — cosa que este task evita a
+propósito poniendo la orquestación en el controller: `OrdersService` nunca
+inyecta `PaymentsService`, ni al revés. `cancel` y `reject` llaman primero a
+`PaymentsService.refundOrder` (si corresponde) y recién después a
+`OrdersService.transition(...)`, nunca al revés — un `cancelled`/`rejected`
+con la plata todavía en MP es el anti-objetivo del diseño.
 
 Decisión que el diseño deja abierta y que este plan cierra: la matriz de permisos
 da "cancelar pedido pago / reembolsar" sólo a `admin`, pero "aceptar / rechazar"
@@ -1434,6 +1531,10 @@ efectivo o con pago `pending`, cancela sin tocar MP.
 
 En `reject`, si el pago del pedido es de Mercado Pago y está `approved`, llamar a
 `refundOrder` antes de la transición, con `createdBy` del usuario que rechaza.
+
+`OrdersAdminController` pasa a inyectar `PaymentsService` en su constructor
+(provisto por `PaymentsModule`, que `OrdersModule` ya importa desde este
+task) además del `OrdersService` que ya tenía desde Task 6.
 
 - [ ] **Step 4: Correr los tests y verificar que pasan**
 
