@@ -161,8 +161,15 @@ arrancar si falta una variable.
 
 - [ ] **Step 4: Escribir `docker-compose.yml` con PostgreSQL 18 + PostGIS**
 
-Imagen `postgis/postgis:18-3.5` (o el tag vigente de PostGIS para PG 18).
-El mapeo de puertos es `127.0.0.1:5432:5432`, nunca `0.0.0.0`.
+Imagen `postgis/postgis:18-3.6` (el tag `18-3.5` no existe en Docker Hub;
+verificado durante Task 1 — usar el tag vigente de PostGIS para PG 18 si este
+también deja de existir). El mapeo de puertos es `127.0.0.1:55432:5432`, nunca
+`0.0.0.0`. El puerto host es `55432`, no el `5432` por defecto, porque esta
+máquina de desarrollo ya tiene un PostgreSQL nativo escuchando en `5432`
+(servicio de Windows `postgresql-x64-16`) y no es parte de este plan
+detener o reconfigurar un servicio del sistema que puede estar en uso por
+otra cosa. Sigue atado a `127.0.0.1`, que es lo que la restricción global
+exige. `DATABASE_URL` en `.env.example` usa el puerto `55432`.
 
 - [ ] **Step 5: Implementar `HealthController.check()` en `src/health/health.controller.ts`**
 
