@@ -13,6 +13,6 @@ import { StoreHoursService } from './store-hours.service';
   imports: [TypeOrmModule.forFeature([StoreSettings, BusinessHours]), AuthModule],
   controllers: [StoreController, StoreAdminController],
   providers: [StoreHoursService],
-  exports: [StoreHoursService],
+  exports: [StoreHoursService, TypeOrmModule],
 })
 export class StoreModule {}

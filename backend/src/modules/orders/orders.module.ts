@@ -1,8 +1,6 @@
 import { Module } from '@nestjs/common';
-import { TypeOrmModule } from '@nestjs/typeorm';
 import { AuthModule } from '../auth/auth.module';
 import { PricingModule } from '../pricing/pricing.module';
-import { StoreSettings } from '../store/entities/store-settings.entity';
 import { StoreModule } from '../store/store.module';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
@@ -15,19 +13,16 @@ import { OrdersService } from './orders.service';
  * `addresses`/`delivery_zones` (mismo patrón que `ZoneResolverService`),
  * sin depender de que `DeliveryModule` exporte nada.
  *
- * `TypeOrmModule.forFeature([StoreSettings])` se declara ACÁ (en vez de
- * depender de que `StoreModule` exporte su propio repositorio, que no
- * exporta) para que `OrdersService` pueda inyectar
- * `Repository<StoreSettings>` directamente — ver el comentario de
- * `OrdersService` sobre por qué esa lectura no usa SQL crudo.
+ * No se declara `TypeOrmModule.forFeature([StoreSettings])` acá: `StoreModule`
+ * ya re-exporta su propio `TypeOrmModule` (que registró `StoreSettings` y
+ * `BusinessHours`), así que `OrdersService` puede inyectar
+ * `Repository<StoreSettings>` directamente a través de ese import, sin
+ * una segunda registración del mismo entity en dos módulos distintos — ver
+ * el comentario de `OrdersService` sobre por qué esa lectura no usa SQL
+ * crudo.
  */
 @Module({
-  imports: [
-    AuthModule,
-    PricingModule,
-    StoreModule,
-    TypeOrmModule.forFeature([StoreSettings]),
-  ],
+  imports: [AuthModule, PricingModule, StoreModule],
   controllers: [OrdersController],
   providers: [OrdersService],
   exports: [OrdersService],
