@@ -5,24 +5,23 @@ import {
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
-  Unique,
 } from 'typeorm';
 import { Payment } from './payment.entity';
 
 /**
  * Registro de cada notificación webhook de Mercado Pago recibida para un
- * pago, usado para procesar los eventos de forma idempotente (una tarea
- * posterior consume esta tabla): `externalEventId` es el id que manda
- * Mercado Pago en cada notificación y es único, así un reintento del mismo
- * webhook no se procesa dos veces. `payload` guarda el cuerpo crudo para
- * auditoría/debug.
+ * pago. Columnas fijadas por el esquema que necesita la tarea de webhooks
+ * (tarea posterior): `id, payment_id, raw_payload, processed, received_at`.
  *
- * No especificada por columnas en el diseño del plan (a diferencia de
- * `payments`/`refunds`); se modela aquí con el mínimo necesario para
- * idempotencia de webhook, que es la preocupación explícita del plan.
+ * Sin restricción de unicidad: Mercado Pago puede entregar la misma
+ * notificación más de una vez (su cuerpo no trae un id de evento propio,
+ * sólo `data.id`, que es el id del pago y se repite en cada reintento), y
+ * el diseño de idempotencia de la tarea de webhooks es insertar una fila
+ * nueva por cada entrega y volver a chequear el estado real contra la API
+ * de Mercado Pago, no deduplicar por un id de evento. `processed` lo marca
+ * en `true` esa tarea posterior una vez que actuó sobre el evento.
  */
 @Entity('payment_events')
-@Unique('UQ_payment_events_external_event_id', ['externalEventId'])
 export class PaymentEvent {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -34,12 +33,12 @@ export class PaymentEvent {
   @JoinColumn({ name: 'payment_id' })
   payment: Payment;
 
-  @Column({ name: 'external_event_id', type: 'varchar' })
-  externalEventId: string;
+  @Column({ name: 'raw_payload', type: 'jsonb' })
+  rawPayload: Record<string, unknown>;
 
-  @Column({ type: 'jsonb' })
-  payload: Record<string, unknown>;
+  @Column({ type: 'boolean', default: false })
+  processed: boolean;
 
-  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-  createdAt: Date;
+  @CreateDateColumn({ name: 'received_at', type: 'timestamptz' })
+  receivedAt: Date;
 }
