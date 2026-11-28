@@ -64,12 +64,23 @@ export class OrdersController {
     return this.ordersService.createOrder(request.user.sub, input);
   }
 
+  /**
+   * Antes de `:id` a propósito: si `:id` se registrara primero, "mine"
+   * podría resolverse como un valor de `id` en vez de como esta ruta
+   * literal (depende del router subyacente, y no vale la pena apostar a su
+   * orden de prioridad interno).
+   */
+  @Get('mine')
+  async findMine(@Req() request: AuthenticatedRequest): Promise<OrderDto[]> {
+    return this.ordersService.findForUser(request.user.sub);
+  }
+
   @Get(':id')
   async findOne(
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
-    return this.ordersService.getOrderById(request.user.sub, id);
+    return this.ordersService.findByIdFor(id, request.user);
   }
 
   private parseCreateOrderInput(body: CreateOrderRequestBody): CreateOrderInput {

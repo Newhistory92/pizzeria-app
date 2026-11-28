@@ -17,6 +17,8 @@ import { STORE_SETTINGS_ID, StoreHoursService } from '../store/store-hours.servi
 import { StoreSettings } from '../store/entities/store-settings.entity';
 import { PaymentStatus } from '../payments/entities/payment.entity';
 import { OrderStatus, PaymentMethod } from './entities/order.entity';
+import { UserRole } from '../auth/entities/user.entity';
+import { AccessTokenPayload } from '../../common/roles.guard';
 
 /** Código de error de Postgres para violación de unique constraint. */
 const UNIQUE_VIOLATION = '23505';
@@ -259,12 +261,52 @@ export class OrdersService {
     }
   }
 
-  async getOrderById(userId: string, orderId: string): Promise<OrderDto> {
-    const order = await this.loadOrderDto(orderId, userId);
+  /**
+   * Lectura para seguimiento (Task 5). `requester` es el payload completo del
+   * JWT (no sólo el `userId`) porque la regla de acceso depende del rol: un
+   * `customer` sólo puede ver SUS pedidos (cualquier otro ⇒
+   * `NotFoundException`, nunca `ForbiddenException` — no se le confirma a un
+   * cliente que el id de un pedido ajeno existe); cualquier otro rol
+   * (`staff`/`admin`/`rider`, ya autenticado y revalidado contra la lista
+   * blanca por `RolesGuard`) puede ver cualquier pedido, para atender al
+   * cliente o hacer seguimiento del reparto. Task 9 reusa este método para
+   * devolver el pedido ya reconciliado.
+   */
+  async findByIdFor(
+    orderId: string,
+    requester: AccessTokenPayload,
+  ): Promise<OrderDto> {
+    const order = await this.loadOrderDto(orderId);
     if (!order) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado`);
     }
-    return order;
+    if (requester.role === UserRole.CUSTOMER && order.userId !== requester.sub) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
+    const { userId: _userId, ...dto } = order;
+    return dto;
+  }
+
+  /**
+   * Todos los pedidos del usuario, más nuevo primero. No hay chequeo de rol
+   * acá: `userId` siempre sale de `request.user.sub` (ver el controller),
+   * así que un `customer` nunca puede pedir la lista de otro.
+   */
+  async findForUser(userId: string): Promise<OrderDto[]> {
+    const idRows: Array<{ id: string }> = await this.dataSource.query(
+      `select id from orders where user_id = $1 order by created_at desc`,
+      [userId],
+    );
+    const orders = await Promise.all(
+      idRows.map((row) => this.loadOrderDto(row.id)),
+    );
+    return orders.map((order) => {
+      // Las filas vinieron de una query hecha un instante antes: no pueden
+      // haber desaparecido entre medio salvo un borrado físico, que este
+      // dominio no hace.
+      const { userId: _userId, ...dto } = order!;
+      return dto;
+    });
   }
 
   /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
@@ -343,6 +385,10 @@ export class OrdersService {
     idempotencyKey: string,
     userId: string,
   ): Promise<OrderDto | null> {
+    // El `where ... and user_id = $2` ya scopea el id al usuario que repite
+    // la llamada: `loadOrderDto` no necesita (ni debe) volver a filtrar por
+    // usuario, porque también la usan `findByIdFor`/`findForUser` (Task 5)
+    // para pedidos ajenos (staff) o para la lista completa de un usuario.
     const [row]: Array<{ id: string }> = await this.dataSource.query(
       `select id from orders where idempotency_key = $1 and user_id = $2`,
       [idempotencyKey, userId],
@@ -350,7 +396,12 @@ export class OrdersService {
     if (!row) {
       return null;
     }
-    return this.loadOrderDto(row.id, userId);
+    const order = await this.loadOrderDto(row.id);
+    if (!order) {
+      return null;
+    }
+    const { userId: _userId, ...dto } = order;
+    return dto;
   }
 
   /**
@@ -367,18 +418,25 @@ export class OrdersService {
    * nombre y precio (ver comentario de esas entidades), nunca el id del
    * catálogo — ese id real no sobrevive al snapshot y no se puede
    * reconstruir sin inventar uno.
+   *
+   * No filtra por usuario: la autorización (dueño vs. staff) es
+   * responsabilidad de quien llama (`findByIdFor`) — por eso devuelve
+   * también `userId`, que esos llamadores sacan del DTO antes de
+   * responderlo (nunca es parte de `OrderDto`, que no lo declara).
+   * `etaMinMinutes`/`etaMaxMinutes` salen de las columnas propias del
+   * pedido (snapshot al momento de la compra), nunca de `delivery_zones`:
+   * la zona pudo cambiar su ETA después y el pedido ya hecho no se altera.
    */
   private async loadOrderDto(
     orderId: string,
-    userId: string,
-  ): Promise<OrderDto | null> {
+  ): Promise<(OrderDto & { userId: string }) | null> {
     const [orderRow] = await this.dataSource.query(
-      `select id, status, payment_method, subtotal_cents, delivery_fee_cents,
+      `select id, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
               discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
               address_formatted_snapshot, address_reference_snapshot, created_at
        from orders
-       where id = $1 and user_id = $2`,
-      [orderId, userId],
+       where id = $1`,
+      [orderId],
     );
     if (!orderRow) {
       return null;
@@ -475,6 +533,7 @@ export class OrdersService {
 
     return {
       id: orderRow.id,
+      userId: orderRow.user_id,
       status: orderRow.status,
       paymentMethod: orderRow.payment_method,
       paymentStatus: paymentRow?.status ?? PaymentStatus.PENDING,
