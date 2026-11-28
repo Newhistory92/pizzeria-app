@@ -1,0 +1,502 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
+import {
+  PriceItemInput,
+  PricedHalf,
+  PricedItem,
+  PricedModifier,
+  PricingService,
+} from '../pricing/pricing.service';
+import { STORE_SETTINGS_ID, StoreHoursService } from '../store/store-hours.service';
+import { StoreSettings } from '../store/entities/store-settings.entity';
+import { PaymentStatus } from '../payments/entities/payment.entity';
+import { OrderStatus, PaymentMethod } from './entities/order.entity';
+
+/** Código de error de Postgres para violación de unique constraint. */
+const UNIQUE_VIOLATION = '23505';
+
+export interface CreateOrderInput {
+  idempotencyKey: string;
+  addressId: string;
+  paymentMethod: PaymentMethod;
+  /** Sólo aplica con `paymentMethod = cash`. */
+  cashChangeForCents?: number;
+  /** Lo que el cliente vio en el paso 2 del checkout. */
+  quotedDeliveryFeeCents?: number;
+  items: PriceItemInput[];
+}
+
+export interface OrderDto {
+  id: string;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: PaymentStatus;
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  discountTotalCents: number;
+  totalCents: number;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+  address: { formattedAddress: string; referenceNote: string | null };
+  items: PricedItem[]; // reconstruido desde el snapshot al leer con GET
+  createdAt: string;
+  checkoutUrl?: string; // sólo Mercado Pago (Task 8)
+}
+
+interface AddressForOrderRow {
+  id: string;
+  formatted_address: string;
+  reference_note: string | null;
+  lat: number;
+  lng: number;
+  delivery_zone_id: string;
+  delivery_fee_cents: number;
+  eta_min_minutes: number;
+  eta_max_minutes: number;
+  zone_active: boolean;
+}
+
+/**
+ * Creación y lectura de pedidos. `createOrder` es el camino de efectivo
+ * (Mercado Pago es Task 8): resuelve la dirección del usuario, valida que el
+ * local esté abierto y tomando pedidos, cotiza con `PricingService` (nunca
+ * confía en un precio mandado por el cliente), valida el mínimo de compra, y
+ * si todo pasa, inserta el pedido completo (pedido + ítems + mitades +
+ * modificadores + primera fila de historial + pago) en una sola transacción.
+ *
+ * Idempotencia: `orders.idempotency_key` tiene un `UNIQUE`. Una segunda
+ * llamada con la misma clave hace que el `insert into orders` viole esa
+ * constraint (código `23505`, mismo patrón que `CatalogService`); como
+ * Postgres aborta la transacción completa ante ese error, el pedido repetido
+ * nunca llega a insertar nada (ítems, pago, etc.) — se detecta afuera de la
+ * transacción ya revertida y se devuelve el pedido original con 201, sin
+ * tocar nada.
+ *
+ * Nota sobre `PricingService.priceOrder` y `storeHours.isOpenAt`/
+ * `storeSettingsRepo`: corren en su propia conexión del pool, fuera del
+ * cliente transaccional que usa el resto de este método (`PricingService`
+ * usa su propio `DataSource.query()` — no un `EntityManager` de
+ * transacción, y no se modifica acá por ser de Task 2; `storeHours`/
+ * `storeSettingsRepo` son servicios/repositorios inyectados, no el
+ * `manager` de la transacción). Son lecturas puras (catálogo y
+ * configuración del local), sin escrituras, así que no comprometen la
+ * atomicidad de las escrituras (pedido + ítems + pago), que sí corren
+ * todas dentro de la misma transacción y se revierten juntas ante
+ * cualquier error. Leerlas vía servicios/repositorios inyectados (en vez
+ * de SQL crudo contra el `manager`) además permite reemplazarlas por un
+ * stub en tests (`overrideProvider`, ver `orders-create.e2e-spec.ts`) sin
+ * depender de las filas reales de `business_hours`/`store_settings`, que
+ * otros specs e2e mutan concurrentemente en sus propios tests.
+ */
+@Injectable()
+export class OrdersService {
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly pricingService: PricingService,
+    private readonly storeHours: StoreHoursService,
+    @InjectRepository(StoreSettings)
+    private readonly storeSettingsRepo: Repository<StoreSettings>,
+  ) {}
+
+  async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
+    if (input.paymentMethod !== PaymentMethod.CASH) {
+      // Mercado Pago es Task 8: este servicio todavía no sabe generar un
+      // `checkoutUrl`, así que cualquier otro método se rechaza acá en vez
+      // de dejarlo pasar a medio implementar.
+      throw new BadRequestException(
+        'Este método de pago todavía no está disponible',
+      );
+    }
+
+    try {
+      return await this.dataSource.transaction(async (manager) => {
+        const address = await this.resolveAddress(
+          manager,
+          input.addressId,
+          userId,
+        );
+
+        const isOpen = await this.storeHours.isOpenAt(new Date());
+        if (!isOpen) {
+          throw new ConflictException('El local está cerrado en este momento');
+        }
+
+        // Vía el repositorio inyectado (no `manager.query`), igual que
+        // `storeHours.isOpenAt` arriba: así los tests pueden reemplazar
+        // este repositorio por un stub (`overrideProvider`, ver
+        // `orders-create.e2e-spec.ts`) sin depender de la fila real de
+        // `store_settings`, que otros specs e2e (`store.e2e-spec.ts`)
+        // mutan concurrentemente en sus propios tests.
+        const settings = await this.storeSettingsRepo.findOneBy({
+          id: STORE_SETTINGS_ID,
+        });
+        if (!settings?.acceptingOrders) {
+          throw new ConflictException(
+            'No estamos aceptando pedidos en este momento',
+          );
+        }
+
+        // Regla del envío ("si subió, lo absorbe el local; si bajó, el
+        // cliente paga menos"): se compara contra el fee ACTUAL de la zona
+        // (recién leído), no contra un snapshot — el cliente nunca paga más
+        // de lo que vio, pero sí puede pagar menos si el local lo bajó.
+        const zoneFeeCents = Number(address.delivery_fee_cents);
+        const deliveryFeeCents =
+          input.quotedDeliveryFeeCents === undefined
+            ? zoneFeeCents
+            : Math.min(input.quotedDeliveryFeeCents, zoneFeeCents);
+
+        const priced = await this.pricingService.priceOrder({
+          items: input.items,
+          deliveryFeeCents,
+        });
+
+        if (priced.subtotalCents < Number(settings.minOrderAmountCents)) {
+          throw new BadRequestException(
+            'El pedido no alcanza el mínimo de compra',
+          );
+        }
+
+        let cashChangeForCents: number | null = null;
+        if (input.cashChangeForCents !== undefined) {
+          if (input.cashChangeForCents < priced.totalCents) {
+            throw new BadRequestException(
+              'El vuelto debe ser mayor o igual al total del pedido',
+            );
+          }
+          cashChangeForCents = input.cashChangeForCents;
+        }
+
+        const [orderRow]: Array<{ id: string; created_at: Date }> =
+          await manager.query(
+            `insert into orders (
+               user_id, address_id, address_formatted_snapshot, address_reference_snapshot,
+               address_lat, address_lng, delivery_zone_id, eta_min_minutes, eta_max_minutes,
+               status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
+               payment_method, idempotency_key, expires_at
+             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             returning id, created_at`,
+            [
+              userId,
+              address.id,
+              address.formatted_address,
+              address.reference_note,
+              address.lat,
+              address.lng,
+              address.delivery_zone_id,
+              address.eta_min_minutes,
+              address.eta_max_minutes,
+              OrderStatus.PENDING_ACCEPTANCE,
+              priced.subtotalCents,
+              deliveryFeeCents,
+              priced.discountTotalCents,
+              priced.totalCents,
+              input.paymentMethod,
+              input.idempotencyKey,
+              // `expires_at` queda null: sólo expiran los `pending_payment`
+              // de Mercado Pago (Task 11), no los pedidos en efectivo.
+              null,
+            ],
+          );
+
+        await this.insertItems(manager, orderRow.id, priced.items);
+
+        await manager.query(
+          `insert into order_status_history (order_id, status, changed_by_user_id)
+           values ($1, $2, null)`,
+          [orderRow.id, OrderStatus.PENDING_ACCEPTANCE],
+        );
+
+        await manager.query(
+          `insert into payments (order_id, provider, status, amount_cents, cash_change_for_cents, idempotency_key)
+           values ($1, $2, $3, $4, $5, $6)`,
+          [
+            orderRow.id,
+            input.paymentMethod,
+            PaymentStatus.PENDING,
+            priced.totalCents,
+            cashChangeForCents,
+            input.idempotencyKey,
+          ],
+        );
+
+        return {
+          id: orderRow.id,
+          status: OrderStatus.PENDING_ACCEPTANCE,
+          paymentMethod: input.paymentMethod,
+          paymentStatus: PaymentStatus.PENDING,
+          subtotalCents: priced.subtotalCents,
+          deliveryFeeCents: priced.deliveryFeeCents,
+          discountTotalCents: priced.discountTotalCents,
+          totalCents: priced.totalCents,
+          etaMinMinutes: address.eta_min_minutes,
+          etaMaxMinutes: address.eta_max_minutes,
+          address: {
+            formattedAddress: address.formatted_address,
+            referenceNote: address.reference_note,
+          },
+          items: priced.items,
+          createdAt: orderRow.created_at.toISOString(),
+        };
+      });
+    } catch (error) {
+      if (this.isUniqueViolation(error)) {
+        const existing = await this.findOrderDtoByIdempotencyKey(
+          input.idempotencyKey,
+          userId,
+        );
+        if (existing) {
+          return existing;
+        }
+      }
+      throw error;
+    }
+  }
+
+  async getOrderById(userId: string, orderId: string): Promise<OrderDto> {
+    const order = await this.loadOrderDto(orderId, userId);
+    if (!order) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
+    return order;
+  }
+
+  /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
+  private async resolveAddress(
+    manager: EntityManager,
+    addressId: string,
+    userId: string,
+  ): Promise<AddressForOrderRow> {
+    const [row]: AddressForOrderRow[] = await manager.query(
+      `select a.id, a.formatted_address, a.reference_note, a.lat, a.lng, a.delivery_zone_id,
+              z.delivery_fee_cents, z.eta_min_minutes, z.eta_max_minutes, z.active as zone_active
+       from addresses a
+       join delivery_zones z on z.id = a.delivery_zone_id
+       where a.id = $1 and a.user_id = $2`,
+      [addressId, userId],
+    );
+    if (!row) {
+      throw new NotFoundException(`Dirección ${addressId} no encontrada`);
+    }
+    if (!row.zone_active) {
+      throw new BadRequestException(
+        'La dirección quedó fuera del área de reparto',
+      );
+    }
+    return row;
+  }
+
+  /** Inserta `order_items` + `order_item_halves` + `order_item_modifiers` desde el output de `PricingService`. */
+  private async insertItems(
+    manager: EntityManager,
+    orderId: string,
+    items: PricedItem[],
+  ): Promise<void> {
+    for (const item of items) {
+      const [itemRow]: Array<{ id: string }> = await manager.query(
+        `insert into order_items (order_id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity)
+         values ($1, $2, $3, $4, $5)
+         returning id`,
+        [
+          orderId,
+          item.sizeNameSnapshot,
+          item.crustNameSnapshot,
+          item.unitPriceCents,
+          item.quantity,
+        ],
+      );
+
+      for (const half of item.halves) {
+        const [halfRow]: Array<{ id: string }> = await manager.query(
+          `insert into order_item_halves (order_item_id, half, product_name_snapshot, price_snapshot_cents)
+           values ($1, $2, $3, $4)
+           returning id`,
+          [itemRow.id, half.half, half.productNameSnapshot, half.priceCents],
+        );
+
+        for (const modifier of half.modifiers) {
+          await manager.query(
+            `insert into order_item_modifiers
+               (order_item_half_id, kind, ingredient_id_snapshot, option_id_snapshot, name_snapshot, price_snapshot_cents)
+             values ($1, $2, $3, $4, $5, $6)`,
+            [
+              halfRow.id,
+              modifier.kind,
+              modifier.ingredientId,
+              modifier.optionId,
+              modifier.nameSnapshot,
+              modifier.priceCents,
+            ],
+          );
+        }
+      }
+    }
+  }
+
+  private async findOrderDtoByIdempotencyKey(
+    idempotencyKey: string,
+    userId: string,
+  ): Promise<OrderDto | null> {
+    const [row]: Array<{ id: string }> = await this.dataSource.query(
+      `select id from orders where idempotency_key = $1 and user_id = $2`,
+      [idempotencyKey, userId],
+    );
+    if (!row) {
+      return null;
+    }
+    return this.loadOrderDto(row.id, userId);
+  }
+
+  /**
+   * Reconstruye un `OrderDto` enteramente desde el snapshot guardado
+   * (`orders`/`order_items`/`order_item_halves`/`order_item_modifiers`), sin
+   * ningún join a tablas de catálogo vivo — así un pedido ya hecho no
+   * cambia aunque el producto/tamaño/precio original se edite o borre
+   * después.
+   *
+   * `sizeId`/`crustId`/`productId` quedan en `''` (no `null`: `PricedItem`
+   * los tipa `string`, no `string | null`): a diferencia de
+   * `order_item_modifiers` (que sí guarda `ingredient_id_snapshot`/
+   * `option_id_snapshot`), `order_items`/`order_item_halves` sólo guardan
+   * nombre y precio (ver comentario de esas entidades), nunca el id del
+   * catálogo — ese id real no sobrevive al snapshot y no se puede
+   * reconstruir sin inventar uno.
+   */
+  private async loadOrderDto(
+    orderId: string,
+    userId: string,
+  ): Promise<OrderDto | null> {
+    const [orderRow] = await this.dataSource.query(
+      `select id, status, payment_method, subtotal_cents, delivery_fee_cents,
+              discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
+              address_formatted_snapshot, address_reference_snapshot, created_at
+       from orders
+       where id = $1 and user_id = $2`,
+      [orderId, userId],
+    );
+    if (!orderRow) {
+      return null;
+    }
+
+    const [paymentRow]: Array<{ status: PaymentStatus }> =
+      await this.dataSource.query(
+        `select status from payments where order_id = $1`,
+        [orderId],
+      );
+
+    const itemRows: Array<{
+      id: string;
+      size_name_snapshot: string;
+      crust_name_snapshot: string;
+      unit_price_snapshot_cents: number;
+      quantity: number;
+    }> = await this.dataSource.query(
+      `select id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity
+       from order_items where order_id = $1 order by id asc`,
+      [orderId],
+    );
+    const itemIds = itemRows.map((row) => row.id);
+
+    const halfRows: Array<{
+      id: string;
+      order_item_id: string;
+      half: 'full' | 'left' | 'right';
+      product_name_snapshot: string;
+      price_snapshot_cents: number;
+    }> =
+      itemIds.length === 0
+        ? []
+        : await this.dataSource.query(
+            `select id, order_item_id, half, product_name_snapshot, price_snapshot_cents
+             from order_item_halves where order_item_id = any($1) order by id asc`,
+            [itemIds],
+          );
+    const halfIds = halfRows.map((row) => row.id);
+
+    const modifierRows: Array<{
+      order_item_half_id: string;
+      kind: 'add' | 'remove';
+      ingredient_id_snapshot: string | null;
+      option_id_snapshot: string | null;
+      name_snapshot: string;
+      price_snapshot_cents: number;
+    }> =
+      halfIds.length === 0
+        ? []
+        : await this.dataSource.query(
+            `select order_item_half_id, kind, ingredient_id_snapshot, option_id_snapshot,
+                    name_snapshot, price_snapshot_cents
+             from order_item_modifiers where order_item_half_id = any($1) order by id asc`,
+            [halfIds],
+          );
+
+    const modifiersByHalf = new Map<string, PricedModifier[]>();
+    for (const row of modifierRows) {
+      const list = modifiersByHalf.get(row.order_item_half_id) ?? [];
+      list.push({
+        kind: row.kind,
+        optionId: row.option_id_snapshot,
+        ingredientId: row.ingredient_id_snapshot,
+        nameSnapshot: row.name_snapshot,
+        priceCents: Number(row.price_snapshot_cents),
+      });
+      modifiersByHalf.set(row.order_item_half_id, list);
+    }
+
+    const halvesByItem = new Map<string, PricedHalf[]>();
+    for (const row of halfRows) {
+      const list = halvesByItem.get(row.order_item_id) ?? [];
+      list.push({
+        half: row.half,
+        productId: '',
+        productNameSnapshot: row.product_name_snapshot,
+        priceCents: Number(row.price_snapshot_cents),
+        modifiers: modifiersByHalf.get(row.id) ?? [],
+      });
+      halvesByItem.set(row.order_item_id, list);
+    }
+
+    const items: PricedItem[] = itemRows.map((row) => ({
+      sizeId: '',
+      sizeNameSnapshot: row.size_name_snapshot,
+      crustId: '',
+      crustNameSnapshot: row.crust_name_snapshot,
+      quantity: row.quantity,
+      unitPriceCents: Number(row.unit_price_snapshot_cents),
+      lineTotalCents: Number(row.unit_price_snapshot_cents) * row.quantity,
+      halves: halvesByItem.get(row.id) ?? [],
+    }));
+
+    return {
+      id: orderRow.id,
+      status: orderRow.status,
+      paymentMethod: orderRow.payment_method,
+      paymentStatus: paymentRow?.status ?? PaymentStatus.PENDING,
+      subtotalCents: Number(orderRow.subtotal_cents),
+      deliveryFeeCents: Number(orderRow.delivery_fee_cents),
+      discountTotalCents: Number(orderRow.discount_total_cents),
+      totalCents: Number(orderRow.total_cents),
+      etaMinMinutes: orderRow.eta_min_minutes,
+      etaMaxMinutes: orderRow.eta_max_minutes,
+      address: {
+        formattedAddress: orderRow.address_formatted_snapshot,
+        referenceNote: orderRow.address_reference_snapshot,
+      },
+      items,
+      createdAt: orderRow.created_at.toISOString(),
+    };
+  }
+
+  private isUniqueViolation(error: unknown): boolean {
+    const code =
+      (error as { code?: string; driverError?: { code?: string } })
+        ?.driverError?.code ?? (error as { code?: string })?.code;
+    return code === UNIQUE_VIOLATION;
+  }
+}

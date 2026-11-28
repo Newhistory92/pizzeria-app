@@ -1,0 +1,200 @@
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
+import { PriceHalfInput, PriceItemInput } from '../pricing/pricing.service';
+import { PaymentMethod } from './entities/order.entity';
+import { CreateOrderInput, OrderDto, OrdersService } from './orders.service';
+
+interface CreateOrderRequestHalf {
+  productId?: unknown;
+  removedIngredientIds?: unknown;
+  addedOptionIds?: unknown;
+}
+
+interface CreateOrderRequestItem {
+  sizeId?: unknown;
+  crustId?: unknown;
+  quantity?: unknown;
+  halves?: unknown;
+}
+
+interface CreateOrderRequestBody {
+  idempotencyKey?: unknown;
+  addressId?: unknown;
+  paymentMethod?: unknown;
+  cashChangeForCents?: unknown;
+  quotedDeliveryFeeCents?: unknown;
+  items?: unknown;
+}
+
+/**
+ * Creación y lectura de pedidos. Cualquier usuario autenticado puede pedir
+ * (sin `@Roles(...)`): `userId` sale siempre de `request.user.sub`, nunca
+ * del body, mismo patrón que `AddressesController`. Valida el body a mano
+ * (sin DTOs de class-validator), mismo estilo que `StoreAdminController`/
+ * `AddressesController`: cualquier campo que no sea exactamente lo
+ * esperado tira `BadRequestException` acá, antes de llegar al service.
+ *
+ * Campos del body que no forman parte de `CreateOrderRequestBody` (p. ej.
+ * un `totalCents` mandado por el cliente) se ignoran por completo: nunca se
+ * leen, así que no hay forma de que un cliente le imponga un precio al
+ * pedido.
+ */
+@Controller('orders')
+@UseGuards(RolesGuard)
+export class OrdersController {
+  constructor(private readonly ordersService: OrdersService) {}
+
+  @Post()
+  @HttpCode(201)
+  async create(
+    @Body() body: CreateOrderRequestBody,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<OrderDto> {
+    const input = this.parseCreateOrderInput(body);
+    return this.ordersService.createOrder(request.user.sub, input);
+  }
+
+  @Get(':id')
+  async findOne(
+    @Param('id') id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<OrderDto> {
+    return this.ordersService.getOrderById(request.user.sub, id);
+  }
+
+  private parseCreateOrderInput(body: CreateOrderRequestBody): CreateOrderInput {
+    const idempotencyKey = this.assertNonEmptyString(
+      body.idempotencyKey,
+      'idempotencyKey',
+    );
+    const addressId = this.assertNonEmptyString(body.addressId, 'addressId');
+    const paymentMethod = this.assertPaymentMethod(body.paymentMethod);
+    const items = this.assertItems(body.items);
+
+    const cashChangeForCents =
+      body.cashChangeForCents === undefined
+        ? undefined
+        : this.assertCents(body.cashChangeForCents, 'cashChangeForCents');
+
+    const quotedDeliveryFeeCents =
+      body.quotedDeliveryFeeCents === undefined
+        ? undefined
+        : this.assertCents(
+            body.quotedDeliveryFeeCents,
+            'quotedDeliveryFeeCents',
+          );
+
+    return {
+      idempotencyKey,
+      addressId,
+      paymentMethod,
+      cashChangeForCents,
+      quotedDeliveryFeeCents,
+      items,
+    };
+  }
+
+  private assertPaymentMethod(value: unknown): PaymentMethod {
+    if (value !== PaymentMethod.CASH && value !== PaymentMethod.MERCADOPAGO) {
+      throw new BadRequestException(
+        'paymentMethod debe ser "cash" o "mercadopago"',
+      );
+    }
+    return value;
+  }
+
+  private assertItems(value: unknown): PriceItemInput[] {
+    if (!Array.isArray(value) || value.length === 0) {
+      throw new BadRequestException('items debe ser un array no vacío');
+    }
+    return value.map((item, idx) => this.assertItem(item, idx));
+  }
+
+  private assertItem(value: unknown, idx: number): PriceItemInput {
+    const item = (value ?? {}) as CreateOrderRequestItem;
+    const sizeId = this.assertNonEmptyString(
+      item.sizeId,
+      `items[${idx}].sizeId`,
+    );
+    const crustId = this.assertNonEmptyString(
+      item.crustId,
+      `items[${idx}].crustId`,
+    );
+    if (
+      typeof item.quantity !== 'number' ||
+      !Number.isInteger(item.quantity) ||
+      item.quantity <= 0
+    ) {
+      throw new BadRequestException(
+        `items[${idx}].quantity debe ser un entero mayor a cero`,
+      );
+    }
+    if (!Array.isArray(item.halves) || item.halves.length === 0) {
+      throw new BadRequestException(
+        `items[${idx}].halves debe ser un array no vacío`,
+      );
+    }
+    const halves = item.halves.map((half, hIdx) =>
+      this.assertHalf(half, idx, hIdx),
+    );
+    return { sizeId, crustId, quantity: item.quantity, halves };
+  }
+
+  private assertHalf(
+    value: unknown,
+    idx: number,
+    hIdx: number,
+  ): PriceHalfInput {
+    const half = (value ?? {}) as CreateOrderRequestHalf;
+    const productId = this.assertNonEmptyString(
+      half.productId,
+      `items[${idx}].halves[${hIdx}].productId`,
+    );
+    const removedIngredientIds = this.assertOptionalStringArray(
+      half.removedIngredientIds,
+      `items[${idx}].halves[${hIdx}].removedIngredientIds`,
+    );
+    const addedOptionIds = this.assertOptionalStringArray(
+      half.addedOptionIds,
+      `items[${idx}].halves[${hIdx}].addedOptionIds`,
+    );
+    return { productId, removedIngredientIds, addedOptionIds };
+  }
+
+  private assertOptionalStringArray(
+    value: unknown,
+    field: string,
+  ): string[] | undefined {
+    if (value === undefined) {
+      return undefined;
+    }
+    if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) {
+      throw new BadRequestException(`${field} debe ser un array de strings`);
+    }
+    return value;
+  }
+
+  private assertNonEmptyString(value: unknown, field: string): string {
+    if (typeof value !== 'string' || value.trim().length === 0) {
+      throw new BadRequestException(`${field} debe ser un string no vacío`);
+    }
+    return value;
+  }
+
+  private assertCents(value: unknown, field: string): number {
+    if (typeof value !== 'number' || !Number.isInteger(value)) {
+      throw new BadRequestException(`${field} debe ser un entero en centavos`);
+    }
+    return value;
+  }
+}

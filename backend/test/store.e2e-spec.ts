@@ -13,6 +13,10 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { StoreHoursService } from '../src/modules/store/store-hours.service';
 import { runDevSeed, DevSeedResult } from '../src/database/seeds/dev-seed';
+import {
+  createCatalogFixture,
+  CatalogFixture,
+} from './fixtures/catalog-fixtures';
 
 /**
  * `store-admin` (ABM de configuración/horarios), `store-status` (el
@@ -506,5 +510,229 @@ describe('Semilla de desarrollo (e2e)', () => {
       .flatMap((c: any) => c.products)
       .map((p: any) => p.name);
     expect(new Set(nombres).size).toBe(nombres.length);
+  });
+});
+
+/**
+ * Cuadrado propio de este describe (ver el mismo patrón en
+ * `addresses.e2e-spec.ts`/`orders-create.e2e-spec.ts`): no se superpone con
+ * ninguno de los usados en el resto de los specs e2e ni por `dev-seed.ts`.
+ */
+const SQUARE_D =
+  'POLYGON((-68.640 -31.640, -68.640 -31.630, -68.630 -31.630, -68.630 -31.640, -68.640 -31.640))';
+const CHECKOUT_BLOQUEADO_POINT = { lat: -31.635, lng: -68.635 };
+
+/**
+ * Los tres tests de Task 4 que necesitan mutar `store_settings`/
+ * `business_hours` para ejercitar el bloqueo real de `OrdersService.createOrder`
+ * (local cerrado por horario, pedidos pausados a mano, subtotal debajo del
+ * mínimo) viven acá — no en `orders-create.e2e-spec.ts` — por la misma razón
+ * que el resto de este archivo: son filas/tablas globales de un solo local,
+ * y el plan 1 ya tuvo que arreglar una carrera real entre specs de archivos
+ * distintos mutándolas en paralelo (ver comentario al tope del archivo).
+ * Bootstrea su propia instancia de `AppModule` (que ya incluye `OrdersModule`
+ * una vez commiteado Task 4) y arma su propia dirección/zona/cliente, igual
+ * que `orders-create.e2e-spec.ts`, pero contra el `StoreHoursService` REAL
+ * (sin `overrideProvider`): a diferencia de ese archivo, estos tests sí
+ * necesitan que `isOpenAt` lea filas reales de `business_hours`.
+ */
+describe('Checkout bloqueado por configuración del local (e2e)', () => {
+  let app: NestFastifyApplication;
+  let server: ReturnType<NestFastifyApplication['getHttpServer']>;
+  let env: ReturnType<typeof loadEnv>;
+  let fixture: CatalogFixture;
+  let timezone: string;
+
+  let customerId: string;
+  let customerToken: string;
+  let zoneId: string;
+  let addressId: string;
+  let grande: string;
+  let comun: string;
+  let napolitana: string;
+
+  const seededHourIds: string[] = [];
+  const createdOrderIds: string[] = [];
+
+  const auth = (token: string): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
+  });
+
+  const signTokenFor = (userId: string, role: UserRole, email: string): string =>
+    jwt.sign({ sub: userId, email, role }, env.JWT_SECRET, {
+      expiresIn: '1h',
+    });
+
+  const seedCustomer = async (email: string, googleId: string): Promise<string> => {
+    const rows = await dataSource.query(
+      `insert into users (role, email, google_id, name)
+       values ('customer', $1, $2, 'Test')
+       returning id`,
+      [email, googleId],
+    );
+    return rows[0].id;
+  };
+
+  /** Mismo helper que el describe de "Horarios" de arriba, redeclarado acá: no está exportado desde ese scope. */
+  const seedHours = async (options: {
+    dayOfWeek: number;
+    openTime: string;
+    closeTime: string;
+  }): Promise<void> => {
+    const rows = await dataSource.query(
+      `insert into business_hours (day_of_week, open_time, close_time)
+       values ($1, $2, $3)
+       returning id`,
+      [options.dayOfWeek, options.openTime, options.closeTime],
+    );
+    seededHourIds.push(rows[0].id);
+  };
+
+  const setAcceptingOrders = async (acceptingOrders: boolean): Promise<void> => {
+    await dataSource.query(
+      `update store_settings set accepting_orders = $1 where id = 1`,
+      [acceptingOrders],
+    );
+  };
+
+  const pedidoValido = (idempotencyKey: string): Record<string, unknown> => ({
+    idempotencyKey,
+    addressId,
+    paymentMethod: 'cash',
+    items: [
+      { sizeId: grande, crustId: comun, quantity: 1, halves: [{ productId: napolitana }] },
+    ],
+  });
+
+  beforeAll(async () => {
+    env = loadEnv();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    server = app.getHttpServer();
+
+    await dataSource.initialize();
+
+    const [settings] = await dataSource.query(
+      `select timezone from store_settings where id = 1`,
+    );
+    timezone = settings.timezone;
+
+    fixture = await createCatalogFixture(dataSource);
+    grande = fixture.sizeIds.grande;
+    comun = fixture.crustIds.comun;
+    napolitana = fixture.productIds.napolitana;
+
+    customerId = await seedCustomer(
+      'cliente-checkout-bloqueado@gmail.com',
+      'g-checkout-bloqueado-1',
+    );
+    customerToken = signTokenFor(
+      customerId,
+      UserRole.CUSTOMER,
+      'cliente-checkout-bloqueado@gmail.com',
+    );
+
+    const [zone] = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro checkout bloqueado', ST_SetSRID(ST_GeomFromText($1), 4326), 150000, 30, 45, true)
+       returning id`,
+      [SQUARE_D],
+    );
+    zoneId = zone.id;
+
+    const [address] = await dataSource.query(
+      `insert into addresses (user_id, label, lat, lng, formatted_address, delivery_zone_id)
+       values ($1, 'Casa', $2, $3, 'Dirección checkout bloqueado', $4)
+       returning id`,
+      [customerId, CHECKOUT_BLOQUEADO_POINT.lat, CHECKOUT_BLOQUEADO_POINT.lng, zoneId],
+    );
+    addressId = address.id;
+  });
+
+  afterEach(async () => {
+    if (seededHourIds.length > 0) {
+      await dataSource.query(`delete from business_hours where id = any($1)`, [
+        seededHourIds,
+      ]);
+      seededHourIds.length = 0;
+    }
+    await dataSource.query(
+      `update store_settings
+       set accepting_orders = true, min_order_amount_cents = 0
+       where id = 1`,
+    );
+    if (createdOrderIds.length > 0) {
+      await dataSource.query(`delete from payments where order_id = any($1)`, [
+        createdOrderIds,
+      ]);
+      await dataSource.query(`delete from orders where id = any($1)`, [
+        createdOrderIds,
+      ]);
+      createdOrderIds.length = 0;
+    }
+  });
+
+  afterAll(async () => {
+    await dataSource.query(`delete from addresses where id = $1`, [addressId]);
+    await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
+    await dataSource.query(`delete from users where id = $1`, [customerId]);
+    await fixture.cleanUp();
+    await dataSource.destroy();
+    await app.close();
+  });
+
+  it('con el local cerrado por horario el checkout se bloquea', async () => {
+    // Un horario cargado para un día que NO es hoy ni ayer no afecta a
+    // `isOpenAt(ahora)` (sólo mira esas dos filas): así el test queda
+    // determinista sin depender de la hora real en la que corra la suite.
+    const todayDow = DateTime.now().setZone(timezone).weekday % 7;
+    const otherDow = (todayDow + 3) % 7;
+    await seedHours({ dayOfWeek: otherDow, openTime: '00:00:00', closeTime: '23:59:59' });
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send(pedidoValido('bloqueado-k-3'));
+    expect(res.status).toBe(409);
+    expect(res.body.message).toMatch(/cerrado/i);
+  });
+
+  it('con los pedidos pausados a mano el checkout se bloquea', async () => {
+    // Local abierto hoy todo el día: así el 409 se debe específicamente a
+    // la pausa manual, no a un horario cerrado.
+    const todayDow = DateTime.now().setZone(timezone).weekday % 7;
+    await seedHours({ dayOfWeek: todayDow, openTime: '00:00:00', closeTime: '23:59:59' });
+    await setAcceptingOrders(false);
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send(pedidoValido('bloqueado-k-4'));
+    expect(res.status).toBe(409);
+  });
+
+  it('un subtotal por debajo del mínimo se rechaza', async () => {
+    const todayDow = DateTime.now().setZone(timezone).weekday % 7;
+    await seedHours({ dayOfWeek: todayDow, openTime: '00:00:00', closeTime: '23:59:59' });
+    await dataSource.query(
+      `update store_settings set min_order_amount_cents = 5000000 where id = 1`,
+    );
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send(pedidoValido('bloqueado-k-5'));
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/mínimo/i);
   });
 });
