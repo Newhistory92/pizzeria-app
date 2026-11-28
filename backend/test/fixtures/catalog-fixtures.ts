@@ -78,7 +78,9 @@ const randomSuffix = (): string => Math.random().toString(36).slice(2, 10);
  *   caso de "producto borrado lógicamente".
  * - `sinPrecio` (tamaño): existe en `sizes`, pero no tiene fila en
  *   `product_sizes` para `napolitana` — el caso de "tamaño sin precio
- *   activo para el producto".
+ *   activo para el producto". `comun` SÍ tiene precio de masa para este
+ *   tamaño (a diferencia de `grande`/`sinPrecioParaGrande`), para que ese
+ *   caso de test aísle el chequeo de `product_sizes` del de `crust_prices`.
  * - `sinPrecioParaGrande` (masa): existe en `crusts`, pero no tiene fila en
  *   `crust_prices` para el tamaño `grande` — el caso de "masa sin precio
  *   para ese tamaño".
@@ -215,6 +217,12 @@ export async function createCatalogFixture(
   await insertCrustPrice(rellenaId, grandeId, 80000);
   await insertCrustPrice(comunId, grandeId, 0);
   await insertCrustPrice(comunId, individualId, 0);
+  // `comun` también tiene precio para `sinPrecio`: así, en el caso de test
+  // "un tamaño sin precio activo para el producto" (que usa sizeId=sinPrecio
+  // con crustId=comun), la única fila que falta es la de product_sizes —
+  // si ese chequeo se rompiera, la búsqueda de crust_prices no fallaría en
+  // su lugar con un mensaje que coincidentemente también matchea /tamaño/i.
+  await insertCrustPrice(comunId, sinPrecioId, 0);
   // Intencional: SIN fila para (sinPrecioParaGrande, grande) — ese es el
   // caso de test "una masa sin precio para ese tamaño".
 
