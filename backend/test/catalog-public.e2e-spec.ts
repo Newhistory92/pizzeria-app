@@ -144,7 +144,16 @@ describe('Catálogo público (e2e)', () => {
       ],
     });
     const res = await request(server).get('/catalog');
-    const prod = res.body.categories[0].products[0];
+    // Por id, no por índice 0: si `catalog-admin.e2e-spec.ts` corre en
+    // paralelo (otro worker de Jest) e inserta su propia categoría al
+    // mismo tiempo, el orden (`sort_order, name`) puede ubicarla antes de
+    // la de este test.
+    const categoria = res.body.categories.find(
+      (c: { id: string }) => c.id === p.categoryId,
+    );
+    const prod = categoria?.products.find(
+      (prod: { id: string }) => prod.id === p.id,
+    );
     expect(prod).toMatchObject({
       id: p.id,
       name: 'Napolitana',
