@@ -1,4 +1,5 @@
 import {
+  Check,
   Column,
   CreateDateColumn,
   Entity,
@@ -47,6 +48,13 @@ export const PAYMENT_METHOD_ENUM_NAME = 'payment_method';
  */
 @Entity('orders')
 @Unique('UQ_orders_idempotency_key', ['idempotencyKey'])
+// Respaldo a nivel base (final review, Critical 1): ni el envío ni el total
+// pueden ser negativos, aunque algún camino de código futuro se saltee las
+// validaciones del controller/`PricingService`. Creadas a mano por la
+// migración `OrdersNonNegativeAmounts`; declaradas acá para que un
+// `migration:generate` futuro no las vea como drift a borrar.
+@Check('CHK_orders_delivery_fee_cents_non_negative', '"delivery_fee_cents" >= 0')
+@Check('CHK_orders_total_cents_non_negative', '"total_cents" >= 0')
 export class Order {
   @PrimaryGeneratedColumn('uuid')
   id: string;

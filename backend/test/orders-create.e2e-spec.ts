@@ -301,6 +301,63 @@ describe('Creación de pedido en efectivo (e2e)', () => {
     expect(res.body.deliveryFeeCents).toBe(100000);
   });
 
+  /**
+   * Final review, Critical 1: `Math.min(quoted, zoneFee)` con un `quoted`
+   * negativo siempre ganaba, y el cliente se restaba del total lo que
+   * quisiera. Se prueba el borde exacto (-1, no sólo un valor extremo) y que
+   * no quede NINGÚN pedido creado con esa clave.
+   */
+  it.each([
+    ['-1', -1, 'k-neg-1'],
+    ['un valor muy negativo', -999999999, 'k-neg-2'],
+  ])(
+    'un quotedDeliveryFeeCents negativo (%s) se rechaza con 400 y no crea pedido',
+    async (_label, quoted, key) => {
+      const res = await request(server)
+        .post('/orders')
+        .set(auth(customerToken))
+        .send({ ...pedidoValido(key), quotedDeliveryFeeCents: quoted });
+      expect(res.status).toBe(400);
+      expect(res.body.message).toMatch(/quotedDeliveryFeeCents/);
+
+      const filas = await dataSource.query(
+        `select id from orders where idempotency_key = $1`,
+        [key],
+      );
+      expect(filas).toHaveLength(0);
+    },
+  );
+
+  it('un quotedDeliveryFeeCents de 0 (el borde válido) sólo anula el envío, nunca resta del subtotal', async () => {
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({ ...pedidoValido('k-neg-0'), quotedDeliveryFeeCents: 0 });
+    expect(res.status).toBe(201);
+    createdOrderIds.push(res.body.id);
+    expect(res.body.deliveryFeeCents).toBe(0);
+    expect(res.body.totalCents).toBe(res.body.subtotalCents);
+    expect(res.body.totalCents).toBe(720000);
+  });
+
+  it('la base rechaza un pedido con envío o total negativo aunque se saltee la API', async () => {
+    const insertar = (deliveryFee: number, total: number, key: string) =>
+      dataSource.query(
+        `insert into orders (
+           user_id, address_id, address_formatted_snapshot, address_lat, address_lng,
+           delivery_zone_id, eta_min_minutes, eta_max_minutes, status, subtotal_cents,
+           delivery_fee_cents, discount_total_cents, total_cents, payment_method, idempotency_key
+         ) values ($1,$2,'x',$3,$4,$5,30,45,'pending_acceptance',720000,$6,0,$7,'cash',$8)`,
+        [customerId, addressId, TEST_POINT.lat, TEST_POINT.lng, zoneId, deliveryFee, total, key],
+      );
+    await expect(insertar(-1, 719999, 'k-neg-db-1')).rejects.toThrow(
+      /CHK_orders_delivery_fee_cents_non_negative/,
+    );
+    await expect(insertar(0, -1, 'k-neg-db-2')).rejects.toThrow(
+      /CHK_orders_total_cents_non_negative/,
+    );
+  });
+
   it('una dirección cuya zona quedó inactiva no puede pedir', async () => {
     await dataSource.query(
       `update delivery_zones set active = false where id = $1`,

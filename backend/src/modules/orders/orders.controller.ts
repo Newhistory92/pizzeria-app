@@ -243,9 +243,21 @@ export class OrdersController {
     return value;
   }
 
+  /**
+   * Final review, Critical 1: además de entero, NO NEGATIVO. Sin este
+   * chequeo, un `quotedDeliveryFeeCents` negativo ganaba siempre el
+   * `Math.min(quoted, zoneFee)` de `OrdersService.createOrder` y le restaba
+   * al total lo que el cliente quisiera (hasta dejarlo en cero o negativo);
+   * en un pedido de Mercado Pago, `payments.amount_cents` salía de ese mismo
+   * total adulterado, así que el chequeo de monto del webhook no lo podía
+   * detectar. Aplica también a `cashChangeForCents` (un vuelto negativo
+   * tampoco tiene sentido).
+   */
   private assertCents(value: unknown, field: string): number {
-    if (typeof value !== 'number' || !Number.isInteger(value)) {
-      throw new BadRequestException(`${field} debe ser un entero en centavos`);
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 0) {
+      throw new BadRequestException(
+        `${field} debe ser un entero no negativo en centavos`,
+      );
     }
     return value;
   }

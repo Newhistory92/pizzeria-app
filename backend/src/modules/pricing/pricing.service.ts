@@ -136,6 +136,26 @@ export class PricingService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
   async priceOrder(input: PriceOrderInput): Promise<PricedOrder> {
+    // Final review, Critical 1 (defensa en profundidad): el controller ya
+    // rechaza un `quotedDeliveryFeeCents` negativo, pero este motor no confía
+    // en que todo caller haya validado — un envío o un descuento negativo
+    // alteraría el total en contra del local sin que nada más lo note.
+    const isNonNegativeInteger = (value: number): boolean =>
+      Number.isInteger(value) && value >= 0;
+    if (!isNonNegativeInteger(input.deliveryFeeCents)) {
+      throw new BadRequestException(
+        'El costo de envío debe ser un entero no negativo en centavos',
+      );
+    }
+    if (
+      input.discountTotalCents !== undefined &&
+      !isNonNegativeInteger(input.discountTotalCents)
+    ) {
+      throw new BadRequestException(
+        'El descuento debe ser un entero no negativo en centavos',
+      );
+    }
+
     const items: PricedItem[] = [];
     let subtotalCents = 0;
     for (const item of input.items) {
@@ -146,13 +166,17 @@ export class PricingService {
 
     const deliveryFeeCents = input.deliveryFeeCents;
     const discountTotalCents = input.discountTotalCents ?? 0;
+    const totalCents = subtotalCents + deliveryFeeCents - discountTotalCents;
+    if (totalCents < 0) {
+      throw new BadRequestException('El total del pedido no puede ser negativo');
+    }
 
     return {
       items,
       subtotalCents,
       deliveryFeeCents,
       discountTotalCents,
-      totalCents: subtotalCents + deliveryFeeCents - discountTotalCents,
+      totalCents,
     };
   }
 

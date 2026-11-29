@@ -206,6 +206,25 @@ describe('Motor de precios (e2e)', () => {
     expect(r.totalCents).toBe(720000 * 3 + 150000);
   });
 
+  // Final review, Critical 1 (defensa en profundidad): el motor no confía
+  // en que el caller haya validado el envío/descuento.
+  it.each([
+    ['un envío de -1', { deliveryFeeCents: -1 }, /envío/i],
+    ['un envío muy negativo', { deliveryFeeCents: -999999999 }, /envío/i],
+    ['un envío no entero', { deliveryFeeCents: 1.5 }, /envío/i],
+    ['un descuento negativo', { deliveryFeeCents: 0, discountTotalCents: -1 }, /descuento/i],
+    ['un descuento mayor al total', { deliveryFeeCents: 0, discountTotalCents: 720001 }, /negativo/i],
+  ])('priceOrder rechaza %s', async (_label, amounts, mensaje) => {
+    await expect(
+      pricing.priceOrder({
+        items: [
+          { sizeId: grande, crustId: comun, quantity: 1, halves: [{ productId: napolitana }] },
+        ],
+        ...amounts,
+      }),
+    ).rejects.toThrow(mensaje);
+  });
+
   // Nota: el patch va envuelto en una función (no el objeto directo) porque
   // `it.each` evalúa su tabla de forma síncrona al registrar los tests, antes
   // de que `beforeAll` llene `queso`/`o1`/etc.; una función la hace una
