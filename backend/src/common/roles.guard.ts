@@ -6,19 +6,19 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import jwt from 'jsonwebtoken';
 import type { FastifyRequest } from 'fastify';
 import { loadEnv } from '../config/env';
 import { UserRole } from '../modules/auth/entities/user.entity';
 import { StaffWhitelistService } from '../modules/auth/staff-whitelist.service';
+import { AccessTokenPayload, verifyAccessToken } from './access-token';
 import { ROLES_KEY } from './roles.decorator';
 
-/** Lo que `AuthService.issueAccessToken` firma en cada JWT. */
-export interface AccessTokenPayload {
-  sub: string;
-  email: string;
-  role: UserRole;
-}
+/**
+ * Re-exportado desde `access-token.ts` (de donde viene ahora la verificación
+ * del JWT): se mantiene acá para no tocar los módulos que ya importan este
+ * tipo desde `roles.guard`.
+ */
+export type { AccessTokenPayload };
 
 /** Augmenta el request de Fastify con el usuario autenticado que deja la guard. */
 export interface AuthenticatedRequest extends FastifyRequest {
@@ -80,10 +80,6 @@ export class RolesGuard implements CanActivate {
       throw new UnauthorizedException('Falta el token de acceso');
     }
 
-    try {
-      return jwt.verify(token, this.env.JWT_SECRET) as AccessTokenPayload;
-    } catch {
-      throw new UnauthorizedException('Token de acceso inválido');
-    }
+    return verifyAccessToken(token, this.env.JWT_SECRET);
   }
 }

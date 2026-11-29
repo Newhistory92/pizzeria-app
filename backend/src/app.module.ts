@@ -9,6 +9,7 @@ import { DeliveryModule } from './modules/delivery/delivery.module';
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { PricingModule } from './modules/pricing/pricing.module';
+import { RealtimeModule } from './modules/realtime/realtime.module';
 import { StoreModule } from './modules/store/store.module';
 
 @Module({
@@ -29,6 +30,7 @@ import { StoreModule } from './modules/store/store.module';
     OrdersModule,
     PaymentsModule,
     PricingModule,
+    RealtimeModule,
     StoreModule,
   ],
   controllers: [HealthController],
