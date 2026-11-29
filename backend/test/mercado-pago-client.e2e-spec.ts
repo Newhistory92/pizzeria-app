@@ -63,4 +63,34 @@ describe('MercadoPagoHttpClient (sin red)', () => {
     expect(desde).toBeGreaterThanOrEqual(antes - 1000);
     expect(desde).toBeLessThan(expiresAt.getTime());
   });
+
+  it('el estado del reembolso llega tal cual, aunque no sea approved/pending/rejected', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 123, status: 'in_process' }));
+    const client = new MercadoPagoHttpClient();
+
+    const result = await client.refund({
+      mpPaymentId: 'mp-pay-1',
+      amountCents: 870000,
+      idempotencyKey: 'refund:order-1',
+    });
+
+    expect(result).toEqual({ id: '123', status: 'in_process' });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(url).toMatch(/\/v1\/payments\/mp-pay-1\/refunds$/);
+    expect(init.headers['X-Idempotency-Key']).toBe('refund:order-1');
+    expect(JSON.parse(init.body)).toEqual({ amount: 8700 });
+  });
+
+  it('una respuesta 2xx de reembolso sin status se registra como unknown, nunca undefined', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ id: 456 }));
+    const client = new MercadoPagoHttpClient();
+
+    const result = await client.refund({
+      mpPaymentId: 'mp-pay-2',
+      amountCents: 100,
+      idempotencyKey: 'refund:order-2',
+    });
+
+    expect(result).toEqual({ id: '456', status: 'unknown' });
+  });
 });

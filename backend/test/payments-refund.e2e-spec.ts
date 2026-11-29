@@ -609,6 +609,79 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
   });
 
   /**
+   * Final review, Important 2: el estado del reembolso es un `string`
+   * abierto (el SDK oficial documenta `in_process`, entre otros). Cualquier
+   * valor que no sea exactamente `rejected` cuenta como "Mercado Pago
+   * aceptó": el pedido se cancela y el valor crudo queda en `refunds.status`
+   * — antes, el enum de la columna hacía fallar ese update y se revertía
+   * todo con la plata ya saliendo del lado de Mercado Pago.
+   */
+  it.each([
+    ['in_process', 'mp-pay-12', 'refund-k-12'],
+    ['un estado que Mercado Pago agregue mañana', 'mp-pay-13', 'refund-k-13'],
+  ])('si MP responde %s en el reembolso, el pedido igual se cancela', async (label, mpPaymentId, key) => {
+    const mpStatus = label === 'in_process' ? 'in_process' : 'some_future_status';
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId,
+      idempotencyKey: key,
+    });
+
+    refund.mockResolvedValue({ id: `mp-ref-${key}`, status: mpStatus });
+
+    await request(server)
+      .post(`/admin/orders/${seeded.orderId}/cancel`)
+      .set(auth(adminToken))
+      .send({ reason: 'x' })
+      .expect(200);
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('cancelled');
+
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('refunded');
+
+    const [r] = await dataSource.query(
+      `select status, mp_refund_id from refunds where payment_id = $1`,
+      [seeded.paymentId],
+    );
+    expect(r).toMatchObject({ status: mpStatus, mp_refund_id: `mp-ref-${key}` });
+  });
+
+  it('si MP responde rejected (exacto) en el reembolso, se revierte todo con 502', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId: 'mp-pay-14',
+      idempotencyKey: 'refund-k-14',
+    });
+
+    refund.mockResolvedValue({ id: 'mp-ref-14', status: 'rejected' });
+
+    const res = await request(server)
+      .post(`/admin/orders/${seeded.orderId}/cancel`)
+      .set(auth(adminToken))
+      .send({ reason: 'x' });
+    expect(res.status).toBe(502);
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('accepted');
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('approved');
+    const filas = await dataSource.query(`select id from refunds where payment_id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(filas).toHaveLength(0);
+  });
+
+  /**
    * Fix round 1, Important 3: los tests de "doble cancel"/"doble reject"
    * de arriba nunca llegan a ejercitar el guard de `refundOrder` contra un
    * pago YA `refunded` — en esos tests, la segunda llamada ya ve

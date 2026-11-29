@@ -16,6 +16,7 @@ import {
   MercadoPagoClient,
   MercadoPagoNotFoundError,
   MercadoPagoPayment,
+  MercadoPagoRefund,
 } from './mercado-pago.client';
 import { PaymentStatus } from './entities/payment.entity';
 
@@ -233,9 +234,13 @@ export class PaymentsService {
    *    `X-Idempotency-Key`, así un reintento de Mercado Pago (si lo hubiera)
    *    devuelve el mismo reembolso en vez de crear uno nuevo del lado de
    *    ellos.
-   * 6. Mercado Pago puede responder `approved`, `pending` o `rejected`
-   *    (fix round 1, Important 2 — ruling explícito, no una inferencia
-   *    propia): `approved` Y `pending` se tratan IGUAL para la máquina de
+   * 6. Mercado Pago puede responder `approved`, `pending`, `rejected` — o
+   *    `in_process` u otro estado abierto (final review, Important 2: el
+   *    SDK tipa este campo como `string` libre). Regla: SÓLO `rejected`
+   *    exacto (o que la llamada tire) es fracaso; todo lo demás se trata
+   *    como `pending` abajo, y su valor crudo queda en `refunds.status`.
+   *    (Ruling original de fix round 1, Important 2, para `pending`:)
+   *    `approved` Y `pending` se tratan IGUAL para la máquina de
    *    estados — ambos pasan `payments.status` a `refunded` y disparan la
    *    transición, porque en los dos casos Mercado Pago ya se comprometió a
    *    devolver la plata, y lo que importa para no cocinar/entregar algo ya
@@ -305,7 +310,7 @@ export class PaymentsService {
           ],
         );
 
-        let mpResult: { id: string; status: 'approved' | 'pending' | 'rejected' };
+        let mpResult: MercadoPagoRefund;
         try {
           mpResult = await this.mercadoPago.refund({
             mpPaymentId: payment.mpPaymentId!,
@@ -323,14 +328,18 @@ export class PaymentsService {
           throw new MercadoPagoRefundError();
         }
 
-        // Important 2 (ruling): `approved` y `pending` cuentan igual para
-        // `payments.status` — Mercado Pago ya se comprometió a devolver la
-        // plata en los dos casos. `refunds.status` SÍ guarda la distinción
-        // real (`mpResult.status`, que comparte los mismos literales que
-        // `PaymentStatus`), para la reconciliación posterior.
+        // Final review, Important 2 (generaliza el ruling de Task 10 sobre
+        // `pending`): CUALQUIER estado que no sea exactamente `rejected` —
+        // `approved`, `pending`, `in_process` o uno que Mercado Pago agregue
+        // mañana — cuenta como "Mercado Pago aceptó el reembolso". Acá la
+        // asimetría es la inversa que en el estado de un PAGO: tratar un
+        // estado desconocido como falla haría rollback de nuestro lado
+        // mientras la plata ya está saliendo del suyo (pedido activo con
+        // reembolso en curso, irrecuperable). `refunds.status` (varchar)
+        // guarda el valor CRUDO para la reconciliación humana posterior.
         await manager.query(
           `update refunds set mp_refund_id = $1, status = $2 where id = $3`,
-          [mpResult.id, mpResult.status as PaymentStatus, refundRow.id],
+          [mpResult.id, mpResult.status, refundRow.id],
         );
         await manager.query(`update payments set status = $1 where id = $2`, [
           PaymentStatus.REFUNDED,

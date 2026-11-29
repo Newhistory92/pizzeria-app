@@ -92,7 +92,20 @@ export interface MercadoPagoClient {
     mpPaymentId: string;
     amountCents: number;
     idempotencyKey: string;
-  }): Promise<{ id: string; status: 'approved' | 'pending' | 'rejected' }>;
+  }): Promise<MercadoPagoRefund>;
+}
+
+/**
+ * Resultado de un reembolso (final review, Important 2): `status` es un
+ * `string` ABIERTO, no un union cerrado. El propio SDK oficial
+ * (`mercadopago@3.6.2`, `RefundResponse`) lo tipa así, con `approved` e
+ * `in_process` como ejemplos, y no promete un conjunto fijo. Quien lo
+ * consume (`PaymentsService.refundOrder`) sólo trata `rejected` como
+ * fracaso; cualquier otro valor es "Mercado Pago aceptó el reembolso".
+ */
+export interface MercadoPagoRefund {
+  id: string;
+  status: string;
 }
 
 const MERCADO_PAGO_API_BASE = 'https://api.mercadopago.com';
@@ -124,7 +137,7 @@ interface MercadoPagoPaymentSearchResponse {
 
 interface MercadoPagoRefundResponse {
   id: number;
-  status: 'approved' | 'pending' | 'rejected';
+  status: string;
 }
 
 /**
@@ -207,7 +220,7 @@ export class MercadoPagoHttpClient implements MercadoPagoClient {
     mpPaymentId: string;
     amountCents: number;
     idempotencyKey: string;
-  }): Promise<{ id: string; status: 'approved' | 'pending' | 'rejected' }> {
+  }): Promise<MercadoPagoRefund> {
     const response = await this.request(
       `/v1/payments/${input.mpPaymentId}/refunds`,
       {
@@ -217,7 +230,14 @@ export class MercadoPagoHttpClient implements MercadoPagoClient {
       },
     );
     const data = (await response.json()) as MercadoPagoRefundResponse;
-    return { id: String(data.id), status: data.status };
+    // Una respuesta 2xx sin `status` string (no debería pasar) se registra
+    // como `unknown` en vez de propagar `undefined`: Mercado Pago ya aceptó
+    // el pedido de reembolso, y un `null` haría fallar el `update refunds`
+    // (columna no nula) justo cuando la plata ya está en camino.
+    return {
+      id: String(data.id),
+      status: typeof data.status === 'string' ? data.status : 'unknown',
+    };
   }
 
   private toMercadoPagoPayment(
