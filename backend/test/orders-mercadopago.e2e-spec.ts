@@ -243,6 +243,67 @@ describe('Creación de pedido con Mercado Pago (e2e)', () => {
     expect(expiresAt.getTime() - new Date(o.created_at).getTime()).toBe(30 * 60 * 1000);
   });
 
+  /**
+   * Final review, Important 3: el `checkoutUrl` sólo vivía en la respuesta
+   * de la PRIMERA llamada. Un reintento con la misma `idempotencyKey`
+   * (respuesta perdida en la red) devolvía el pedido `pending_payment` sin
+   * ninguna forma de pagarlo.
+   */
+  it('un reintento idempotente y el GET devuelven el mismo checkoutUrl', async () => {
+    createPreference.mockResolvedValue({
+      id: 'pref-replay',
+      initPoint: 'https://mp/checkout/pref-replay',
+    });
+    const primero = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({ ...pedidoValido('mp-replay'), paymentMethod: 'mercadopago' });
+    expect(primero.status).toBe(201);
+    createdOrderIds.push(primero.body.id);
+    expect(primero.body.checkoutUrl).toBe('https://mp/checkout/pref-replay');
+
+    const [pago] = await dataSource.query(
+      `select mp_preference_id, checkout_url from payments where order_id = $1`,
+      [primero.body.id],
+    );
+    expect(pago).toEqual({
+      mp_preference_id: 'pref-replay',
+      checkout_url: 'https://mp/checkout/pref-replay',
+    });
+
+    const repetido = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({ ...pedidoValido('mp-replay'), paymentMethod: 'mercadopago' });
+    expect(repetido.status).toBe(201);
+    expect(repetido.body.id).toBe(primero.body.id);
+    expect(repetido.body.status).toBe('pending_payment');
+    expect(repetido.body.checkoutUrl).toBe(primero.body.checkoutUrl);
+    // El reintento no pide una preferencia nueva: el insert choca contra
+    // el UNIQUE de la clave antes de llegar a Mercado Pago.
+    expect(createPreference).toHaveBeenCalledTimes(1);
+
+    const detalle = await request(server)
+      .get(`/orders/${primero.body.id}`)
+      .set(auth(customerToken));
+    expect(detalle.status).toBe(200);
+    expect(detalle.body.checkoutUrl).toBe('https://mp/checkout/pref-replay');
+
+    const mios = await request(server).get('/orders/mine').set(auth(customerToken));
+    expect(
+      mios.body.find((o: { id: string }) => o.id === primero.body.id)?.checkoutUrl,
+    ).toBe('https://mp/checkout/pref-replay');
+
+    // Una vez que el pedido deja de esperar el pago, el link ya no se expone.
+    await dataSource.query(`update orders set status = 'expired' where id = $1`, [
+      primero.body.id,
+    ]);
+    const expirado = await request(server)
+      .get(`/orders/${primero.body.id}`)
+      .set(auth(customerToken));
+    expect(expirado.body.checkoutUrl).toBeUndefined();
+  });
+
   it('si Mercado Pago falla, no queda ningún pedido a medio crear', async () => {
     createPreference.mockRejectedValue(new Error('MP caído'));
     const res = await request(server)

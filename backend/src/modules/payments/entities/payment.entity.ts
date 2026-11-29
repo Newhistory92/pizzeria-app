@@ -41,6 +41,21 @@ export class Payment {
   @Column({ name: 'mp_payment_id', type: 'varchar', nullable: true })
   mpPaymentId: string | null;
 
+  /**
+   * Lo que devolvió `MercadoPagoClient.createPreference` al crear el pedido
+   * (final review, Important 3): el id de la preferencia de Checkout Pro y
+   * su `init_point`. Se persisten para que un reintento idempotente de
+   * `POST /orders` (o un `GET /orders/:id`) de un pedido todavía
+   * `pending_payment` devuelva el MISMO `checkoutUrl` — antes sólo vivía en
+   * la respuesta de la primera llamada, y si esa respuesta se perdía el
+   * cliente quedaba con un pedido sin forma de pagarlo. `null` en efectivo.
+   */
+  @Column({ name: 'mp_preference_id', type: 'varchar', nullable: true })
+  mpPreferenceId: string | null;
+
+  @Column({ name: 'checkout_url', type: 'varchar', nullable: true })
+  checkoutUrl: string | null;
+
   @Column({
     type: 'enum',
     enum: PaymentStatus,

@@ -292,6 +292,15 @@ export class OrdersService {
             throw new MercadoPagoPreferenceError();
           }
           checkoutUrl = preference.initPoint;
+
+          // Final review, Important 3: se persiste en la MISMA transacción
+          // lo que devolvió Mercado Pago, para que un reintento idempotente
+          // (respuesta perdida en la red) o un `GET /orders/:id` devuelvan
+          // el mismo `checkoutUrl` (ver `loadOrderDto`).
+          await manager.query(
+            `update payments set mp_preference_id = $1, checkout_url = $2 where order_id = $3`,
+            [preference.id, preference.initPoint, orderRow.id],
+          );
         }
 
         return {
@@ -824,11 +833,13 @@ export class OrdersService {
       return null;
     }
 
-    const [paymentRow]: Array<{ status: PaymentStatus }> =
-      await this.dataSource.query(
-        `select status from payments where order_id = $1`,
-        [orderId],
-      );
+    const [paymentRow]: Array<{
+      status: PaymentStatus;
+      checkout_url: string | null;
+    }> = await this.dataSource.query(
+      `select status, checkout_url from payments where order_id = $1`,
+      [orderId],
+    );
 
     const itemRows: Array<{
       id: string;
@@ -931,6 +942,13 @@ export class OrdersService {
       },
       items,
       createdAt: orderRow.created_at.toISOString(),
+      // Final review, Important 3: el link guardado al crear el pedido,
+      // sólo mientras todavía hay algo que pagar (`pending_payment`). Una
+      // vez pagado, expirado o cancelado, el link ya no le sirve al cliente
+      // y no se expone.
+      ...(orderRow.status === OrderStatus.PENDING_PAYMENT && paymentRow?.checkout_url
+        ? { checkoutUrl: paymentRow.checkout_url }
+        : {}),
     };
   }
 
