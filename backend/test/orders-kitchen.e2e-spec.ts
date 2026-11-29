@@ -12,7 +12,7 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 import { PaymentStatus } from '../src/modules/payments/entities/payment.entity';
-import { OrderDto } from '../src/modules/orders/orders.service';
+import { OrderDto, OrdersService } from '../src/modules/orders/orders.service';
 
 /**
  * Cuadrado propio de este archivo (ver el mismo comentario en
@@ -52,6 +52,11 @@ describe('Kanban de cocina y máquina de estados (e2e)', () => {
   let entregadoId: string;
   let pendingPaymentId: string;
   let adminMoveId: string;
+  let listoId: string;
+  let enCaminoId: string;
+  let canceladoId: string;
+  let rechazadoId: string;
+  let expiradoId: string;
 
   const createdOrderIds: string[] = [];
   const createdAddressIds: string[] = [];
@@ -267,6 +272,33 @@ describe('Kanban de cocina y máquina de estados (e2e)', () => {
       status: OrderStatus.ACCEPTED,
       idempotencyKey: 'kitchen-k-admin-move',
     });
+    // Final review, Important 4: un pedido por cada estado restante, para
+    // probar exactamente qué entra y qué no al kanban.
+    listoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.READY,
+      idempotencyKey: 'kitchen-k-listo',
+    });
+    enCaminoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.ON_THE_WAY,
+      idempotencyKey: 'kitchen-k-en-camino',
+    });
+    canceladoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.CANCELLED,
+      idempotencyKey: 'kitchen-k-cancelado',
+    });
+    rechazadoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.REJECTED,
+      idempotencyKey: 'kitchen-k-rechazado',
+    });
+    expiradoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.EXPIRED,
+      idempotencyKey: 'kitchen-k-expirado',
+    });
   });
 
   /**
@@ -320,9 +352,75 @@ describe('Kanban de cocina y máquina de estados (e2e)', () => {
     const ids: string[] = res.body.map((o: OrderDto) => o.id);
     const indexOf = (id: string) => ids.indexOf(id);
     // Todos los seeds de este archivo se insertaron en este orden; los que
-    // no están filtrados (todos salvo `pendingPaymentId`) deben conservarlo.
+    // no están filtrados (los activos) deben conservarlo.
+    expect(indexOf(pedidoEfectivoId)).toBeGreaterThanOrEqual(0);
     expect(indexOf(pedidoEfectivoId)).toBeLessThan(indexOf(otroEfectivoId));
-    expect(indexOf(otroEfectivoId)).toBeLessThan(indexOf(entregadoId));
+    expect(indexOf(otroEfectivoId)).toBeLessThan(indexOf(adminMoveId));
+    expect(indexOf(adminMoveId)).toBeLessThan(indexOf(listoId));
+    expect(indexOf(listoId)).toBeLessThan(indexOf(enCaminoId));
+  });
+
+  /**
+   * Final review, Important 4: antes el kanban filtraba SÓLO
+   * `pending_payment`, y devolvía cada pedido terminado de la historia del
+   * local en cada carga.
+   */
+  it('el kanban muestra sólo pedidos activos: ni terminados ni esperando pago', async () => {
+    const res = await request(server).get('/admin/orders').set(auth(staffToken));
+    expect(res.status).toBe(200);
+    const ids: string[] = res.body.map((o: OrderDto) => o.id);
+
+    for (const activo of [pedidoEfectivoId, adminMoveId, listoId, enCaminoId]) {
+      expect(ids).toContain(activo);
+    }
+    for (const fuera of [pendingPaymentId, entregadoId, canceladoId, rechazadoId, expiradoId]) {
+      expect(ids).not.toContain(fuera);
+    }
+    // Y ningún otro pedido de la base (de otros specs en paralelo) en un
+    // estado no activo se cuela tampoco.
+    const statuses = new Set(res.body.map((o: OrderDto) => o.status));
+    for (const status of statuses) {
+      expect(['pending_acceptance', 'accepted', 'ready', 'on_the_way']).toContain(status);
+    }
+  });
+
+  /**
+   * Final review, Important 4: un pedido borrado entre el select de ids y
+   * la carga del detalle (en la práctica, la limpieza de otro spec e2e
+   * corriendo en paralelo) se descarta en vez de tirar abajo el kanban
+   * entero con un non-null assertion.
+   */
+  it('el kanban tolera un pedido borrado entre el select de ids y la carga del detalle', async () => {
+    const fugazId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.PENDING_ACCEPTANCE,
+      idempotencyKey: 'kitchen-k-fugaz',
+    });
+
+    const ordersService = app.get(OrdersService);
+    const internals = ordersService as unknown as {
+      loadOrderDtos: (ids: string[]) => Promise<Map<string, OrderDto>>;
+    };
+    const original = internals.loadOrderDtos.bind(ordersService);
+    const spy = jest
+      .spyOn(internals, 'loadOrderDtos')
+      .mockImplementation(async (ids: string[]) => {
+        expect(ids).toContain(fugazId);
+        await dataSource.query(`delete from payments where order_id = $1`, [fugazId]);
+        await dataSource.query(`delete from orders where id = $1`, [fugazId]);
+        return original(ids);
+      });
+
+    try {
+      const res = await request(server).get('/admin/orders').set(auth(staffToken));
+      expect(res.status).toBe(200);
+      const ids: string[] = res.body.map((o: OrderDto) => o.id);
+      expect(ids).not.toContain(fugazId);
+      expect(ids).toContain(otroEfectivoId);
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('aceptar mueve el estado y queda registrado quién lo movió', async () => {

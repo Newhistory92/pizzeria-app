@@ -66,6 +66,37 @@ export interface OrderDto {
   checkoutUrl?: string; // sólo Mercado Pago (Task 8)
 }
 
+/** Fila de `orders` que lee `loadOrderDtos` (columnas snake_case). */
+interface OrderSnapshotRow {
+  id: string;
+  user_id: string;
+  status: OrderStatus;
+  payment_method: PaymentMethod;
+  subtotal_cents: number;
+  delivery_fee_cents: number;
+  discount_total_cents: number;
+  total_cents: number;
+  eta_min_minutes: number;
+  eta_max_minutes: number;
+  address_formatted_snapshot: string;
+  address_reference_snapshot: string | null;
+  created_at: Date;
+}
+
+/**
+ * Estados que ve el kanban de cocina (final review, Important 4): sólo los
+ * pedidos ACTIVOS — ya pagos (o en efectivo) y todavía no terminados.
+ * Quedan afuera `pending_payment` (todavía no es trabajo de cocina) y los
+ * cuatro terminales (`delivered`/`cancelled`/`rejected`/`expired`), que
+ * antes se devolvían todos, para siempre, en cada carga del kanban.
+ */
+const KITCHEN_STATUSES: OrderStatus[] = [
+  OrderStatus.PENDING_ACCEPTANCE,
+  OrderStatus.ACCEPTED,
+  OrderStatus.READY,
+  OrderStatus.ON_THE_WAY,
+];
+
 interface AddressForOrderRow {
   id: string;
   formatted_address: string;
@@ -378,36 +409,43 @@ export class OrdersService {
       `select id from orders where user_id = $1 order by created_at desc`,
       [userId],
     );
-    const orders = await Promise.all(
-      idRows.map((row) => this.loadOrderDto(row.id)),
-    );
-    return orders.map((order) => {
-      // Las filas vinieron de una query hecha un instante antes: no pueden
-      // haber desaparecido entre medio salvo un borrado físico, que este
-      // dominio no hace.
-      const { userId: _userId, ...dto } = order!;
-      return dto;
-    });
+    return this.loadOrderDtoList(idRows.map((row) => row.id));
   }
 
   /**
-   * Cola de cocina para el kanban admin/staff (Task 6): todos los pedidos
-   * salvo los que todavía están esperando el pago (`pending_payment` no es
-   * trabajo de cocina todavía — ni siquiera se sabe si van a pagar), del más
-   * viejo al más nuevo (una cola, no un feed).
+   * Cola de cocina para el kanban admin/staff (Task 6): sólo los pedidos
+   * ACTIVOS (`KITCHEN_STATUSES`, final review Important 4 — antes eran
+   * todos salvo `pending_payment`, incluidos los terminados para siempre),
+   * del más viejo al más nuevo (una cola, no un feed).
    */
   async findForKitchen(): Promise<OrderDto[]> {
     const idRows: Array<{ id: string }> = await this.dataSource.query(
-      `select id from orders where status != $1 order by created_at asc`,
-      [OrderStatus.PENDING_PAYMENT],
+      `select id from orders where status = any($1) order by created_at asc`,
+      [KITCHEN_STATUSES],
     );
-    const orders = await Promise.all(
-      idRows.map((row) => this.loadOrderDto(row.id)),
-    );
-    return orders.map((order) => {
-      const { userId: _userId, ...dto } = order!;
-      return dto;
-    });
+    return this.loadOrderDtoList(idRows.map((row) => row.id));
+  }
+
+  /**
+   * Carga por lotes (`loadOrderDtos`) y devuelve los DTOs en el MISMO orden
+   * que `orderIds`, sin `userId`. Un id que dejó de existir entre el select
+   * de ids y esta carga (borrado concurrente — en la práctica, la limpieza
+   * de otro spec e2e corriendo en paralelo) se descarta en silencio en vez
+   * de romper la lista entera con un non-null assertion (final review,
+   * Important 4: ésa era la causa del "flake de findForKitchen").
+   */
+  private async loadOrderDtoList(orderIds: string[]): Promise<OrderDto[]> {
+    const byId = await this.loadOrderDtos(orderIds);
+    const dtos: OrderDto[] = [];
+    for (const id of orderIds) {
+      const order = byId.get(id);
+      if (!order) {
+        continue;
+      }
+      const { userId: _userId, ...dto } = order;
+      dtos.push(dto);
+    }
+    return dtos;
   }
 
   /**
@@ -821,36 +859,64 @@ export class OrdersService {
   private async loadOrderDto(
     orderId: string,
   ): Promise<(OrderDto & { userId: string }) | null> {
-    const [orderRow] = await this.dataSource.query(
+    const byId = await this.loadOrderDtos([orderId]);
+    return byId.get(orderId) ?? null;
+  }
+
+  /**
+   * Versión por lotes de `loadOrderDto` (final review, Important 4): la
+   * misma reconstrucción desde el snapshot, pero para N pedidos con una
+   * cantidad FIJA de queries (`= any($1)` por tabla, armado en memoria —
+   * mismo patrón que `CatalogService.getPublicCatalog`), en vez de 5 queries
+   * por pedido. La usan las listas (`findForKitchen`/`findForUser`).
+   *
+   * Un id que no resuelve a ninguna fila de `orders` (p. ej. borrado entre
+   * el select de ids del caller y esta carga) simplemente no aparece en el
+   * `Map` devuelto — nunca tira; el caller decide si eso es un 404 o si se
+   * descarta en silencio de una lista.
+   */
+  private async loadOrderDtos(
+    orderIds: string[],
+  ): Promise<Map<string, OrderDto & { userId: string }>> {
+    const result = new Map<string, OrderDto & { userId: string }>();
+    if (orderIds.length === 0) {
+      return result;
+    }
+
+    const orderRows: OrderSnapshotRow[] = await this.dataSource.query(
       `select id, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
               discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
               address_formatted_snapshot, address_reference_snapshot, created_at
        from orders
-       where id = $1`,
-      [orderId],
+       where id = any($1)`,
+      [orderIds],
     );
-    if (!orderRow) {
-      return null;
+    if (orderRows.length === 0) {
+      return result;
     }
+    const foundOrderIds = orderRows.map((row) => row.id);
 
-    const [paymentRow]: Array<{
+    const paymentRows: Array<{
+      order_id: string;
       status: PaymentStatus;
       checkout_url: string | null;
     }> = await this.dataSource.query(
-      `select status, checkout_url from payments where order_id = $1`,
-      [orderId],
+      `select order_id, status, checkout_url from payments where order_id = any($1)`,
+      [foundOrderIds],
     );
+    const paymentByOrder = new Map(paymentRows.map((row) => [row.order_id, row]));
 
     const itemRows: Array<{
       id: string;
+      order_id: string;
       size_name_snapshot: string;
       crust_name_snapshot: string;
       unit_price_snapshot_cents: number;
       quantity: number;
     }> = await this.dataSource.query(
-      `select id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity
-       from order_items where order_id = $1 order by id asc`,
-      [orderId],
+      `select id, order_id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity
+       from order_items where order_id = any($1) order by id asc`,
+      [foundOrderIds],
     );
     const itemIds = itemRows.map((row) => row.id);
 
@@ -913,17 +979,40 @@ export class OrdersService {
       halvesByItem.set(row.order_item_id, list);
     }
 
-    const items: PricedItem[] = itemRows.map((row) => ({
-      sizeId: '',
-      sizeNameSnapshot: row.size_name_snapshot,
-      crustId: '',
-      crustNameSnapshot: row.crust_name_snapshot,
-      quantity: row.quantity,
-      unitPriceCents: Number(row.unit_price_snapshot_cents),
-      lineTotalCents: Number(row.unit_price_snapshot_cents) * row.quantity,
-      halves: halvesByItem.get(row.id) ?? [],
-    }));
+    const itemsByOrder = new Map<string, PricedItem[]>();
+    for (const row of itemRows) {
+      const list = itemsByOrder.get(row.order_id) ?? [];
+      list.push({
+        sizeId: '',
+        sizeNameSnapshot: row.size_name_snapshot,
+        crustId: '',
+        crustNameSnapshot: row.crust_name_snapshot,
+        quantity: row.quantity,
+        unitPriceCents: Number(row.unit_price_snapshot_cents),
+        lineTotalCents: Number(row.unit_price_snapshot_cents) * row.quantity,
+        halves: halvesByItem.get(row.id) ?? [],
+      });
+      itemsByOrder.set(row.order_id, list);
+    }
 
+    for (const orderRow of orderRows) {
+      result.set(
+        orderRow.id,
+        this.toOrderDto(
+          orderRow,
+          paymentByOrder.get(orderRow.id),
+          itemsByOrder.get(orderRow.id) ?? [],
+        ),
+      );
+    }
+    return result;
+  }
+
+  private toOrderDto(
+    orderRow: OrderSnapshotRow,
+    paymentRow: { status: PaymentStatus; checkout_url: string | null } | undefined,
+    items: PricedItem[],
+  ): OrderDto & { userId: string } {
     return {
       id: orderRow.id,
       userId: orderRow.user_id,
