@@ -52,17 +52,29 @@ export class OrdersGateway implements OnGatewayConnection {
       return;
     }
 
-    // Mismo criterio que `RolesGuard`: a un `customer` nunca se le hace la
-    // consulta extra a la lista blanca, su acceso no depende de ella.
-    if (payload.role !== UserRole.CUSTOMER) {
-      const currentRole = await this.staffWhitelist.resolveRole(payload.email);
-      if (currentRole === null) {
-        this.logger.warn('Conexión rechazada: el acceso de personal fue revocado');
-        socket.disconnect(true);
-        return;
+    // Todo lo que sigue puede lanzar (p. ej. `resolveRole` si se cae la
+    // conexión a la base), y un gateway no tiene una respuesta HTTP para
+    // devolver: cualquier excepción de aquí en adelante tiene que resolverse
+    // desconectando el socket, nunca como una promesa rechazada sin manejar.
+    try {
+      // Mismo criterio que `RolesGuard`: a un `customer` nunca se le hace la
+      // consulta extra a la lista blanca, su acceso no depende de ella.
+      if (payload.role !== UserRole.CUSTOMER) {
+        const currentRole = await this.staffWhitelist.resolveRole(payload.email);
+        if (currentRole === null) {
+          this.logger.warn('Conexión rechazada: el acceso de personal fue revocado');
+          socket.disconnect(true);
+          return;
+        }
       }
-    }
 
-    (socket as AuthenticatedSocket).data.user = payload;
+      (socket as AuthenticatedSocket).data.user = payload;
+    } catch (error) {
+      this.logger.warn(
+        `Conexión rechazada: error al validar el acceso de personal (${(error as Error).message})`,
+      );
+      socket.disconnect(true);
+      return;
+    }
   }
 }

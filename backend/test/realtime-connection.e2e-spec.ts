@@ -173,4 +173,15 @@ describe('Gateway de Socket.IO autenticado (e2e)', () => {
     expect(socket.connected).toBe(true);
     expect(spy).not.toHaveBeenCalled();
   });
+
+  // Reviewer finding: si `resolveRole` tira (p. ej. se cae la conexión a la
+  // base) en vez de resolver con `null`, `handleConnection` tiene que
+  // desconectar el socket igual que en los demás caminos de fallo, nunca
+  // dejar una promesa rechazada sin manejar ni el socket conectado.
+  it('si la consulta a la lista blanca tira, el socket se desconecta igual', async () => {
+    jest
+      .spyOn(whitelist, 'resolveRole')
+      .mockRejectedValueOnce(new Error('se cayó la conexión a la base'));
+    await expect(connect(staffToken)).rejects.toThrow();
+  });
 });
