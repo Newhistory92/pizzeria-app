@@ -620,6 +620,69 @@ export class OrdersService {
     });
   }
 
+  /**
+   * Calificación rápida del pedido entregado (Task 13, último paso del
+   * flujo del cliente). Resuelve el pedido con la MISMA regla de
+   * visibilidad que `findByIdFor` (Task 5): un pedido ajeno (de otro
+   * usuario) nunca revela que existe, así que tira `NotFoundException` en
+   * vez de `ForbiddenException` — acá no hace falta ramificar por rol
+   * porque esta ruta es exclusivamente del cliente dueño (no hay variante
+   * staff que necesite ver cualquier pedido, a diferencia de
+   * `findByIdFor`).
+   *
+   * Exige `status = delivered` (⇒ `BadRequestException`): calificar antes
+   * de que el pedido llegue no tiene sentido, y una vez entregado el
+   * estado queda fijo para siempre (`ORDER_STATUS_TRANSITIONS`), así que
+   * esta ventana nunca se vuelve a cerrar para un pedido ya calificable.
+   *
+   * La segunda calificación del mismo pedido choca contra el `UNIQUE` de
+   * `order_ratings.order_id` (constraint real en la base, no un chequeo
+   * "ya existe" a nivel aplicación que podría perder una carrera) y se
+   * traduce a `ConflictException` capturando el código `23505`, mismo
+   * patrón que la idempotencia de `createOrder`.
+   */
+  async rateOrder(
+    orderId: string,
+    userId: string,
+    stars: number,
+    comment: string | null,
+  ): Promise<void> {
+    if (!Number.isInteger(stars) || stars < 1 || stars > 5) {
+      throw new BadRequestException(
+        'stars debe ser un entero entre 1 y 5',
+      );
+    }
+
+    const [row]: Array<{ status: OrderStatus; user_id: string }> =
+      await this.dataSource.query(
+        `select status, user_id from orders where id = $1`,
+        [orderId],
+      );
+    if (!row || row.user_id !== userId) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
+    if (row.status !== OrderStatus.DELIVERED) {
+      throw new BadRequestException(
+        'Sólo se puede calificar un pedido ya entregado',
+      );
+    }
+
+    try {
+      await this.dataSource.query(
+        `insert into order_ratings (order_id, user_id, stars, comment)
+         values ($1, $2, $3, $4)`,
+        [orderId, userId, stars, comment],
+      );
+    } catch (error) {
+      if (this.isUniqueViolation(error)) {
+        throw new ConflictException(
+          `El pedido ${orderId} ya fue calificado`,
+        );
+      }
+      throw error;
+    }
+  }
+
   /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
   private async resolveAddress(
     manager: EntityManager,

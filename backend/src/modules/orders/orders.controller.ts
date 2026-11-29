@@ -36,6 +36,11 @@ interface CreateOrderRequestBody {
   items?: unknown;
 }
 
+interface RateOrderRequestBody {
+  stars?: unknown;
+  comment?: unknown;
+}
+
 /**
  * Creación y lectura de pedidos. Cualquier usuario autenticado puede pedir
  * (sin `@Roles(...)`): `userId` sale siempre de `request.user.sub`, nunca
@@ -81,6 +86,42 @@ export class OrdersController {
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
     return this.ordersService.findByIdFor(id, request.user);
+  }
+
+  /**
+   * Calificación rápida del pedido entregado (Task 13). `userId` sale de
+   * `request.user.sub`, nunca del body, mismo patrón que `create`/
+   * `findMine`: un cliente nunca puede calificar a nombre de otro.
+   */
+  @Post(':id/rating')
+  @HttpCode(201)
+  async rate(
+    @Param('id') id: string,
+    @Body() body: RateOrderRequestBody,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<void> {
+    const { stars, comment } = this.parseRateOrderInput(body);
+    await this.ordersService.rateOrder(id, request.user.sub, stars, comment);
+  }
+
+  private parseRateOrderInput(
+    body: RateOrderRequestBody,
+  ): { stars: number; comment: string | null } {
+    if (typeof body.stars !== 'number') {
+      throw new BadRequestException('stars debe ser un número');
+    }
+    if (
+      body.comment !== undefined &&
+      body.comment !== null &&
+      typeof body.comment !== 'string'
+    ) {
+      throw new BadRequestException('comment debe ser un string');
+    }
+    const comment =
+      body.comment === undefined || body.comment === null
+        ? null
+        : body.comment;
+    return { stars: body.stars, comment };
   }
 
   private parseCreateOrderInput(body: CreateOrderRequestBody): CreateOrderInput {
