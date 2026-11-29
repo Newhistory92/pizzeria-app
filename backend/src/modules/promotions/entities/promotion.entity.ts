@@ -14,11 +14,18 @@ export const PROMOTION_DISCOUNT_TYPE_ENUM_NAME = 'promotion_discount_type';
  * `end_time` son `time` (sin fecha ni zona) para que una franja pueda cruzar
  * medianoche (ej. 22:00 a 02:00). `days_of_week` usa la misma convención que
  * `BusinessHours` (0 = domingo ... 6 = sábado).
+ *
+ * El descuento vive en una de dos columnas excluyentes según `discount_type`:
+ * `discount_percent` (0-100, no es dinero) para `percent`, o
+ * `discount_amount_cents` (dinero, centavos) para `fixed`. Nunca ambas.
  */
 @Entity('promotions')
 export class Promotion {
   @PrimaryGeneratedColumn('uuid')
   id: string;
+
+  @Column({ type: 'varchar' })
+  name: string;
 
   @Column({
     name: 'discount_type',
@@ -28,8 +35,11 @@ export class Promotion {
   })
   discountType: DiscountType;
 
-  @Column({ name: 'discount_value', type: 'integer' })
-  discountValue: number;
+  @Column({ name: 'discount_percent', type: 'smallint', nullable: true })
+  discountPercent: number | null;
+
+  @Column({ name: 'discount_amount_cents', type: 'integer', nullable: true })
+  discountAmountCents: number | null;
 
   @Column({ name: 'days_of_week', type: 'smallint', array: true })
   daysOfWeek: number[];

@@ -11,8 +11,10 @@ export const COUPON_DISCOUNT_TYPE_ENUM_NAME = 'coupon_discount_type';
 
 /**
  * Cupón canjeable por código. Los campos `*_cents` son dinero (entero en
- * centavos). `discount_value` es un porcentaje si `discount_type = percent`,
- * o centavos si `discount_type = fixed`. Los límites nulos significan "sin límite".
+ * centavos). El descuento vive en una de dos columnas excluyentes según
+ * `discount_type`: `discount_percent` (0-100, no es dinero) para `percent`,
+ * o `discount_amount_cents` (dinero, centavos) para `fixed`. Nunca ambas.
+ * Los límites nulos significan "sin límite".
  */
 @Entity('coupons')
 @Unique('UQ_coupons_code', ['code'])
@@ -31,8 +33,11 @@ export class Coupon {
   })
   discountType: DiscountType;
 
-  @Column({ name: 'discount_value', type: 'integer' })
-  discountValue: number;
+  @Column({ name: 'discount_percent', type: 'smallint', nullable: true })
+  discountPercent: number | null;
+
+  @Column({ name: 'discount_amount_cents', type: 'integer', nullable: true })
+  discountAmountCents: number | null;
 
   @Column({ name: 'max_discount_amount_cents', type: 'integer', nullable: true })
   maxDiscountAmountCents: number | null;

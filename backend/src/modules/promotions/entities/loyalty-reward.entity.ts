@@ -1,8 +1,9 @@
 import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
 /**
- * Premio canjeable con sellos. `reward_value_cents` es el descuento en
- * centavos que otorga el premio al canjearse.
+ * Premio canjeable con sellos. `description` es texto libre (ej. "una pizza
+ * mediana gratis", "20% de descuento en tu próximo pedido"): el premio no
+ * está limitado a ser un descuento en dinero.
  */
 @Entity('loyalty_rewards')
 export class LoyaltyReward {
@@ -15,8 +16,8 @@ export class LoyaltyReward {
   @Column({ name: 'stamps_required', type: 'smallint' })
   stampsRequired: number;
 
-  @Column({ name: 'reward_value_cents', type: 'integer' })
-  rewardValueCents: number;
+  @Column({ type: 'varchar' })
+  description: string;
 
   @Column({ type: 'boolean', default: true })
   active: boolean;
