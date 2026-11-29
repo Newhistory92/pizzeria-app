@@ -408,7 +408,7 @@ git commit -m "feat(realtime): salas por pedido y cocina con autorización por r
   gateway de Task 1/2 para que `OrderEventsService` sea el único que los use:
   `OrdersGateway.emitToOrder(orderId: string, event: string, payload: unknown): void`
   y `OrdersGateway.emitToKitchen(event: string, payload: unknown): void`.
-- Produces: `OrderEventsService.emitStatusChanged(order: OrderDto): Promise<void>`,
+- Produces: `OrderEventsService.emitStatusChanged(order: OrderDto, customerUserId: string): Promise<void>`,
   y los eventos salientes:
 
 | Evento | Sala | Cuándo |
@@ -421,15 +421,23 @@ Payload de los tres: el `OrderDto` completo. El cliente de cocina usa
 `kitchen:order-new` para la alerta sonora y `kitchen:order-updated` para
 refrescar o sacar del tablero un pedido que llegó a un estado terminal.
 
-Los tres puntos de llamada, todos **después** del commit de su transacción:
+Los tres puntos de llamada, todos **después** del commit de su transacción.
+En los tres, `emitStatusChanged` necesita el `userId` del dueño del pedido
+además del DTO — y los tres ya tienen esa fila completa disponible, de un
+`select`/`loadOrderDto` que corrió ANTES de descartar `userId` para devolver
+el DTO público:
 
-1. `OrdersService.transition()` — después de `dataSource.transaction(...)`,
-   junto al `loadOrderDto` que ya hace para devolver el DTO.
+1. `OrdersService.transition()` — ya hace
+   `const order = await this.loadOrderDto(orderId); const { userId, ...dto } = order!;`
+   antes de `return dto`. Llamar a `emitStatusChanged(dto, userId)` con esas
+   mismas dos variables, antes del `return`.
 2. `OrdersService.createOrder()` — en el camino de efectivo, que nace en
-   `pending_acceptance` sin pasar por `transition()`.
+   `pending_acceptance` sin pasar por `transition()`. `userId` ya es un
+   parámetro del propio método.
 3. `PaymentsService.refundOrder()` — después de su transacción, que usa
    `lockForTransition`/`writeTransition` directo y por eso nunca pasa por
-   `transition()`.
+   `transition()`. Mismo patrón que el punto 1: desestructurar `userId` del
+   resultado de `loadOrderDto` en vez de descartarlo.
 
 - [ ] **Step 1: Escribir los tests que fallan**
 
@@ -506,9 +514,12 @@ cambio de estado ya está commiteado y un socket roto no puede volverlo atrás
 
 - [ ] **Step 4: Enganchar los tres puntos de llamada**
 
-En los tres casos la llamada va después del commit, con el `OrderDto` ya
-cargado. En `refundOrder`, `PaymentsService` ya vuelve a leer el pedido
-después de su transacción para devolverlo: usar ese mismo DTO.
+En los tres casos la llamada va después del commit, con el `OrderDto` y el
+`userId` del dueño ya disponibles sin una consulta nueva (ver el detalle de
+cada uno en el bloque de arriba — los tres ya tienen esa fila cargada antes
+de armar el DTO que devuelven). `refundOrder` (`PaymentsService`) usa el
+mismo patrón que `transition()`: desestructura `userId` del resultado de
+`loadOrderDto` en vez de descartarlo, y lo pasa junto con el DTO.
 
 - [ ] **Step 5: Correr los tests y verificar que pasan**
 
@@ -536,12 +547,15 @@ git commit -m "feat(realtime): emisión de cambios de estado desde los tres cami
 **Files:**
 - Create: `backend/src/modules/notifications/device-tokens.controller.ts`
 - Create: `backend/src/modules/notifications/notifications.module.ts`
+  (`imports: [AuthModule]`, mismo patrón que `OrdersModule`/`PaymentsModule`
+  para obtener `RolesGuard`)
 - Modify: `backend/src/app.module.ts` (importar `NotificationsModule`)
 - Test: `backend/test/device-tokens.e2e-spec.ts`
 
 **Interfaces:**
 - Consumes: entidad `DeviceToken` (plan 1: `userId`, `expoPushToken` unique,
-  `platform` enum `ios|android`, `active`, `createdAt`), `RolesGuard`.
+  `platform` enum `ios|android`, `active`, `createdAt`), `RolesGuard`
+  (`AuthModule`).
 - Produces: `POST /device-tokens` con body
   `{ expoPushToken: string; platform: 'ios' | 'android' }`, que responde el
   `DeviceTokenDto = { id, platform, active }`.
@@ -896,9 +910,9 @@ Todo el cuerpo va envuelto en un `try/catch` que loguea y no propaga.
 - [ ] **Step 4: Llamarlo desde el único punto de emisión**
 
 `OrderEventsService.emitStatusChanged` lo llama después de emitir por socket,
-dentro del mismo `try/catch` que ya protege al caller. El `customerUserId`
-sale del propio pedido (`loadOrderDto` ya devuelve el `userId` que
-`findByIdFor` descarta).
+dentro del mismo `try/catch` que ya protege al caller, pasándole derecho el
+`customerUserId` que ya recibió como parámetro (Task 3) — no hay que volver
+a buscarlo.
 
 - [ ] **Step 5: Correr los tests y verificar que pasan**
 
