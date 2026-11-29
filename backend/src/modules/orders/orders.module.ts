@@ -4,6 +4,7 @@ import { DeliveryModule } from '../delivery/delivery.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { StoreModule } from '../store/store.module';
 import { OrderExpiryService } from './order-expiry.service';
 import { OrdersAdminController } from './orders-admin.controller';
@@ -38,6 +39,13 @@ import { OrdersService } from './orders.service';
  * orquestación ("reembolsar antes de transicionar") vive en el controller.
  * Ver la "Decisión de wiring" del plan de Task 10 para el detalle completo.
  *
+ * `RealtimeModule` (Task 3) da `OrderEventsService`, que `OrdersService`
+ * necesita para emitir sobre el gateway de Socket.IO en los dos caminos que
+ * tocan `orders.status` desde este service (`transition`, y el camino en
+ * efectivo de `createOrder`). Import de un solo sentido, sin `forwardRef`:
+ * `RealtimeModule` nunca importa `OrdersModule` de vuelta (ver el comentario
+ * de `realtime.module.ts`).
+ *
  * `OrderExpiryService` (Task 11) se declara como provider propio de este
  * módulo (no uno aparte) porque sólo necesita `OrdersService.transition` —
  * no hay ningún ciclo que resolver, a diferencia de `PaymentsModule`. El
@@ -59,6 +67,7 @@ import { OrdersService } from './orders.service';
     PricingModule,
     StoreModule,
     MercadoPagoModule,
+    RealtimeModule,
     forwardRef(() => PaymentsModule),
   ],
   controllers: [OrdersController, OrdersAdminController],

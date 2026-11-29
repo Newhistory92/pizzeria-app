@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { OrderEventsService } from './order-events.service';
 import { OrdersGateway } from './orders.gateway';
 
 /**
@@ -7,10 +8,16 @@ import { OrdersGateway } from './orders.gateway';
  * `StaffWhitelistService`, que `OrdersGateway.handleConnection` necesita
  * para revalidar el acceso de personal en cada conexión, igual que
  * `RolesGuard` lo hace en cada request HTTP.
+ *
+ * `OrderEventsService` (Task 3) se declara acá, junto al `OrdersGateway` que
+ * envuelve: depende únicamente de ese gateway (mismo módulo), nunca de
+ * `OrdersModule`/`PaymentsModule`. Por eso `OrdersModule`/`PaymentsModule`
+ * pueden importar este módulo en un solo sentido, sin `forwardRef`: este
+ * módulo nunca importa de vuelta a ninguno de los dos.
  */
 @Module({
   imports: [AuthModule],
-  providers: [OrdersGateway],
-  exports: [OrdersGateway],
+  providers: [OrdersGateway, OrderEventsService],
+  exports: [OrdersGateway, OrderEventsService],
 })
 export class RealtimeModule {}

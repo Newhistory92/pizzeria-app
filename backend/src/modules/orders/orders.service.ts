@@ -27,6 +27,7 @@ import { UserRole } from '../auth/entities/user.entity';
 import { AccessTokenPayload } from '../../common/roles.guard';
 import { canTransition } from './order-state-machine';
 import { ZoneResolverService } from '../delivery/zone-resolver.service';
+import { OrderEventsService } from '../realtime/order-events.service';
 
 /**
  * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
@@ -161,6 +162,7 @@ export class OrdersService {
     @Inject(MERCADO_PAGO_CLIENT)
     private readonly mercadoPago: MercadoPagoClient,
     private readonly zoneResolver: ZoneResolverService,
+    private readonly orderEvents: OrderEventsService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -175,7 +177,7 @@ export class OrdersService {
     }
 
     try {
-      return await this.dataSource.transaction(async (manager) => {
+      const dto = await this.dataSource.transaction(async (manager) => {
         const address = await this.resolveAddress(
           manager,
           input.addressId,
@@ -356,6 +358,19 @@ export class OrdersService {
           ...(checkoutUrl !== undefined ? { checkoutUrl } : {}),
         };
       });
+
+      // Fuera de la transacción (ya confirmada): el camino en efectivo nace
+      // directo en `pending_acceptance` sin pasar por `transition()` (Task
+      // 3), así que es este método el que tiene que avisarle a cocina. El
+      // camino de Mercado Pago nace en `pending_payment` — todavía no es
+      // trabajo de cocina, y pasa a serlo recién cuando el webhook lo mueva
+      // a `pending_acceptance` vía `transition()` (ese llamado ya está
+      // cubierto ahí, no acá).
+      if (!isMercadoPago) {
+        await this.orderEvents.emitStatusChanged(dto, userId);
+      }
+
+      return dto;
     } catch (error) {
       if (error instanceof MercadoPagoPreferenceError) {
         throw new BadGatewayException(
@@ -499,7 +514,14 @@ export class OrdersService {
     // Fuera de la transacción (ya confirmada): `loadOrderDto` corre en su
     // propia conexión del pool, mismo patrón que `findByIdFor`/`findForUser`.
     const order = await this.loadOrderDto(orderId);
-    const { userId: _userId, ...dto } = order!;
+    const { userId, ...dto } = order!;
+
+    // Task 3: el único emisor de eventos de tiempo real, enganchado acá
+    // porque `transition` es el único código que escribe `orders.status` —
+    // cubre, de yapa, al job de expiración y al webhook de Mercado Pago, que
+    // llaman a este método en vez de tocar la columna directo.
+    await this.orderEvents.emitStatusChanged(dto, userId);
+
     return dto;
   }
 
@@ -888,8 +910,15 @@ export class OrdersService {
    * `etaMinMinutes`/`etaMaxMinutes` salen de las columnas propias del
    * pedido (snapshot al momento de la compra), nunca de `delivery_zones`:
    * la zona pudo cambiar su ETA después y el pedido ya hecho no se altera.
+   *
+   * No es `private` (Task 3): `PaymentsService.refundOrder` también lo
+   * necesita, DESPUÉS de su propia transacción, para armar el mismo par
+   * `(OrderDto, userId)` que `transition()` le pasa a
+   * `OrderEventsService.emitStatusChanged` — mismo patrón de
+   * desestructuración (`const { userId, ...dto } = ...`), reusando este
+   * método en vez de duplicar la reconstrucción del DTO.
    */
-  private async loadOrderDto(
+  async loadOrderDto(
     orderId: string,
   ): Promise<(OrderDto & { userId: string }) | null> {
     const byId = await this.loadOrderDtos([orderId]);

@@ -11,6 +11,7 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { OrderStatus, PaymentMethod } from '../orders/entities/order.entity';
 import { OrdersService } from '../orders/orders.service';
+import { OrderEventsService } from '../realtime/order-events.service';
 import {
   MERCADO_PAGO_CLIENT,
   MercadoPagoClient,
@@ -100,6 +101,7 @@ export class PaymentsService {
     @Inject(MERCADO_PAGO_CLIENT) private readonly mercadoPago: MercadoPagoClient,
     @Inject(forwardRef(() => OrdersService))
     private readonly orders: OrdersService,
+    private readonly orderEvents: OrderEventsService,
   ) {}
 
   /**
@@ -351,6 +353,14 @@ export class PaymentsService {
         // lock de `orders` tomado arriba por `lockForTransition`.
         await this.orders.writeTransition(manager, orderId, targetStatus, createdBy);
       });
+
+      // Task 3: fuera de la transacción (ya confirmada), mismo patrón que
+      // `OrdersService.transition` — `loadOrderDto` corre en su propia
+      // conexión del pool, y se desestructura `userId` del resultado en vez
+      // de descartarlo, porque `emitStatusChanged` lo necesita.
+      const result = await this.orders.loadOrderDto(orderId);
+      const { userId, ...dto } = result!;
+      await this.orderEvents.emitStatusChanged(dto, userId);
     } catch (error) {
       if (error instanceof MercadoPagoRefundError) {
         throw new BadGatewayException(

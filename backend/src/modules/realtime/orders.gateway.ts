@@ -181,6 +181,22 @@ export class OrdersGateway implements OnGatewayConnection {
   }
 
   /**
+   * Emite `event` a la sala del pedido `<orderId>` (Task 3). Sólo
+   * `OrderEventsService` llama a este método — es el único emisor; ningún
+   * otro código del sistema emite directo sobre `this.server`. `.to(room)`
+   * sobre una sala vacía (nadie suscripto todavía) no tira, simplemente no
+   * tiene destinatarios — no hace falta chequear si la sala existe antes.
+   */
+  emitToOrder(orderId: string, event: string, payload: unknown): void {
+    this.server.to(`order:${orderId}`).emit(event, payload);
+  }
+
+  /** Emite `event` a la sala `kitchen` (Task 3). Mismo criterio que `emitToOrder`. */
+  emitToKitchen(event: string, payload: unknown): void {
+    this.server.to('kitchen').emit(event, payload);
+  }
+
+  /**
    * Cada minuto, desconecta los sockets de personal (`role !== customer`)
    * cuyo acceso fue revocado desde que se conectaron — un `customer` nunca
    * depende de la lista blanca, así que nunca es candidato. El reloj en sí

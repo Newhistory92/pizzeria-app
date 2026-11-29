@@ -1,6 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { OrdersModule } from '../orders/orders.module';
+import { RealtimeModule } from '../realtime/realtime.module';
 import { MercadoPagoModule } from './mercado-pago.module';
 import { PaymentsController } from './payments.controller';
 import { PaymentsService } from './payments.service';
@@ -25,9 +26,18 @@ import { PaymentsService } from './payments.service';
  * `AuthModule` da `RolesGuard` (y lo que ese guard necesita,
  * `StaffWhitelistService`) para `POST /orders/:id/payment/sync`, mismo
  * patrón que `OrdersModule`.
+ *
+ * `RealtimeModule` (Task 3) da `OrderEventsService`, que `PaymentsService`
+ * necesita para emitir al terminar `refundOrder` — mismo motivo e import de
+ * un solo sentido (sin `forwardRef`) que en `orders.module.ts`.
  */
 @Module({
-  imports: [AuthModule, MercadoPagoModule, forwardRef(() => OrdersModule)],
+  imports: [
+    AuthModule,
+    MercadoPagoModule,
+    RealtimeModule,
+    forwardRef(() => OrdersModule),
+  ],
   controllers: [PaymentsController],
   providers: [PaymentsService],
   exports: [PaymentsService],
