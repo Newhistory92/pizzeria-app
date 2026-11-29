@@ -1,9 +1,16 @@
 import { Logger } from '@nestjs/common';
+import { Cron } from '@nestjs/schedule';
+import { InjectDataSource } from '@nestjs/typeorm';
 import {
+  ConnectedSocket,
+  MessageBody,
   OnGatewayConnection,
+  SubscribeMessage,
   WebSocketGateway,
+  WebSocketServer,
 } from '@nestjs/websockets';
-import type { Socket } from 'socket.io';
+import type { Server, Socket } from 'socket.io';
+import { DataSource } from 'typeorm';
 import { AccessTokenPayload, verifyAccessToken } from '../../common/access-token';
 import { loadEnv } from '../../config/env';
 import { UserRole } from '../auth/entities/user.entity';
@@ -26,13 +33,24 @@ export interface AuthenticatedSocket extends Socket {
  * empleado dado de baja pierde el acceso en el acto, igual que en HTTP. Como
  * un gateway no tiene una respuesta HTTP para devolver, cualquier fallo en
  * ese camino se resuelve desconectando el socket en vez de lanzar.
+ *
+ * Task 2 agrega las salas sobre esa misma conexión autenticada
+ * (`subscribe:order`/`subscribe:kitchen`, ver `handleSubscribeOrder`/
+ * `handleSubscribeKitchen`) y la baja en vivo de personal revocado
+ * (`disconnectRevokedStaff`, con su `@Cron` cada minuto).
  */
 @WebSocketGateway({ cors: { origin: true } })
 export class OrdersGateway implements OnGatewayConnection {
   private readonly logger = new Logger(OrdersGateway.name);
   private readonly env = loadEnv();
 
-  constructor(private readonly staffWhitelist: StaffWhitelistService) {}
+  @WebSocketServer()
+  server: Server;
+
+  constructor(
+    private readonly staffWhitelist: StaffWhitelistService,
+    @InjectDataSource() private readonly dataSource: DataSource,
+  ) {}
 
   async handleConnection(socket: Socket): Promise<void> {
     const token = socket.handshake.auth?.token as string | undefined;
@@ -76,5 +94,104 @@ export class OrdersGateway implements OnGatewayConnection {
       socket.disconnect(true);
       return;
     }
+  }
+
+  /**
+   * Sala del pedido `<id>`: según la matriz de permisos del diseño, entra el
+   * `customer` dueño del pedido (se revalida con una consulta a `orders`
+   * cada vez — nunca cacheada, mismo criterio que `StaffWhitelistService`),
+   * o cualquier `admin`/`staff` sin esa consulta extra. Un `rider` no entra
+   * a ninguna sala de pedido todavía — decisión, no omisión: la matriz le da
+   * al repartidor sólo "los propios" pedidos, y las pantallas de repartidor
+   * son de fase 2 (ver el comentario del brief de este task). Un pedido
+   * inexistente responde lo mismo que uno ajeno — no se distingue, por la
+   * misma razón que el plan 2 devuelve 404 y no 403 por HTTP.
+   *
+   * Chequeo defensivo: `socket.data.user` lo pone `handleConnection`, pero
+   * Socket.IO le manda el ack del handshake al cliente (que ya puede emitir
+   * `subscribe:order`) antes de que `handleConnection` termine de correr —
+   * un cliente podría, en teoría, ganarle la carrera. Este handler no asume
+   * que `handleConnection` ya corrió: si falta `socket.data.user`, responde
+   * `{ ok: false }` en vez de lanzar o colgarse.
+   */
+  @SubscribeMessage('subscribe:order')
+  async handleSubscribeOrder(
+    @ConnectedSocket() socket: Socket,
+    @MessageBody() body: { orderId: string },
+  ): Promise<{ ok: boolean }> {
+    const user = (socket as AuthenticatedSocket).data.user;
+    if (!user) {
+      return { ok: false };
+    }
+
+    if (user.role === UserRole.CUSTOMER) {
+      const [row]: Array<{ user_id: string }> = await this.dataSource.query(
+        `select user_id from orders where id = $1`,
+        [body.orderId],
+      );
+      if (!row || row.user_id !== user.sub) {
+        return { ok: false };
+      }
+    } else if (user.role !== UserRole.ADMIN && user.role !== UserRole.STAFF) {
+      // `rider` (el único rol que queda): no entra a ninguna sala de pedido.
+      return { ok: false };
+    }
+
+    socket.join(`order:${body.orderId}`);
+    return { ok: true };
+  }
+
+  /**
+   * Sala `kitchen`: sólo `admin`/`staff`, mismo chequeo defensivo que
+   * `handleSubscribeOrder` sobre `socket.data.user`.
+   */
+  @SubscribeMessage('subscribe:kitchen')
+  handleSubscribeKitchen(@ConnectedSocket() socket: Socket): { ok: boolean } {
+    const user = (socket as AuthenticatedSocket).data.user;
+    if (!user || (user.role !== UserRole.ADMIN && user.role !== UserRole.STAFF)) {
+      return { ok: false };
+    }
+
+    socket.join('kitchen');
+    return { ok: true };
+  }
+
+  /**
+   * Cada minuto, desconecta los sockets de personal (`role !== customer`)
+   * cuyo acceso fue revocado desde que se conectaron — un `customer` nunca
+   * depende de la lista blanca, así que nunca es candidato. El reloj en sí
+   * no se testea (mismo criterio que `OrderExpiryService.handleExpiryCron`):
+   * todo lo que hay para probar vive en `disconnectRevokedStaff`.
+   */
+  @Cron('* * * * *')
+  async handleRevokedStaffCron(): Promise<void> {
+    await this.disconnectRevokedStaff();
+  }
+
+  /**
+   * Recorre los sockets conectados cuyo rol no es `customer`, revalida cada
+   * email contra la lista blanca (`StaffWhitelistService.resolveRole`, nunca
+   * cacheada) y desconecta los que ya no están activos. Devuelve cuántos
+   * sockets desconectó de verdad — no cuántos candidatos encontró, mismo
+   * criterio que `OrderExpiryService.expireStalePendingPayments`. Un rol que
+   * `resolveRole` resuelve distinto del que tenía al conectarse (no `null`,
+   * sino otro rol de personal) no se maneja acá — está fuera de alcance de
+   * este task, sólo la baja total de la lista blanca.
+   */
+  async disconnectRevokedStaff(): Promise<number> {
+    let disconnected = 0;
+    for (const socket of this.server.sockets.sockets.values()) {
+      const user = (socket as AuthenticatedSocket).data.user;
+      if (!user || user.role === UserRole.CUSTOMER) {
+        continue;
+      }
+
+      const currentRole = await this.staffWhitelist.resolveRole(user.email);
+      if (currentRole === null) {
+        socket.disconnect(true);
+        disconnected++;
+      }
+    }
+    return disconnected;
   }
 }

@@ -1,0 +1,374 @@
+import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import { AddressInfo } from 'net';
+import { Test, TestingModule } from '@nestjs/testing';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
+import { IoAdapter } from '@nestjs/platform-socket.io';
+import jwt from 'jsonwebtoken';
+import { io, Socket } from 'socket.io-client';
+import { AppModule } from '../src/app.module';
+import { dataSource } from '../src/database/data-source';
+import { loadEnv } from '../src/config/env';
+import { UserRole } from '../src/modules/auth/entities/user.entity';
+import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
+import { OrdersGateway } from '../src/modules/realtime/orders.gateway';
+
+/**
+ * Cuadrado propio de este archivo (mismo motivo que el resto de los specs
+ * e2e, ver `orders-tracking.e2e-spec.ts`): este rango (lng [-68.900,-68.890],
+ * lat [-31.900,-31.890]) no se superpone con ninguno de los usados por los
+ * demás archivos e2e ni por `dev-seed.ts`.
+ *
+ * Igual que `orders-expiry.e2e-spec.ts`, el pedido se inserta directo por SQL
+ * con sólo las columnas que `orders` exige — lo que se prueba acá es la
+ * autorización de las salas (Task 2), no la creación del pedido
+ * (`orders-create.e2e-spec.ts`).
+ */
+const SQUARE_ROOMS =
+  'POLYGON((-68.900 -31.900, -68.900 -31.890, -68.890 -31.890, -68.890 -31.900, -68.900 -31.900))';
+const TEST_POINT = { lat: -31.895, lng: -68.895 };
+
+describe('Salas de pedido y cocina del gateway (e2e)', () => {
+  let app: NestFastifyApplication;
+  let env: ReturnType<typeof loadEnv>;
+  let baseUrl: string;
+  let gateway: OrdersGateway;
+
+  const staffEmail = 'cocina-rooms@pizzeria.com';
+  const adminEmail = 'admin-rooms@pizzeria.com';
+  const riderEmail = 'rider-rooms@pizzeria.com';
+
+  let customerId: string;
+  let otroClienteId: string;
+
+  let customerToken: string;
+  let otroClienteToken: string;
+  let staffToken: string;
+  let adminToken: string;
+  let riderToken: string;
+
+  let zoneId: string;
+  let addressId: string;
+  let orderId: string;
+
+  const createdOrderIds: string[] = [];
+  const createdAddressIds: string[] = [];
+  const createdUserIds: string[] = [];
+
+  const sockets: Socket[] = [];
+
+  /** Firma un JWT exactamente como `AuthService.issueAccessToken`. */
+  const signToken = (userId: string, role: UserRole, email: string): string =>
+    jwt.sign({ sub: userId, email, role }, env.JWT_SECRET, {
+      expiresIn: '1h',
+    });
+
+  const seedUser = async (email: string, googleId: string): Promise<string> => {
+    const rows = await dataSource.query(
+      `insert into users (role, email, google_id, name)
+       values ('customer', $1, $2, 'Test')
+       returning id`,
+      [email, googleId],
+    );
+    createdUserIds.push(rows[0].id);
+    return rows[0].id;
+  };
+
+  /**
+   * Inserta un pedido mínimo (sólo las columnas `not null` de `orders`)
+   * directo por SQL: lo único que la autorización de `subscribe:order`
+   * necesita leer es `user_id`.
+   */
+  const seedOrder = async (userId: string, idempotencyKey: string): Promise<string> => {
+    const [order] = await dataSource.query(
+      `insert into orders (
+         user_id, address_id, address_formatted_snapshot, address_lat, address_lng,
+         delivery_zone_id, eta_min_minutes, eta_max_minutes, status,
+         subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
+         payment_method, idempotency_key
+       ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+       returning id`,
+      [
+        userId,
+        addressId,
+        'Av. Siempreviva 742',
+        TEST_POINT.lat,
+        TEST_POINT.lng,
+        zoneId,
+        30,
+        45,
+        OrderStatus.PENDING_ACCEPTANCE,
+        720000,
+        150000,
+        0,
+        870000,
+        PaymentMethod.CASH,
+        idempotencyKey,
+      ],
+    );
+    createdOrderIds.push(order.id);
+    return order.id;
+  };
+
+  /**
+   * Conecta un socket.io-client contra el server real. Acá se asume un
+   * token válido (ya cubierto por Task 1), pero igual hay que esperar un
+   * margen corto tras el `connect` antes de dar la conexión por lista: como
+   * explica el comentario de `realtime-connection.e2e-spec.ts`,
+   * `handleConnection` es async (su camino de personal hace una consulta
+   * real a la lista blanca) y Socket.IO ya le manda el ack del handshake al
+   * cliente antes de que termine de correr. Sin este margen, un
+   * `subscribe:order`/`subscribe:kitchen` disparado apenas conecta un socket
+   * de personal podría llegar antes de que `socket.data.user` esté puesto,
+   * y los tests de autorización de este archivo (que no son los que prueban
+   * esa carrera — eso ya lo cubre `realtime-connection.e2e-spec.ts` del lado
+   * de la conexión, y el chequeo defensivo del lado del handler) verían un
+   * falso `{ ok: false }`.
+   */
+  const connect = (token: string): Promise<Socket> => {
+    const socket = io(baseUrl, {
+      auth: { token },
+      transports: ['websocket'],
+      reconnection: false,
+      forceNew: true,
+      timeout: 2000,
+    });
+    sockets.push(socket);
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+
+      socket.on('connect', () => {
+        setTimeout(() => {
+          if (!settled) {
+            settled = true;
+            resolve(socket);
+          }
+        }, 150);
+      });
+      socket.on('connect_error', (err: Error) => {
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      });
+      socket.on('disconnect', (reason: string) => {
+        if (!settled) {
+          settled = true;
+          reject(new Error(reason));
+        }
+      });
+    });
+  };
+
+  interface Ack {
+    ok: boolean;
+  }
+
+  const subscribeOrder = (socket: Socket, orderIdToJoin: string): Promise<Ack> =>
+    new Promise((resolve) => {
+      socket.emit('subscribe:order', { orderId: orderIdToJoin }, (ack: Ack) => resolve(ack));
+    });
+
+  const subscribeKitchen = (socket: Socket): Promise<Ack> =>
+    new Promise((resolve) => {
+      socket.emit('subscribe:kitchen', (ack: Ack) => resolve(ack));
+    });
+
+  /**
+   * Corre `trigger` y espera hasta `timeoutMs` por `event` en `socket`.
+   * Devuelve el payload recibido, o `null` si no llegó nada en ese margen —
+   * usado para probar que un socket que NO está en una sala no recibe lo que
+   * se emite a esa sala.
+   */
+  const raceEvent = (
+    socket: Socket,
+    event: string,
+    trigger: () => void,
+    timeoutMs = 300,
+  ): Promise<unknown | null> =>
+    new Promise((resolve) => {
+      const onEvent = (data: unknown) => {
+        clearTimeout(timer);
+        resolve(data);
+      };
+      const timer = setTimeout(() => {
+        socket.off(event, onEvent);
+        resolve(null);
+      }, timeoutMs);
+      socket.once(event, onEvent);
+      trigger();
+    });
+
+  const waitFor = async (assertion: () => void, timeoutMs = 2000): Promise<void> => {
+    const start = Date.now();
+    for (;;) {
+      try {
+        assertion();
+        return;
+      } catch (error) {
+        if (Date.now() - start >= timeoutMs) {
+          throw error;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+  };
+
+  beforeAll(async () => {
+    env = loadEnv();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    app.useWebSocketAdapter(new IoAdapter(app));
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+
+    await app.listen(0, '127.0.0.1');
+    const address = app.getHttpServer().address() as AddressInfo;
+    baseUrl = `http://127.0.0.1:${address.port}`;
+
+    gateway = moduleFixture.get(OrdersGateway);
+
+    await dataSource.initialize();
+
+    await dataSource.query(
+      `insert into staff_allowed_emails (email, role, active) values
+         ($1, 'staff', true),
+         ($2, 'admin', true),
+         ($3, 'rider', true)
+       on conflict (email) do update set role = excluded.role, active = true`,
+      [staffEmail, adminEmail, riderEmail],
+    );
+
+    customerId = await seedUser('cliente-rooms@gmail.com', 'g-rooms-1');
+    otroClienteId = await seedUser('otro-rooms@gmail.com', 'g-rooms-2');
+
+    customerToken = signToken(customerId, UserRole.CUSTOMER, 'cliente-rooms@gmail.com');
+    otroClienteToken = signToken(otroClienteId, UserRole.CUSTOMER, 'otro-rooms@gmail.com');
+    staffToken = signToken('staff-rooms-sub', UserRole.STAFF, staffEmail);
+    adminToken = signToken('admin-rooms-sub', UserRole.ADMIN, adminEmail);
+    riderToken = signToken('rider-rooms-sub', UserRole.RIDER, riderEmail);
+
+    const [zone] = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro rooms', ST_SetSRID(ST_GeomFromText($1), 4326), 150000, 30, 45, true)
+       returning id`,
+      [SQUARE_ROOMS],
+    );
+    zoneId = zone.id;
+
+    const [addressRow] = await dataSource.query(
+      `insert into addresses (user_id, label, lat, lng, formatted_address, reference_note, delivery_zone_id)
+       values ($1, 'Casa', $2, $3, 'Av. Siempreviva 742', null, $4)
+       returning id`,
+      [customerId, TEST_POINT.lat, TEST_POINT.lng, zoneId],
+    );
+    addressId = addressRow.id;
+    createdAddressIds.push(addressId);
+
+    orderId = await seedOrder(customerId, 'rooms-k-1');
+  });
+
+  afterEach(async () => {
+    for (const socket of sockets.splice(0)) {
+      socket.removeAllListeners();
+      socket.disconnect();
+    }
+    // Margen corto para que el server termine de sacar cada socket de
+    // `server.sockets.sockets` antes del próximo test: `disconnectRevokedStaff`
+    // cuenta sockets conectados por email, y uno del test anterior que
+    // todavía no se removió del lado server inflaría ese conteo.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+
+  afterAll(async () => {
+    await dataSource.query(`delete from orders where id = any($1)`, [createdOrderIds]);
+    await dataSource.query(`delete from addresses where id = any($1)`, [createdAddressIds]);
+    await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
+    await dataSource.query(`delete from staff_allowed_emails where email = any($1)`, [
+      [staffEmail, adminEmail, riderEmail],
+    ]);
+    await dataSource.query(`delete from users where id = any($1)`, [createdUserIds]);
+    await dataSource.destroy();
+    await app.close();
+  });
+
+  it('el dueño se une a la sala de su pedido', async () => {
+    const socket = await connect(customerToken);
+    await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('otro cliente no se une a la sala de un pedido ajeno', async () => {
+    const socket = await connect(otroClienteToken);
+    await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: false });
+
+    // y no recibe nada de ese pedido
+    const emitirCambioDeEstado = () =>
+      gateway.server.to(`order:${orderId}`).emit('order:status', { status: 'accepted' });
+    const recibido = await raceEvent(socket, 'order:status', emitirCambioDeEstado);
+    expect(recibido).toBeNull();
+  });
+
+  it('staff se une a la sala de cualquier pedido', async () => {
+    const socket = await connect(staffToken);
+    await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: true });
+  });
+
+  it('un rider todavía no entra a ninguna sala de pedido', async () => {
+    const socket = await connect(riderToken);
+    await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: false });
+  });
+
+  it('un pedido que no existe no abre sala', async () => {
+    const socket = await connect(customerToken);
+    await expect(subscribeOrder(socket, randomUUID())).resolves.toMatchObject({ ok: false });
+  });
+
+  it.each([
+    ['admin', () => adminToken, true],
+    ['staff', () => staffToken, true],
+    ['customer', () => customerToken, false],
+    ['rider', () => riderToken, false],
+  ])('kitchen: %s → %s', async (_rol, token, esperado) => {
+    const socket = await connect(token());
+    await expect(subscribeKitchen(socket)).resolves.toMatchObject({ ok: esperado });
+  });
+
+  // Review Focus 5
+  it('un staff dado de baja con el socket abierto es desconectado', async () => {
+    const socket = await connect(staffToken);
+    await subscribeKitchen(socket);
+    await dataSource.query(
+      `update staff_allowed_emails set active = false where email = $1`,
+      [staffEmail],
+    );
+    try {
+      expect(await gateway.disconnectRevokedStaff()).toBe(1);
+      await waitFor(() => expect(socket.connected).toBe(false));
+    } finally {
+      await dataSource.query(
+        `update staff_allowed_emails set active = true where email = $1`,
+        [staffEmail],
+      );
+    }
+  });
+
+  it('no desconecta a los clientes ni al personal vigente', async () => {
+    const cliente = await connect(customerToken);
+    const staff = await connect(staffToken);
+    expect(await gateway.disconnectRevokedStaff()).toBe(0);
+    expect(cliente.connected).toBe(true);
+    expect(staff.connected).toBe(true);
+  });
+});
