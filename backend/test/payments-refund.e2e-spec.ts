@@ -13,6 +13,7 @@ import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 import { PaymentStatus } from '../src/modules/payments/entities/payment.entity';
 import { MERCADO_PAGO_CLIENT } from '../src/modules/payments/mercado-pago.client';
+import { PaymentsService } from '../src/modules/payments/payments.service';
 
 /**
  * Cuadrado propio de este archivo (mismo motivo que el resto de los specs
@@ -476,5 +477,164 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
       seeded.paymentId,
     ]);
     expect(filas).toHaveLength(0);
+  });
+
+  /**
+   * Fix round 1, Critical 1: antes de este fix, `refundOrder` se llamaba
+   * SIEMPRE antes de `transition`, en dos transacciones separadas — así que
+   * un `reject` sobre un pedido que ya está `accepted` (la máquina de
+   * estados sólo permite rechazar desde `pending_acceptance`) reembolsaba
+   * la plata y RECIÉN DESPUÉS `transition` tiraba 409, dejando el pedido
+   * reembolsado pero todavía `accepted` para siempre. Este test prueba que
+   * eso ya no puede pasar: la validación de la transición corre ANTES de
+   * tocar `payments` o llamar a Mercado Pago, dentro de la misma
+   * transacción de `refundOrder`.
+   */
+  it('rechazar un pedido que ya está accepted no reembolsa (transición ilegal)', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId: 'mp-pay-7',
+      idempotencyKey: 'refund-k-7',
+    });
+
+    const res = await request(server)
+      .post(`/admin/orders/${seeded.orderId}/reject`)
+      .set(auth(staffToken));
+
+    expect(res.status).toBe(409);
+    expect(refund).not.toHaveBeenCalled();
+
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('approved');
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('accepted');
+  });
+
+  /**
+   * Fix round 1, Critical 1 (segundo escenario traído por el review):
+   * `pending_acceptance → cancelled` tampoco está en la máquina de estados
+   * (sólo `accepted`/`ready`/`on_the_way` se pueden cancelar) — mismo
+   * chequeo, mismo resultado: 409 sin tocar Mercado Pago ni `payments`.
+   */
+  it('cancelar un pedido que todavía está pending_acceptance no reembolsa (transición ilegal)', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.PENDING_ACCEPTANCE,
+      mpPaymentId: 'mp-pay-8',
+      idempotencyKey: 'refund-k-8',
+    });
+
+    const res = await request(server)
+      .post(`/admin/orders/${seeded.orderId}/cancel`)
+      .set(auth(adminToken))
+      .send({ reason: 'x' });
+
+    expect(res.status).toBe(409);
+    expect(refund).not.toHaveBeenCalled();
+
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('approved');
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('pending_acceptance');
+  });
+
+  /**
+   * Fix round 1, Important 2 (ruling del review, no una decisión propia):
+   * un `pending` de Mercado Pago para el reembolso se trata IGUAL que
+   * `approved` para `payments.status` (pasa a `refunded`, y la transición
+   * SÍ ocurre) — pero `refunds.status` guarda el valor real (`pending`),
+   * para que una reconciliación posterior distinga un reembolso completado
+   * de uno todavía en camino.
+   */
+  it('si MP responde pending en el reembolso, el pedido igual se cancela', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId: 'mp-pay-9',
+      idempotencyKey: 'refund-k-9',
+    });
+
+    refund.mockResolvedValue({ id: 'mp-ref-9', status: 'pending' });
+
+    await request(server)
+      .post(`/admin/orders/${seeded.orderId}/cancel`)
+      .set(auth(adminToken))
+      .send({ reason: 'x' })
+      .expect(200);
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('cancelled');
+
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('refunded');
+
+    const [r] = await dataSource.query(
+      `select status from refunds where payment_id = $1`,
+      [seeded.paymentId],
+    );
+    expect(r.status).toBe('pending');
+  });
+
+  /**
+   * Fix round 1, Important 3: los tests de "doble cancel"/"doble reject"
+   * de arriba nunca llegan a ejercitar el guard de `refundOrder` contra un
+   * pago YA `refunded` — en esos tests, la segunda llamada ya ve
+   * `paymentStatus: 'refunded'` desde el controller y ni siquiera llama a
+   * `refundOrder`; el 409 sale de `transition` rechazando `cancelled →
+   * cancelled`/`rejected → rejected`. Este test llama a `refundOrder`
+   * DIRECTO (sacado del container de Nest, no vía HTTP) para poder dejar
+   * `orders.status` en un estado que la máquina de estados SÍ dejaría
+   * transicionar (`accepted`, que admite `cancelled`) mientras
+   * `payments.status` ya está `refunded` por una vía distinta (seedeado a
+   * mano) — así, si `refundOrder` tira 409, es por SU PROPIO guard interno
+   * (`payment.status === REFUNDED`), no porque `lockForTransition` lo haya
+   * frenado primero.
+   */
+  it('refundOrder rechaza un pago ya refunded aunque la transición en sí sería legal', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId: 'mp-pay-10',
+      idempotencyKey: 'refund-k-10',
+    });
+
+    await dataSource.query(`update payments set status = $1 where id = $2`, [
+      PaymentStatus.REFUNDED,
+      seeded.paymentId,
+    ]);
+
+    const paymentsService = app.get(PaymentsService);
+
+    await expect(
+      paymentsService.refundOrder(
+        seeded.orderId,
+        OrderStatus.CANCELLED,
+        'x',
+        adminUserId,
+      ),
+    ).rejects.toMatchObject({ status: 409 });
+
+    expect(refund).not.toHaveBeenCalled();
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('accepted');
+
+    const [p] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(p.status).toBe('refunded');
   });
 });

@@ -177,27 +177,51 @@ export class PaymentsService {
 
   /**
    * Reembolso al cancelar/rechazar un pedido ya pago (Task 10). Lo llama
-   * `OrdersAdminController` (`cancel`/`reject`) SIEMPRE ANTES de
-   * `OrdersService.transition(..., CANCELLED | REJECTED, ...)`, nunca al
-   * revés: un pedido `cancelled`/`rejected` con la plata todavía en Mercado
-   * Pago es exactamente el anti-objetivo que el diseño entero de este
-   * módulo busca evitar. El controller decide SI corresponde llamar a este
-   * método (pedido de Mercado Pago con pago `approved`); este método no
-   * vuelve a mirar `orders.status` para nada, porque cancelar/rechazar es
-   * responsabilidad exclusiva de `OrdersService.transition`.
+   * `OrdersAdminController` (`cancel`/`reject`) en vez de cada uno llamar
+   * por separado a `refundOrder` y después a `OrdersService.transition`:
+   * desde el fix round 1 (Critical 1), ESTE método hace las dos cosas —
+   * reembolso Y transición — dentro de UNA SOLA transacción, usando
+   * `OrdersService.lockForTransition`/`writeTransition` sobre el mismo
+   * `manager`. Antes, el controller llamaba a `refundOrder` y recién
+   * DESPUÉS, en una transacción nueva, a `transition`: si la transición
+   * resultaba ilegal (por ejemplo, `reject` sobre un pedido que ya está
+   * `accepted`, donde la máquina de estados sólo permite rechazar desde
+   * `pending_acceptance`), la plata ya había vuelto al cliente para
+   * entonces, y el pedido quedaba "reembolsado pero todavía activo" para
+   * siempre (un reintento ve `payments.status = 'refunded'` y tira 409 de
+   * nuevo, sin que nada vuelva a tocar Mercado Pago). Fusionar ambos pasos
+   * en una transacción con el lock de `orders` sostenido de punta a punta
+   * es lo que lo vuelve imposible: o la transición es válida y el
+   * reembolso Y la transición se confirman juntos, o no se confirma nada
+   * (ni la plata se mueve, ni el pedido cambia de estado) — nunca a mitad
+   * de camino.
+   *
+   * El controller decide SI corresponde llamar a este método (pedido de
+   * Mercado Pago con pago `approved`); ese chequeo (`isRefundableMercadoPagoOrder`)
+   * sigue siendo sólo una optimización para no tocar Mercado Pago en un
+   * pedido en efectivo o sin pago aprobado — la validación que realmente
+   * importa (si la transición a `targetStatus` es legal) la hace este
+   * método, no el controller.
    *
    * Corre en una sola transacción:
    *
-   * 1. `select ... for update` sobre la fila de `payments` del pedido —
+   * 1. `OrdersService.lockForTransition(manager, orderId, targetStatus)` —
+   *    toma el row lock sobre `orders` y valida la transición ANTES de
+   *    tocar `payments` o llamar a Mercado Pago (Critical 1): si no es
+   *    legal, tira `ConflictException` (409) acá mismo, sin insertar nada
+   *    en `refunds` ni llamar a `MercadoPagoClient.refund` una sola vez.
+   * 2. `select ... for update` sobre la fila de `payments` del pedido —
    *    mismo patrón de lock que `reconcile`/`OrdersService.transition`:
    *    serializa dos llamadas concurrentes sobre el mismo pedido (dos
    *    cancelaciones, o una cancelación y un rechazo corriendo a la vez)
    *    una detrás de la otra, nunca en paralelo.
-   * 2. Si la fila ya está `refunded`, tira `ConflictException` (409) sin
+   * 3. Si la fila ya está `refunded`, tira `ConflictException` (409) sin
    *    tocar nada más — éste es el camino normal de "cancelar/rechazar dos
    *    veces", porque la primera llamada ya deja `payments.status =
-   *    'refunded'`.
-   * 3. Inserta la fila de `refunds` con la clave determinística
+   *    'refunded'`. Este chequeo es independiente del paso 1: corre aunque
+   *    la transición en sí todavía sería legal (por eso hace falta, ver
+   *    Important 3 del review).
+   * 4. Inserta la fila de `refunds` con la clave determinística
    *    `'refund:' + orderId` ANTES de llamar a Mercado Pago. Si por algún
    *    motivo el lock de arriba no alcanzara a serializar dos intentos (dos
    *    transacciones corriendo en conexiones distintas sobre una fila que
@@ -205,20 +229,34 @@ export class PaymentsService {
    *    `refunds.idempotency_key` (Task 3) es la segunda barrera: un `23505`
    *    acá se trata como "ya se reembolsó" ⇒ 409, nunca un 500 — mismo
    *    patrón que `orders.idempotency_key` en `OrdersService.createOrder`.
-   * 4. Llama a `MercadoPagoClient.refund` con ESE MISMO valor como
+   * 5. Llama a `MercadoPagoClient.refund` con ESE MISMO valor como
    *    `X-Idempotency-Key`, así un reintento de Mercado Pago (si lo hubiera)
    *    devuelve el mismo reembolso en vez de crear uno nuevo del lado de
    *    ellos.
-   * 5. Sólo si Mercado Pago responde `approved` se pasa `payments.status` a
-   *    `refunded` y `refunds.status` a `approved`. Cualquier otra respuesta
-   *    (`pending`/`rejected`) o que la llamada tire (red, 500, lo que sea)
-   *    hace rollback de TODA la transacción (incluida la fila de `refunds`
-   *    recién insertada) y termina en `BadGatewayException` (502): el
-   *    pedido no puede quedar cancelado/rechazado con la plata todavía sin
-   *    confirmar de vuelta en Mercado Pago.
+   * 6. Mercado Pago puede responder `approved`, `pending` o `rejected`
+   *    (fix round 1, Important 2 — ruling explícito, no una inferencia
+   *    propia): `approved` Y `pending` se tratan IGUAL para la máquina de
+   *    estados — ambos pasan `payments.status` a `refunded` y disparan la
+   *    transición, porque en los dos casos Mercado Pago ya se comprometió a
+   *    devolver la plata, y lo que importa para no cocinar/entregar algo ya
+   *    reembolsado es ESE compromiso, no si ya se liquidó. La distinción sí
+   *    se preserva en `refunds.status` (columna separada de
+   *    `payments.status`): ahí se guarda el valor real que mandó Mercado
+   *    Pago (`approved` o `pending`), para que una reconciliación posterior
+   *    pueda distinguir un reembolso ya completado de uno todavía en
+   *    camino. Sólo `rejected`, o que la llamada tire (red, 500, lo que
+   *    sea), hace rollback de TODA la transacción (incluida la fila de
+   *    `refunds` recién insertada) y termina en `BadGatewayException`
+   *    (502): el pedido no puede quedar cancelado/rechazado con Mercado
+   *    Pago habiendo dicho que no.
+   * 7. Sólo si el paso 6 no tiró, `OrdersService.writeTransition(manager,
+   *    orderId, targetStatus, createdBy)` escribe `orders.status` y
+   *    `order_status_history` — en la MISMA transacción que el reembolso,
+   *    bajo el MISMO lock de `orders` tomado en el paso 1.
    */
   async refundOrder(
     orderId: string,
+    targetStatus: OrderStatus,
     reason: string,
     createdBy: string | null,
   ): Promise<void> {
@@ -226,6 +264,10 @@ export class PaymentsService {
 
     try {
       await this.dataSource.transaction(async (manager) => {
+        // Critical 1: validar la transición ANTES de tocar `payments` o
+        // llamar a Mercado Pago. Si esto tira, nada de lo que sigue corre.
+        await this.orders.lockForTransition(manager, orderId, targetStatus);
+
         const [payment]: PaymentForRefundRow[] = await manager.query(
           `select id, status, amount_cents as "amountCents", mp_payment_id as "mpPaymentId", provider
            from payments where order_id = $1 for update`,
@@ -274,21 +316,31 @@ export class PaymentsService {
           throw new MercadoPagoRefundError();
         }
 
-        if (mpResult.status !== 'approved') {
-          // `pending`/`rejected`: la plata no volvió (todavía, o nunca).
-          // Tratarlo igual que una falla de red: rollback completo, el
-          // pedido se queda exactamente como estaba.
+        if (mpResult.status === 'rejected') {
+          // La plata no volvió y Mercado Pago no se comprometió a que
+          // vuelva. Tratarlo igual que una falla de red: rollback completo,
+          // el pedido se queda exactamente como estaba.
           throw new MercadoPagoRefundError();
         }
 
+        // Important 2 (ruling): `approved` y `pending` cuentan igual para
+        // `payments.status` — Mercado Pago ya se comprometió a devolver la
+        // plata en los dos casos. `refunds.status` SÍ guarda la distinción
+        // real (`mpResult.status`, que comparte los mismos literales que
+        // `PaymentStatus`), para la reconciliación posterior.
         await manager.query(
           `update refunds set mp_refund_id = $1, status = $2 where id = $3`,
-          [mpResult.id, PaymentStatus.APPROVED, refundRow.id],
+          [mpResult.id, mpResult.status as PaymentStatus, refundRow.id],
         );
         await manager.query(`update payments set status = $1 where id = $2`, [
           PaymentStatus.REFUNDED,
           payment.id,
         ]);
+
+        // Recién acá, con el reembolso ya confirmado (o en camino) dentro
+        // de esta misma transacción: la transición en sí, bajo el mismo
+        // lock de `orders` tomado arriba por `lockForTransition`.
+        await this.orders.writeTransition(manager, orderId, targetStatus, createdBy);
       });
     } catch (error) {
       if (error instanceof MercadoPagoRefundError) {

@@ -416,6 +416,18 @@ export class OrdersService {
    * `changedBy` es `null` cuando el cambio lo dispara el sistema (webhook
    * de Mercado Pago o el job de expiración, Task 9/11) en vez de un
    * admin/staff humano (Task 6, `OrdersAdminController`).
+   *
+   * El lock+validación (paso 1-2) y la escritura (paso 3) están separados en
+   * dos métodos propios (`lockForTransition`/`writeTransition`, ver sus
+   * comentarios) para que `PaymentsService.refundOrder` (Task 10, fix round
+   * 1, Critical 1) pueda reusarlos DENTRO de su propia transacción de
+   * reembolso — mismo `manager`, mismo lock de `orders` sostenido de punta a
+   * punta — en vez de que el reembolso y la transición sean dos
+   * transacciones separadas (el bug original: la plata podía volver en una
+   * transacción y la transición fallar en la siguiente, dejando un pedido
+   * reembolsado pero todavía activo). Este método sigue siendo el ÚNICO
+   * lugar que ABRE una transacción nueva para transicionar: `applyTransition`
+   * nunca se llama desde acá fuera de esta `dataSource.transaction`.
    */
   async transition(
     orderId: string,
@@ -423,28 +435,8 @@ export class OrdersService {
     changedBy: string | null,
   ): Promise<OrderDto> {
     await this.dataSource.transaction(async (manager) => {
-      const [row]: Array<{ status: OrderStatus }> = await manager.query(
-        `select status from orders where id = $1 for update`,
-        [orderId],
-      );
-      if (!row) {
-        throw new NotFoundException(`Pedido ${orderId} no encontrado`);
-      }
-      if (!canTransition(row.status, to)) {
-        throw new ConflictException(
-          `No se puede pasar de "${row.status}" a "${to}"`,
-        );
-      }
-
-      await manager.query(`update orders set status = $1 where id = $2`, [
-        to,
-        orderId,
-      ]);
-      await manager.query(
-        `insert into order_status_history (order_id, status, changed_by_user_id)
-         values ($1, $2, $3)`,
-        [orderId, to, changedBy],
-      );
+      await this.lockForTransition(manager, orderId, to);
+      await this.writeTransition(manager, orderId, to, changedBy);
     });
 
     // Fuera de la transacción (ya confirmada): `loadOrderDto` corre en su
@@ -452,6 +444,64 @@ export class OrdersService {
     const order = await this.loadOrderDto(orderId);
     const { userId: _userId, ...dto } = order!;
     return dto;
+  }
+
+  /**
+   * Paso 1-2 de `transition()`, extraído para que `PaymentsService.refundOrder`
+   * pueda validar la transición DENTRO de su propia transacción de
+   * reembolso, ANTES de llamar a `MercadoPagoClient.refund` — nunca después
+   * (Task 10, fix round 1, Critical 1). Toma el row lock (`select ... for
+   * update`) sobre `orders` y valida con la máquina de estados pura
+   * (`canTransition`); si la fila no existe o la transición no es válida,
+   * tira sin escribir nada. El caller es responsable de mantener el mismo
+   * `manager` (y por lo tanto el mismo lock, sostenido hasta el commit/
+   * rollback de SU transacción) hasta que corresponda escribir — llamar a
+   * este método no alcanza por sí solo para la atomicidad si el caller
+   * suelta la transacción antes de escribir.
+   */
+  async lockForTransition(
+    manager: EntityManager,
+    orderId: string,
+    to: OrderStatus,
+  ): Promise<void> {
+    const [row]: Array<{ status: OrderStatus }> = await manager.query(
+      `select status from orders where id = $1 for update`,
+      [orderId],
+    );
+    if (!row) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
+    if (!canTransition(row.status, to)) {
+      throw new ConflictException(
+        `No se puede pasar de "${row.status}" a "${to}"`,
+      );
+    }
+  }
+
+  /**
+   * Paso 3 de `transition()`: la escritura en sí (`orders.status` +
+   * `order_status_history`), separada de `lockForTransition` para que
+   * `PaymentsService.refundOrder` pueda intercalar sus propios pasos (lock
+   * de `payments`, inserción de `refunds`, llamada a Mercado Pago, update de
+   * `payments.status`) ENTRE la validación y esta escritura, todo dentro de
+   * la misma transacción. Asume que el caller ya corrió `lockForTransition`
+   * con el mismo `manager` — no vuelve a lockear ni a validar.
+   */
+  async writeTransition(
+    manager: EntityManager,
+    orderId: string,
+    to: OrderStatus,
+    changedBy: string | null,
+  ): Promise<void> {
+    await manager.query(`update orders set status = $1 where id = $2`, [
+      to,
+      orderId,
+    ]);
+    await manager.query(
+      `insert into order_status_history (order_id, status, changed_by_user_id)
+       values ($1, $2, $3)`,
+      [orderId, to, changedBy],
+    );
   }
 
   /**

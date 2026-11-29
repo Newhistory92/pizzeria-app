@@ -52,10 +52,17 @@ const REJECT_REFUND_REASON = 'Reembolso automático: pedido ya pago rechazado';
  * — a diferencia del webhook/job de expiración (Task 9/11), que llaman a
  * `transition` con `changedBy = null` porque no hay un humano detrás.
  *
- * Desde Task 10, `cancel`/`reject` orquestan el reembolso: llaman a
- * `PaymentsService.refundOrder` SIEMPRE ANTES de `transition(...,
- * CANCELLED | REJECTED, ...)`, nunca al revés (ver el comentario de
- * `refundOrder`). Este controller inyecta `PaymentsService` directo, sin
+ * Desde Task 10, `cancel`/`reject` orquestan el reembolso: si el pedido es
+ * reembolsable (ver `isRefundableMercadoPagoOrder`), delegan en
+ * `PaymentsService.refundOrder`, que hace el reembolso Y la transición a
+ * `CANCELLED`/`REJECTED` atómicamente dentro de una sola transacción — este
+ * controller ya NO llama a `transition` por separado en ese camino (fix
+ * round 1, Critical 1: antes sí lo hacía, y una transición ilegal después
+ * de un reembolso ya confirmado dejaba el pedido "reembolsado pero
+ * activo" para siempre; ver el comentario de `refundOrder`). Sólo en el
+ * camino NO reembolsable (efectivo, o Mercado Pago sin pago `approved`)
+ * este controller llama a `OrdersService.transition` directo, como
+ * siempre. Este controller inyecta `PaymentsService` directo, sin
  * `forwardRef`: el ciclo de MÓDULOS entre `OrdersModule`/`PaymentsModule`
  * se resuelve en los `imports` de ambos (`orders.module.ts`/
  * `payments.module.ts`), y el ciclo de CLASES que sí necesitaría
@@ -96,12 +103,13 @@ export class OrdersAdminController {
 
   /**
    * Rechazar (Task 6; Task 10 agrega el reembolso). Si el pago del pedido
-   * es de Mercado Pago y ya está `approved`, se reembolsa ANTES de
-   * transicionar — con `createdBy` del usuario que rechaza (`staff` o
+   * es de Mercado Pago y ya está `approved`, `refundOrder` reembolsa Y
+   * transiciona a `REJECTED` atómicamente (fix round 1, Critical 1; ver su
+   * comentario) — con `createdBy` del usuario que rechaza (`staff` o
    * `admin`, lo que sea: `refunds.created_by` registra quién disparó el
    * reembolso en la práctica, no un rol fijo). Un pedido en efectivo, o de
    * Mercado Pago pero todavía no `approved`, rechaza sin tocar Mercado
-   * Pago, igual que siempre.
+   * Pago, igual que siempre, vía `OrdersService.transition` directo.
    */
   @Post(':id/reject')
   @HttpCode(200)
@@ -113,21 +121,25 @@ export class OrdersAdminController {
     if (this.isRefundableMercadoPagoOrder(order)) {
       await this.paymentsService.refundOrder(
         id,
+        OrderStatus.REJECTED,
         REJECT_REFUND_REASON,
         request.user.sub,
       );
+      return this.ordersService.findByIdFor(id, request.user);
     }
     return this.ordersService.transition(id, OrderStatus.REJECTED, request.user.sub);
   }
 
   /**
    * Cancelar (Task 10): única acción de este controller restringida a
-   * `admin` (ver el comentario de la clase). Reembolsa primero (si
-   * corresponde) y recién después transiciona a `CANCELLED` — jamás al
-   * revés, porque un pedido `cancelled` con la plata todavía en Mercado
-   * Pago es exactamente el escenario que este diseño existe para evitar.
-   * Un pedido en efectivo, o de Mercado Pago pero con pago todavía no
-   * `approved` (`pending`), cancela sin tocar Mercado Pago.
+   * `admin` (ver el comentario de la clase). Si corresponde reembolsar,
+   * `refundOrder` reembolsa Y transiciona a `CANCELLED` atómicamente (fix
+   * round 1, Critical 1; ver su comentario) — nunca dos pasos separados,
+   * porque un pedido `cancelled` con la plata todavía en Mercado Pago (o,
+   * peor, reembolsado pero sin poder transicionar) es exactamente el
+   * escenario que este diseño existe para evitar. Un pedido en efectivo, o
+   * de Mercado Pago pero con pago todavía no `approved` (`pending`),
+   * cancela sin tocar Mercado Pago, vía `OrdersService.transition` directo.
    */
   @Post(':id/cancel')
   @HttpCode(200)
@@ -143,7 +155,13 @@ export class OrdersAdminController {
 
     const order = await this.ordersService.findByIdFor(id, request.user);
     if (this.isRefundableMercadoPagoOrder(order)) {
-      await this.paymentsService.refundOrder(id, body.reason, request.user.sub);
+      await this.paymentsService.refundOrder(
+        id,
+        OrderStatus.CANCELLED,
+        body.reason,
+        request.user.sub,
+      );
+      return this.ordersService.findByIdFor(id, request.user);
     }
     return this.ordersService.transition(id, OrderStatus.CANCELLED, request.user.sub);
   }
