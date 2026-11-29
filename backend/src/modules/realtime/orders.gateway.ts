@@ -22,6 +22,19 @@ export interface AuthenticatedSocket extends Socket {
 }
 
 /**
+ * Formato de UUID (sin atarse a una versión en particular, igual que
+ * `orders.id`, generado por Postgres). Fix round 1 (Important 2 del
+ * reviewer): `handleSubscribeOrder` usa `body.orderId` tal cual en una
+ * consulta parametrizada, y un valor que no es un UUID hace que Postgres
+ * tire `invalid input syntax for type uuid` — esa excepción la absorbe el
+ * `WsProxy` de NestJS como un evento `'exception'` genérico, nunca como el
+ * ack que el cliente está esperando, así que el `subscribe:order` se queda
+ * colgado para siempre. Validar el formato ANTES de consultar evita que esa
+ * excepción llegue a dispararse.
+ */
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
  * Gateway de Socket.IO para los eventos de pedidos en tiempo real (Task 2 y
  * Task 3 emiten sobre esta misma instancia).
  *
@@ -113,6 +126,13 @@ export class OrdersGateway implements OnGatewayConnection {
    * un cliente podría, en teoría, ganarle la carrera. Este handler no asume
    * que `handleConnection` ya corrió: si falta `socket.data.user`, responde
    * `{ ok: false }` en vez de lanzar o colgarse.
+   *
+   * Mismo principio de "nunca colgar el ack" para `body.orderId`: un valor
+   * que no tiene forma de UUID nunca llega a la consulta (fix round 1,
+   * Important 2) — si llegara, Postgres tiraría y esa excepción nunca
+   * dispara el ack (ver el comentario de `UUID_PATTERN`). Responde
+   * `{ ok: false }`, igual que un pedido ajeno o inexistente — no se
+   * distingue, misma razón de resistencia a enumeración que esos dos casos.
    */
   @SubscribeMessage('subscribe:order')
   async handleSubscribeOrder(
@@ -121,6 +141,10 @@ export class OrdersGateway implements OnGatewayConnection {
   ): Promise<{ ok: boolean }> {
     const user = (socket as AuthenticatedSocket).data.user;
     if (!user) {
+      return { ok: false };
+    }
+
+    if (!UUID_PATTERN.test(body.orderId)) {
       return { ok: false };
     }
 
@@ -177,6 +201,13 @@ export class OrdersGateway implements OnGatewayConnection {
    * `resolveRole` resuelve distinto del que tenía al conectarse (no `null`,
    * sino otro rol de personal) no se maneja acá — está fuera de alcance de
    * este task, sólo la baja total de la lista blanca.
+   *
+   * Fix round 1 (Important 1 del reviewer): cada candidato se revalida
+   * dentro de su propio try/catch, mismo patrón que
+   * `expireStalePendingPayments` — si `resolveRole` tira para uno (p. ej. un
+   * hiccup transitorio de la base), se loguea y se sigue con el resto de los
+   * sockets conectados en vez de abortar el sweep entero y dejar a todos los
+   * demás sin revisar hasta el próximo minuto.
    */
   async disconnectRevokedStaff(): Promise<number> {
     let disconnected = 0;
@@ -186,10 +217,18 @@ export class OrdersGateway implements OnGatewayConnection {
         continue;
       }
 
-      const currentRole = await this.staffWhitelist.resolveRole(user.email);
-      if (currentRole === null) {
-        socket.disconnect(true);
-        disconnected++;
+      try {
+        const currentRole = await this.staffWhitelist.resolveRole(user.email);
+        if (currentRole === null) {
+          socket.disconnect(true);
+          disconnected++;
+        }
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo revalidar el acceso de personal del socket ${socket.id} ` +
+            `(${user.email}): ${(error as Error).message}. Se sigue con el resto ` +
+            `del sweep.`,
+        );
       }
     }
     return disconnected;

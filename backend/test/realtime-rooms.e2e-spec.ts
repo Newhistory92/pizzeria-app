@@ -15,6 +15,7 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 import { OrdersGateway } from '../src/modules/realtime/orders.gateway';
+import { StaffWhitelistService } from '../src/modules/auth/staff-whitelist.service';
 
 /**
  * Cuadrado propio de este archivo (mismo motivo que el resto de los specs
@@ -36,6 +37,7 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
   let env: ReturnType<typeof loadEnv>;
   let baseUrl: string;
   let gateway: OrdersGateway;
+  let whitelist: StaffWhitelistService;
 
   const staffEmail = 'cocina-rooms@pizzeria.com';
   const adminEmail = 'admin-rooms@pizzeria.com';
@@ -237,6 +239,7 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     baseUrl = `http://127.0.0.1:${address.port}`;
 
     gateway = moduleFixture.get(OrdersGateway);
+    whitelist = moduleFixture.get(StaffWhitelistService);
 
     await dataSource.initialize();
 
@@ -335,6 +338,25 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     await expect(subscribeOrder(socket, randomUUID())).resolves.toMatchObject({ ok: false });
   });
 
+  // Fix round 1, Important 2: un `orderId` que no tiene forma de UUID hacía
+  // que la consulta a `orders` tirara `invalid input syntax for type uuid` —
+  // una excepción que el `WsProxy` de NestJS nunca convierte en el ack que
+  // el cliente espera, así que `subscribe:order` se quedaba colgado para
+  // siempre. `Promise.race` contra un timeout propio (separado del timeout
+  // default de Jest) deja ese síntoma inconfundible si la regresión vuelve:
+  // el `race` rechaza con "el ack nunca llegó" en vez de que el test entero
+  // tarde el timeout default de Jest en fallar.
+  it('un orderId mal formado responde ok:false en vez de colgar el ack', async () => {
+    const socket = await connect(customerToken);
+    const ackOrTimeout = Promise.race([
+      subscribeOrder(socket, 'not-a-uuid'),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('el ack nunca llegó')), 1000),
+      ),
+    ]);
+    await expect(ackOrTimeout).resolves.toMatchObject({ ok: false });
+  });
+
   it.each([
     ['admin', () => adminToken, true],
     ['staff', () => staffToken, true],
@@ -370,5 +392,52 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     expect(await gateway.disconnectRevokedStaff()).toBe(0);
     expect(cliente.connected).toBe(true);
     expect(staff.connected).toBe(true);
+  });
+
+  // Fix round 1, Important 1: si `resolveRole` tira para UN socket (p. ej. un
+  // hiccup transitorio de la base), el sweep tiene que seguir evaluando a los
+  // demás en vez de abortar entero — mismo criterio que
+  // `expireStalePendingPayments`. Dos sockets de personal distintos: uno cuyo
+  // `resolveRole` tira, y otro cuyo `resolveRole` resuelve `null` (una baja
+  // real) — si el primero abortara el sweep, el segundo nunca se
+  // desconectaría.
+  it('un fallo de resolveRole en un socket no aborta el sweep de los demás', async () => {
+    const staffFallaEmail = 'staff-falla-rooms@pizzeria.com';
+    await dataSource.query(
+      `insert into staff_allowed_emails (email, role, active) values ($1, 'staff', true)
+       on conflict (email) do update set role = excluded.role, active = true`,
+      [staffFallaEmail],
+    );
+    const staffFallaToken = signToken('staff-falla-rooms-sub', UserRole.STAFF, staffFallaEmail);
+
+    const socketFalla = await connect(staffFallaToken);
+    const socketRevocado = await connect(staffToken);
+
+    const spy = jest
+      .spyOn(whitelist, 'resolveRole')
+      .mockImplementation(async (email: string) => {
+        if (email === staffFallaEmail) {
+          throw new Error('hiccup transitorio simulado');
+        }
+        if (email === staffEmail) {
+          return null; // simula que ESTE email perdió el acceso de verdad
+        }
+        return UserRole.STAFF;
+      });
+
+    try {
+      const disconnected = await gateway.disconnectRevokedStaff();
+      // Sólo el socket cuyo `resolveRole` resolvió `null` se cuenta y se
+      // desconecta; el que tiró error no se cuenta (no se pudo revalidar),
+      // pero tampoco frena la revisión del otro.
+      expect(disconnected).toBe(1);
+      await waitFor(() => expect(socketRevocado.connected).toBe(false));
+      expect(socketFalla.connected).toBe(true);
+    } finally {
+      spy.mockRestore();
+      await dataSource.query(`delete from staff_allowed_emails where email = $1`, [
+        staffFallaEmail,
+      ]);
+    }
   });
 });
