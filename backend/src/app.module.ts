@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ScheduleModule } from '@nestjs/schedule';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { dataSource } from './database/data-source';
 import { HealthController } from './health/health.controller';
@@ -19,6 +20,9 @@ import { StoreModule } from './modules/store/store.module';
       retryAttempts: 5,
       retryDelay: 1000,
     }),
+    // Habilita el `@Cron(...)` de `OrderExpiryService` (Task 11). Una sola
+    // vez para toda la app, no por módulo.
+    ScheduleModule.forRoot(),
     AuthModule,
     CatalogModule,
     DeliveryModule,

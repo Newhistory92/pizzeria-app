@@ -4,6 +4,7 @@ import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { StoreModule } from '../store/store.module';
+import { OrderExpiryService } from './order-expiry.service';
 import { OrdersAdminController } from './orders-admin.controller';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
@@ -36,6 +37,12 @@ import { OrdersService } from './orders.service';
  * orquestación ("reembolsar antes de transicionar") vive en el controller.
  * Ver la "Decisión de wiring" del plan de Task 10 para el detalle completo.
  *
+ * `OrderExpiryService` (Task 11) se declara como provider propio de este
+ * módulo (no uno aparte) porque sólo necesita `OrdersService.transition` —
+ * no hay ningún ciclo que resolver, a diferencia de `PaymentsModule`. El
+ * `@Cron` que lleva adentro depende de `ScheduleModule.forRoot()`, que vive
+ * en `AppModule` (una sola vez para toda la app, no por módulo).
+ *
  * No se declara `TypeOrmModule.forFeature([StoreSettings])` acá: `StoreModule`
  * ya re-exporta su propio `TypeOrmModule` (que registró `StoreSettings` y
  * `BusinessHours`), así que `OrdersService` puede inyectar
@@ -53,7 +60,7 @@ import { OrdersService } from './orders.service';
     forwardRef(() => PaymentsModule),
   ],
   controllers: [OrdersController, OrdersAdminController],
-  providers: [OrdersService],
+  providers: [OrdersService, OrderExpiryService],
   exports: [OrdersService],
 })
 export class OrdersModule {}
