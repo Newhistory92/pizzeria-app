@@ -1,9 +1,23 @@
-import { Controller, Get, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  HttpCode,
+  Param,
+  Post,
+  Req,
+  UseGuards,
+} from '@nestjs/common';
 import { Roles } from '../../common/roles.decorator';
 import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
 import { OrderStatus } from './entities/order.entity';
 import { OrderDto, OrdersService } from './orders.service';
+
+interface AssignRiderRequestBody {
+  riderUserId?: unknown;
+}
 
 /**
  * Kanban de cocina para admin/staff (Task 6), separado de `OrdersController`
@@ -67,7 +81,7 @@ export class OrdersAdminController {
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
-    return this.ordersService.transition(id, OrderStatus.ON_THE_WAY, request.user.sub);
+    return this.ordersService.markOnTheWay(id, request.user.sub);
   }
 
   @Post(':id/delivered')
@@ -76,6 +90,33 @@ export class OrdersAdminController {
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
-    return this.ordersService.transition(id, OrderStatus.DELIVERED, request.user.sub);
+    return this.ordersService.markDelivered(id, request.user.sub);
+  }
+
+  /**
+   * Asignar repartidor (Task 7). Body validado a mano (sin class-validator),
+   * mismo estilo que `OrdersController`: cualquier `riderUserId` que no sea
+   * exactamente un string no vacío tira 400 acá, antes de llegar al
+   * service (que a su vez valida que SÍ tenga fila en `riders`).
+   */
+  @Post(':id/assign-rider')
+  @HttpCode(200)
+  async assignRider(
+    @Param('id') id: string,
+    @Body() body: AssignRiderRequestBody,
+  ): Promise<{ ok: true }> {
+    if (typeof body.riderUserId !== 'string' || body.riderUserId.trim().length === 0) {
+      throw new BadRequestException('riderUserId debe ser un string no vacío');
+    }
+    await this.ordersService.assignRider(id, body.riderUserId);
+    return { ok: true };
+  }
+
+  /** Cobro en efectivo (Task 7): no toca `orders.status`. */
+  @Post(':id/cash-collected')
+  @HttpCode(200)
+  async cashCollected(@Param('id') id: string): Promise<{ ok: true }> {
+    await this.ordersService.markCashCollected(id);
+    return { ok: true };
   }
 }

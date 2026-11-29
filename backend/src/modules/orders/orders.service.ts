@@ -391,6 +391,122 @@ export class OrdersService {
     return dto;
   }
 
+  /**
+   * "en camino" (Task 7): además de mover el estado vía `transition` (el
+   * único código que escribe `orders.status`, ver el comentario de ese
+   * método), sella `deliveries.picked_up_at` si el pedido tiene repartidor
+   * asignado. Sin fila en `deliveries` (nadie asignado todavía) no pasa
+   * nada acá — el pedido igual queda `on_the_way`, lo retira el propio
+   * dueño del local.
+   */
+  async markOnTheWay(orderId: string, changedBy: string | null): Promise<OrderDto> {
+    const dto = await this.transition(orderId, OrderStatus.ON_THE_WAY, changedBy);
+    await this.dataSource.query(
+      `update deliveries set picked_up_at = now() where order_id = $1`,
+      [orderId],
+    );
+    return dto;
+  }
+
+  /** "entregado" (Task 7): mismo patrón que `markOnTheWay`, para `delivered_at`. */
+  async markDelivered(orderId: string, changedBy: string | null): Promise<OrderDto> {
+    const dto = await this.transition(orderId, OrderStatus.DELIVERED, changedBy);
+    await this.dataSource.query(
+      `update deliveries set delivered_at = now() where order_id = $1`,
+      [orderId],
+    );
+    return dto;
+  }
+
+  /**
+   * Asigna un repartidor al pedido (Task 7). Valida primero que
+   * `riderUserId` tenga fila en `riders` (no cualquier `user_id` sirve,
+   * tiene que ser específicamente un repartidor dado de alta) — esta
+   * validación corre ANTES de tocar el pedido, así que un `riderUserId`
+   * inválido tira 400 sin importar el estado del pedido.
+   *
+   * Hace upsert en `deliveries` por `order_id` (a lo sumo un reparto por
+   * pedido, `deliveries.order_id` es `UNIQUE`): reasignar repartidor
+   * actualiza `rider_id`/`assigned_at` de la misma fila en vez de crear una
+   * segunda. También setea `orders.rider_id` (columna propia del pedido,
+   * Task 3) para que el resto del sistema no necesite un join a
+   * `deliveries` sólo para saber quién lo tiene asignado.
+   *
+   * No pasa por `transition`: asignar repartidor no es un cambio de
+   * `orders.status`, es ortogonal a la máquina de estados (se puede asignar
+   * en cualquier estado no terminal, y de hecho el pedido de Mercado Pago
+   * de los tests queda en `accepted` sin que esto lo bloquee).
+   */
+  async assignRider(orderId: string, riderUserId: string): Promise<void> {
+    const [rider]: Array<{ user_id: string }> = await this.dataSource.query(
+      `select user_id from riders where user_id = $1`,
+      [riderUserId],
+    );
+    if (!rider) {
+      throw new BadRequestException(
+        `El usuario ${riderUserId} no es un repartidor`,
+      );
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      // Para `UPDATE ... RETURNING`, `query()` del driver de Postgres NO
+      // devuelve directamente las filas (a diferencia de un `INSERT ...
+      // RETURNING`, como en `createOrder`): devuelve la tupla
+      // `[filas, cantidadAfectada]` (ver `PostgresQueryRunner.query`).
+      // Desestructurar como si fuera un array de filas (`[order]`) sería un
+      // bug sutil: `order` quedaría en la propia lista de filas (`[]` si no
+      // matcheó ninguna), que es truthy aunque esté vacía — el `if (!order)`
+      // nunca dispararía y un `orderId` inexistente terminaría rompiendo el
+      // insert de `deliveries` por la FK en vez de devolver 404.
+      const [updatedRows]: [Array<{ id: string }>, number] = await manager.query(
+        `update orders set rider_id = $1 where id = $2 returning id`,
+        [riderUserId, orderId],
+      );
+      if (updatedRows.length === 0) {
+        throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+      }
+
+      await manager.query(
+        `insert into deliveries (order_id, rider_id, assigned_at)
+         values ($1, $2, now())
+         on conflict (order_id) do update
+           set rider_id = excluded.rider_id, assigned_at = excluded.assigned_at`,
+        [orderId, riderUserId],
+      );
+    });
+  }
+
+  /**
+   * Cobro en efectivo (Task 7): exige que el pago del pedido sea
+   * `provider = 'cash'` (⇒ 400 para un pedido de Mercado Pago, que se cobra
+   * solo vía webhook, Task 8/9) y lo pasa a `approved`. No toca
+   * `orders.status` — cobrar el efectivo es independiente de en qué estado
+   * esté el pedido (de hecho en los tests se cobra un pedido ya
+   * `delivered`).
+   */
+  async markCashCollected(orderId: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const [payment]: Array<{ id: string; provider: PaymentMethod }> =
+        await manager.query(
+          `select id, provider from payments where order_id = $1`,
+          [orderId],
+        );
+      if (!payment) {
+        throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+      }
+      if (payment.provider !== PaymentMethod.CASH) {
+        throw new BadRequestException(
+          'Este pedido no se paga en efectivo',
+        );
+      }
+
+      await manager.query(`update payments set status = $1 where id = $2`, [
+        PaymentStatus.APPROVED,
+        payment.id,
+      ]);
+    });
+  }
+
   /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
   private async resolveAddress(
     manager: EntityManager,
