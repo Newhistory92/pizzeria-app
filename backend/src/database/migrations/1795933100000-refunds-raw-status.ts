@@ -12,8 +12,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * `in_process`) se colapsa a `pending` antes de volver al tipo enum, porque
  * de otro modo el cast fallaría.
  */
-export class RefundsRawStatus1795990100000 implements MigrationInterface {
-    name = 'RefundsRawStatus1795990100000'
+export class RefundsRawStatus1795933100000 implements MigrationInterface {
+    name = 'RefundsRawStatus1795933100000'
 
     public async up(queryRunner: QueryRunner): Promise<void> {
         await queryRunner.query(`ALTER TABLE "refunds" ALTER COLUMN "status" DROP DEFAULT`);

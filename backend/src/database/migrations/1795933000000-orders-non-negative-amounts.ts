@@ -8,8 +8,8 @@ import { MigrationInterface, QueryRunner } from "typeorm";
  * nuevas, sin tocar nada más de la tabla. Los `@Check` equivalentes están
  * declarados en la entidad `Order` con los mismos nombres.
  */
-export class OrdersNonNegativeAmounts1795990000000 implements MigrationInterface {
-    name = 'OrdersNonNegativeAmounts1795990000000'
+export class OrdersNonNegativeAmounts1795933000000 implements MigrationInterface {
+    name = 'OrdersNonNegativeAmounts1795933000000'
 
     public async up(queryRunner: QueryRunner): Promise<void> {
         await queryRunner.query(`ALTER TABLE "orders" ADD CONSTRAINT "CHK_orders_delivery_fee_cents_non_negative" CHECK ("delivery_fee_cents" >= 0)`);
