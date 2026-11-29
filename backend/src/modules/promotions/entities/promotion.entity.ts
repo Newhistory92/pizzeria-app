@@ -1,0 +1,45 @@
+import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
+
+/** Tipo de descuento: porcentaje sobre el subtotal, o monto fijo. */
+export enum DiscountType {
+  PERCENT = 'percent',
+  FIXED = 'fixed',
+}
+
+/** Nombre del tipo enum de Postgres para `promotions.discount_type`. */
+export const PROMOTION_DISCOUNT_TYPE_ENUM_NAME = 'promotion_discount_type';
+
+/**
+ * Promoción automática por día de semana y franja horaria. `start_time` /
+ * `end_time` son `time` (sin fecha ni zona) para que una franja pueda cruzar
+ * medianoche (ej. 22:00 a 02:00). `days_of_week` usa la misma convención que
+ * `BusinessHours` (0 = domingo ... 6 = sábado).
+ */
+@Entity('promotions')
+export class Promotion {
+  @PrimaryGeneratedColumn('uuid')
+  id: string;
+
+  @Column({
+    name: 'discount_type',
+    type: 'enum',
+    enum: DiscountType,
+    enumName: PROMOTION_DISCOUNT_TYPE_ENUM_NAME,
+  })
+  discountType: DiscountType;
+
+  @Column({ name: 'discount_value', type: 'integer' })
+  discountValue: number;
+
+  @Column({ name: 'days_of_week', type: 'smallint', array: true })
+  daysOfWeek: number[];
+
+  @Column({ name: 'start_time', type: 'time' })
+  startTime: string;
+
+  @Column({ name: 'end_time', type: 'time' })
+  endTime: string;
+
+  @Column({ type: 'boolean', default: true })
+  active: boolean;
+}
