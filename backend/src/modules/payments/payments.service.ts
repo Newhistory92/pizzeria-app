@@ -1,7 +1,7 @@
-import { forwardRef, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { OrderStatus } from '../orders/entities/order.entity';
+import { OrderStatus, PaymentMethod } from '../orders/entities/order.entity';
 import { OrdersService } from '../orders/orders.service';
 import {
   MERCADO_PAGO_CLIENT,
@@ -13,20 +13,46 @@ import { PaymentStatus } from './entities/payment.entity';
 interface PaymentRow {
   id: string;
   status: PaymentStatus;
+  amountCents: number;
+  provider: PaymentMethod;
 }
 
 interface ReconcileResult {
+  /** Estado autoritativo de `payments` DESPUÉS de esta llamada a `reconcile` (haya escrito o no). */
   paymentStatus: PaymentStatus;
-  becameApproved: boolean;
 }
 
 /**
- * Confirmación de pago contra Mercado Pago (Task 9). El principio de todo
+ * Confirmación de pago contra Mercado Pago (Task 9, fix round 1 sobre
+ * hallazgos Critical 1/2 e Important 3/5/6 del review). El principio de todo
  * este archivo: el webhook (y el sync del cliente) sólo le dicen a este
  * servicio QUÉ pago volver a mirar — nunca QUÉ ESTADO tiene. El estado real
  * siempre se re-pide a la API de Mercado Pago (`getPayment`/
  * `findPaymentByExternalReference`, el "estado autoritativo") antes de
  * decidir nada.
+ *
+ * Fix round 1 agrega dos invariantes nuevos sobre esa base:
+ *
+ * 1. **Monotonicidad** (Critical 1): una vez que `payments.status` es
+ *    `approved`, `reconcile` nunca lo vuelve a escribir, sin importar qué
+ *    diga la notificación que llega después (otro `data.id` con un estado
+ *    distinto, o el mismo `data.id` con un estado "downstream" real como
+ *    `refunded`/`charged_back` — ese caso es responsabilidad explícita de
+ *    Task 10, no de este reconcile genérico). Un pago ya aprobado es plata
+ *    ya cobrada; ninguna entrega tardía o fuera de orden lo puede deshacer
+ *    desde este método.
+ * 2. **Reintento idempotente de la transición** (Critical 2): a diferencia
+ *    de la versión original, el llamador NO decide si intentar
+ *    `transition()` mirando si el estado "cambió en esta llamada" — lo
+ *    intenta siempre que el estado autoritativo (ya sea porque acaba de
+ *    cambiar o porque ya estaba así de una entrega anterior) sea `approved`.
+ *    `transition()` ya tiene su propio lock y su propia máquina de estados;
+ *    si el pedido ya avanzó, tira `ConflictException`, que `attemptTransition`
+ *    atrapa y loguea sin romper el webhook. Esto hace que un pedido que quedó
+ *    "pagado pero nunca pasó a cocina" (por una caída entre el commit de
+ *    `payments` y el llamado a `transition` en una entrega anterior) se
+ *    autocorrija en la próxima entrega/sync, en vez de quedar atascado para
+ *    siempre.
  *
  * `OrdersService` se inyecta con `forwardRef` porque `PaymentsModule`
  * importa `OrdersModule` (para poder llamar `transition`/`findByIdFor`) y,
@@ -36,6 +62,8 @@ interface ReconcileResult {
  */
 @Injectable()
 export class PaymentsService {
+  private readonly logger = new Logger(PaymentsService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     @Inject(MERCADO_PAGO_CLIENT) private readonly mercadoPago: MercadoPagoClient,
@@ -53,50 +81,77 @@ export class PaymentsService {
    * que permite auditar después qué mandó Mercado Pago en cada entrega,
    * incluida una que mienta).
    *
-   * Un `data.id` que no corresponde a ningún pago nuestro (`reconcile`
-   * devuelve `null` porque no hay fila en `payments` para ese
-   * `externalReference`) no hace nada más: el caller (`PaymentsController`)
-   * igual responde 200, porque no hay nada que reintentar.
+   * Fix round 1, Important 5: si `getPayment` tira porque `dataId` no
+   * resuelve a ningún pago real de Mercado Pago (ids ajenos, de prueba, o
+   * simplemente un 404 de su API), esto se atrapa específicamente acá y se
+   * loguea en vez de dejar que la excepción burbujee como 500 — un 500 hace
+   * que Mercado Pago reintente ESE `data.id` para siempre, y un id que no
+   * existe nunca va a dejar de no existir. No se inserta fila en
+   * `payment_events` para este caso (ver la nota de esquema en
+   * `payments.module.ts`/el reporte de este fix round): no hay `payment_id`
+   * que ponerle a la fila, porque no hay ningún pago nuestro al que
+   * asociarla.
+   *
+   * Un `data.id` que SÍ resuelve contra la API pero cuyo `externalReference`
+   * no corresponde a ningún pedido nuestro (`reconcile` devuelve `null`
+   * porque no hay fila en `payments` para ese `externalReference`) no hace
+   * nada más: el caller (`PaymentsController`) igual responde 200, porque
+   * no hay nada que reintentar.
    */
   async handleWebhookNotification(
     dataId: string,
     rawPayload: Record<string, unknown>,
   ): Promise<void> {
-    const providerPayment = await this.mercadoPago.getPayment(dataId);
+    let providerPayment: MercadoPagoPayment;
+    try {
+      providerPayment = await this.mercadoPago.getPayment(dataId);
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo resolver el pago "${dataId}" contra la API de Mercado Pago ` +
+          `(${(error as Error).message}). Se ignora esta notificación: no hay ` +
+          `payment_id propio para registrar un evento, y reintentar un id que no ` +
+          `existe no lo va a resolver.`,
+      );
+      return;
+    }
+
     const result = await this.reconcile(
       providerPayment.externalReference,
       providerPayment,
       rawPayload,
     );
-    if (result?.becameApproved) {
-      await this.orders.transition(
-        providerPayment.externalReference,
-        OrderStatus.PENDING_ACCEPTANCE,
-        null,
-      );
+    if (result?.paymentStatus === PaymentStatus.APPROVED) {
+      await this.attemptTransition(providerPayment.externalReference);
     }
   }
 
   /**
    * Camino del sync (`POST /orders/:id/payment/sync`, Task 9): el cliente
    * volvió del checkout de Mercado Pago sin que el webhook haya llegado
-   * (o haya llegado) todavía, y quiere forzar una re-consulta. No inserta
-   * fila en `payment_events` (`rawPayload = null` en `reconcile`): esto no
-   * es una entrega de webhook, es una reconciliación manual, así que no hay
-   * cuerpo de notificación que auditar.
+   * (o haya llegado) todavía, y quiere forzar una re-consulta.
    *
-   * Si todavía no se guardó `mp_payment_id` (el webhook nunca llegó), usa
-   * `findPaymentByExternalReference` — todavía no hay forma de pedir el
-   * pago por su id porque ese id es justo lo que este camino busca
-   * averiguar. Si ya se guardó (el webhook sí llegó, o un sync anterior ya
-   * lo resolvió), usa `getPayment` con ese id, mismo camino que el webhook.
+   * Fix round 1, Critical 2: si el pago YA está `approved` (por ejemplo,
+   * una entrega de webhook anterior lo aprobó pero se cayó antes de llamar a
+   * `transition`), no hace falta volver a consultar a Mercado Pago — alcanza
+   * con reintentar `transition` directamente. Esto es lo que vuelve
+   * autocurable el escenario "pago aprobado pero pedido nunca pasó a
+   * cocina".
+   *
+   * Fix round 1, Important 6: si el pago TODAVÍA no está `approved`, este
+   * método ya NO usa `getPayment(mp_payment_id)` con el id guardado — ese id
+   * puede ser el de un intento RECHAZADO anterior (el cliente reintentó y
+   * Mercado Pago le asignó un id de pago distinto al segundo intento). Usar
+   * siempre `findPaymentByExternalReference(orderId)` en este caso es lo que
+   * permite encontrar un intento posterior aprobado aunque el primero haya
+   * quedado guardado. (La lógica de qué resultado de esa búsqueda se usa —
+   * `results[0]` en el cliente de Task 8 — es una limitación conocida y
+   * deliberadamente fuera de este fix round; ver el reporte.)
    */
   async confirmFromProvider(orderId: string): Promise<PaymentStatus> {
-    const [row]: Array<{ mp_payment_id: string | null; status: PaymentStatus }> =
-      await this.dataSource.query(
-        `select mp_payment_id, status from payments where order_id = $1`,
-        [orderId],
-      );
+    const [row]: Array<{ status: PaymentStatus }> = await this.dataSource.query(
+      `select status from payments where order_id = $1`,
+      [orderId],
+    );
     if (!row) {
       // No debería pasar: todo pedido de Mercado Pago nace con su fila de
       // `payments` en la misma transacción (`OrdersService.createOrder`,
@@ -104,26 +159,57 @@ export class PaymentsService {
       return PaymentStatus.PENDING;
     }
 
-    const providerPayment = row.mp_payment_id
-      ? await this.mercadoPago.getPayment(row.mp_payment_id)
-      : await this.mercadoPago.findPaymentByExternalReference(orderId);
+    if (row.status === PaymentStatus.APPROVED) {
+      await this.attemptTransition(orderId);
+      return PaymentStatus.APPROVED;
+    }
+
+    const providerPayment = await this.mercadoPago.findPaymentByExternalReference(orderId);
 
     const result = await this.reconcile(orderId, providerPayment, null);
     if (!result) {
       return row.status;
     }
-    if (result.becameApproved) {
-      await this.orders.transition(orderId, OrderStatus.PENDING_ACCEPTANCE, null);
+    if (result.paymentStatus === PaymentStatus.APPROVED) {
+      await this.attemptTransition(orderId);
     }
     return result.paymentStatus;
   }
 
   /**
-   * Núcleo de la idempotencia (Review Focus 2 del brief). Corre en una
-   * transacción con `select ... for update` sobre la fila de `payments` del
-   * pedido: eso serializa dos entregas del mismo pago (o una entrega y un
-   * sync corriendo al mismo tiempo) una detrás de la otra, nunca en
-   * paralelo.
+   * Intenta mover el pedido a `pending_acceptance` y traga el
+   * `ConflictException` si ya no es una transición válida (el pedido ya
+   * avanzó por otra vía, por ejemplo el job de expiración de Task 11
+   * llegando primero). Fix round 1, Critical 2: se llama en TODA entrega
+   * cuyo estado autoritativo sea `approved`, no sólo cuando `payments`
+   * cambió de estado en esa llamada puntual — así una entrega posterior
+   * repite el intento y el pedido se autocorrige si una vez anterior se
+   * cayó justo entre el commit de `payments` y este llamado.
+   */
+  private async attemptTransition(orderId: string): Promise<void> {
+    try {
+      await this.orders.transition(orderId, OrderStatus.PENDING_ACCEPTANCE, null);
+    } catch (error) {
+      if (error instanceof ConflictException) {
+        this.logger.warn(
+          `Pago de ${orderId} está aprobado pero el pedido ya no acepta pasar a ` +
+            `"pending_acceptance" (probablemente ya avanzó, por ejemplo por Task 11): ` +
+            `${error.message}. No se reintenta en esta llamada; una entrega/sync` +
+            ` posterior lo va a volver a intentar si todavía hiciera falta.`,
+        );
+        return;
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Núcleo de la idempotencia (Review Focus 2 del brief original) y, desde
+   * el fix round 1, también el núcleo de la monotonicidad (Critical 1) y de
+   * las dos validaciones de Important 3. Corre en una transacción con
+   * `select ... for update` sobre la fila de `payments` del pedido: eso
+   * serializa dos entregas del mismo pago (o una entrega y un sync corriendo
+   * al mismo tiempo) una detrás de la otra, nunca en paralelo.
    *
    * Si `rawPayload` viene (sólo en el camino del webhook), inserta una fila
    * NUEVA en `payment_events` por CADA llamada — nunca dedup por `data.id`
@@ -131,14 +217,35 @@ export class PaymentsService {
    * reentregar la misma notificación, y el diseño de idempotencia de este
    * módulo es "cada entrega se registra, se vuelve a chequear contra la
    * API, y recién ahí se decide si cambia algo" — nunca "si ya vi este
-   * `data.id`, lo ignoro").
+   * `data.id`, lo ignoro"). Esto pasa SIEMPRE, incluso en los casos de
+   * abajo donde no se termina escribiendo `payments`: el registro de
+   * auditoría de "qué llegó" es independiente de "qué se hizo con eso".
    *
-   * La comparación que de verdad vuelve esto idempotente es
-   * `newStatus === row.status` (bajo el lock): si el pago YA está en el
-   * estado que dice la API, no se toca `payments` ni se llama a
-   * `transition` — sólo se marca el evento como procesado. Eso es lo que
-   * hace que la segunda entrega de un webhook ya aplicado deje sólo un
-   * cambio de estado (el de la primera), no dos.
+   * Orden de los chequeos, cada uno "no autoritativo => no tocar `payments`,
+   * marcar el evento procesado y devolver el estado actual sin cambios":
+   *
+   * 1. **Pedido en efectivo** (Important 3b): si `payments.provider` no es
+   *    `mercadopago`, esta fila nunca debería pasar por este flujo — se
+   *    ignora. (`payments.provider` es la misma fuente de verdad que
+   *    `orders.payment_method`: Task 8 los fija juntos al crear el pedido, y
+   *    son mutuamente consistentes por diseño; no hace falta un join a
+   *    `orders` para chequear esto.)
+   * 2. **Monotonicidad** (Critical 1): si la fila YA está `approved`, no se
+   *    vuelve a escribir sin importar qué diga la notificación — ni para un
+   *    `data.id` distinto (un intento previo abandonado entregando tarde),
+   *    ni para el mismo `data.id` reportando un estado "downstream" real
+   *    (`refunded`/`charged_back`, que es responsabilidad explícita de
+   *    Task 10, no de este método).
+   * 3. **Mismatch de monto** (Important 3a): si la API dice `approved` pero
+   *    `amountCents` no coincide con `payments.amount_cents` (la misma
+   *    fuente que se usó para fijar ese campo al crear el pedido, Task 8),
+   *    no se aprueba — se trata como un estado no resuelto. Esto NO tira
+   *    500; es una discrepancia a investigar, no un error de sistema.
+   * 4. **Sin cambio real** (idempotencia original): si el estado mapeado es
+   *    igual al ya guardado, no hay nada que escribir.
+   *
+   * Sólo si pasa los cuatro chequeos se escribe `payments.status`/
+   * `mp_payment_id`.
    */
   private async reconcile(
     orderId: string,
@@ -147,7 +254,8 @@ export class PaymentsService {
   ): Promise<ReconcileResult | null> {
     return this.dataSource.transaction(async (manager) => {
       const [row]: PaymentRow[] = await manager.query(
-        `select id, status from payments where order_id = $1 for update`,
+        `select id, status, amount_cents as "amountCents", provider
+         from payments where order_id = $1 for update`,
         [orderId],
       );
       if (!row) {
@@ -173,16 +281,46 @@ export class PaymentsService {
         }
       };
 
+      // 1. Pedido en efectivo: este flujo nunca lo debe tocar.
+      if (row.provider !== PaymentMethod.MERCADOPAGO) {
+        this.logger.warn(
+          `Notificación/sync de Mercado Pago para el pedido ${orderId}, cuyo pago es ` +
+            `"${row.provider}", no "mercadopago". Se ignora sin tocar \`payments\`.`,
+        );
+        await markEventProcessed();
+        return { paymentStatus: row.status };
+      }
+
       if (!providerPayment) {
         await markEventProcessed();
-        return { paymentStatus: row.status, becameApproved: false };
+        return { paymentStatus: row.status };
+      }
+
+      // 2. Monotonicidad: una fila ya `approved` nunca se vuelve a escribir
+      // desde este método, sin importar el `data.id` o el estado entrantes.
+      if (row.status === PaymentStatus.APPROVED) {
+        await markEventProcessed();
+        return { paymentStatus: PaymentStatus.APPROVED };
       }
 
       const newStatus = this.mapProviderStatus(providerPayment.status);
 
+      // 3. Mismatch de monto: no se aprueba un pago cuyo monto no coincide
+      // con lo que el pedido dice que cuesta.
+      if (newStatus === PaymentStatus.APPROVED && providerPayment.amountCents !== row.amountCents) {
+        this.logger.warn(
+          `Mismatch de monto para el pedido ${orderId}: Mercado Pago reporta ` +
+            `${providerPayment.amountCents} centavos, \`payments.amount_cents\` tiene ` +
+            `${row.amountCents}. No se aprueba; queda como estado no resuelto.`,
+        );
+        await markEventProcessed();
+        return { paymentStatus: row.status };
+      }
+
+      // 4. Idempotencia: sin cambio real, no hay nada que escribir.
       if (newStatus === row.status) {
         await markEventProcessed();
-        return { paymentStatus: row.status, becameApproved: false };
+        return { paymentStatus: row.status };
       }
 
       await manager.query(`update payments set status = $1, mp_payment_id = $2 where id = $3`, [
@@ -192,23 +330,59 @@ export class PaymentsService {
       ]);
       await markEventProcessed();
 
-      return { paymentStatus: newStatus, becameApproved: newStatus === PaymentStatus.APPROVED };
+      return { paymentStatus: newStatus };
     });
   }
 
-  /** `approved`/`rejected`/`cancelled`/`refunded`/`pending` de MP -> `PaymentStatus` propio. */
+  /**
+   * Mapeo explícito de TODOS los estados de pago que Mercado Pago documenta
+   * a `PaymentStatus` propio (fix round 1, Critical 1 segunda instancia): ya
+   * no hay un `default` silencioso que pueda mapear un estado desconocido o
+   * intermedio a `PENDING` y, de rebote, downgradear una fila `approved` —
+   * ese downgrade ya es imposible de todos modos porque `reconcile` corta
+   * ANTES de llegar a este método si `row.status` ya es `approved` (ver el
+   * punto 2 de ese método). Este mapeo sólo importa para una fila que
+   * TODAVÍA no está `approved`.
+   */
   private mapProviderStatus(status: MercadoPagoPayment['status']): PaymentStatus {
     switch (status) {
       case 'approved':
         return PaymentStatus.APPROVED;
+      case 'pending':
+      case 'in_process':
+      case 'authorized':
+      case 'in_mediation':
+        // Ninguno de estos cuatro es una decisión definitiva de Mercado
+        // Pago todavía (`in_mediation` normalmente ocurre DESPUÉS de un
+        // `approved`, cuando el titular de la tarjeta disputa el cargo —
+        // pero si se llega hasta acá es porque la fila todavía NO estaba
+        // `approved`, así que no hay nada que downgradear).
+        return PaymentStatus.PENDING;
       case 'rejected':
       case 'cancelled':
         return PaymentStatus.REJECTED;
       case 'refunded':
+      case 'charged_back':
+        // Un chargeback forzado por el banco del titular no es lo mismo que
+        // un reembolso que inicia el local, pero `PaymentStatus` no
+        // distingue los dos casos y ambos terminan en "la plata vuelve".
+        // Task 10 es quien implementa el flujo de reembolso en sí (sobre
+        // una fila que, en la práctica, el guard de monotonicidad de
+        // `reconcile` ya va a tener marcada `approved` para entonces).
         return PaymentStatus.REFUNDED;
-      case 'pending':
-      default:
+      default: {
+        // Exhaustividad: si Mercado Pago agrega un estado que no está en el
+        // union de `MercadoPagoPayment['status']`, este chequeo hace que
+        // TypeScript marque este branch como inalcanzable en compilación. Si
+        // de todos modos llega un string no tipado en runtime (una
+        // respuesta real que no matchea lo documentado), se trata como "no
+        // definitivo" en vez de aprobarlo a ciegas.
+        const unknownStatus: never = status;
+        this.logger.warn(
+          `Estado de pago desconocido de Mercado Pago: "${String(unknownStatus)}". Se trata como pending.`,
+        );
         return PaymentStatus.PENDING;
+      }
     }
   }
 }

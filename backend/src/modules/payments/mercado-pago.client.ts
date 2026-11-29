@@ -18,7 +18,24 @@ export interface MercadoPagoPreference {
 
 export interface MercadoPagoPayment {
   id: string;
-  status: 'pending' | 'approved' | 'rejected' | 'refunded' | 'cancelled';
+  /**
+   * Todos los estados de pago que Mercado Pago documenta (fix round 1 de
+   * Task 9, Important 4): además de `pending`/`approved`/`rejected`/
+   * `refunded`/`cancelled` que ya existían, se agregan `authorized`,
+   * `in_process`, `in_mediation` y `charged_back`, para que
+   * `PaymentsService.mapProviderStatus` pueda mapear todos explícitamente
+   * en vez de caer en un `default` silencioso.
+   */
+  status:
+    | 'pending'
+    | 'approved'
+    | 'authorized'
+    | 'in_process'
+    | 'in_mediation'
+    | 'rejected'
+    | 'cancelled'
+    | 'refunded'
+    | 'charged_back';
   externalReference: string;
   amountCents: number;
 }

@@ -30,13 +30,12 @@ export interface VerifyWebhookSignatureInput {
  * chequeo de longitud no es sensible a timing porque la longitud esperada
  * (el largo de un hex de SHA-256, 64 caracteres) es pública.
  *
- * CONFIANZA: este formato (manifest y nombres de headers) se implementó
- * según el conocimiento de este modelo sobre la documentación de
- * notificaciones de Mercado Pago, sin poder verificarlo contra la
- * documentación vigente desde este entorno (sin acceso a internet). Si
- * Mercado Pago cambió el formato del manifest o del header desde entonces,
- * la firma de cada webhook REAL se va a rechazar con 401 — ver el reporte
- * de este task para el nivel de confianza exacto.
+ * CONFIANZA: este formato (manifest y nombres de headers) fue confirmado en
+ * el fix round 1 de este task contra el código fuente real del SDK oficial
+ * (`mercadopago@3.6.2`, `dist/utils/webhook/index.js`,
+ * `WebhookSignatureValidator`/`buildManifest`). Ver `buildManifest` más
+ * abajo: reproduce exactamente la lógica de esa función (omite un segmento
+ * entero cuando su input es falsy, en vez de dejarlo con valor vacío).
  */
 export function verifyWebhookSignature(input: VerifyWebhookSignatureInput): boolean {
   const { dataId, requestId, signatureHeader, secret } = input;
@@ -50,7 +49,7 @@ export function verifyWebhookSignature(input: VerifyWebhookSignatureInput): bool
     return false;
   }
 
-  const manifest = `id:${dataId};request-id:${requestId ?? ''};ts:${parsed.ts};`;
+  const manifest = buildManifest(dataId, requestId, parsed.ts);
   const expected = createHmac('sha256', secret).update(manifest).digest('hex');
 
   const expectedBuffer = Buffer.from(expected, 'utf8');
@@ -61,6 +60,29 @@ export function verifyWebhookSignature(input: VerifyWebhookSignatureInput): bool
   }
 
   return timingSafeEqual(expectedBuffer, actualBuffer);
+}
+
+/**
+ * Reconstruye el manifest exactamente como `buildManifest` del SDK oficial
+ * de Mercado Pago (fix round 1, Important 4): a diferencia de la primera
+ * versión de este archivo, un segmento se OMITE por completo (no se deja con
+ * valor vacío) cuando su input es falsy. `ts` nunca se omite porque siempre
+ * viene del propio header `x-signature` ya parseado.
+ */
+function buildManifest(
+  dataId: string,
+  requestId: string | undefined,
+  ts: string,
+): string {
+  const parts: string[] = [];
+  if (dataId) {
+    parts.push(`id:${dataId}`);
+  }
+  if (requestId) {
+    parts.push(`request-id:${requestId}`);
+  }
+  parts.push(`ts:${ts}`);
+  return parts.join(';') + ';';
 }
 
 /** Parsea `ts=<...>,v1=<...>` (orden de campos no garantizado por MP). */

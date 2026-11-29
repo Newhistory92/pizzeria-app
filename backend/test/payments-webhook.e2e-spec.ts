@@ -130,20 +130,38 @@ describe('Webhook y confirmación de pago (e2e)', () => {
   /**
    * Firma válida para el webhook: mismo manifest y mismo formato de header
    * que `mercado-pago.signature.ts` (`verifyWebhookSignature`) espera.
+   *
+   * Fix round 1 (Important 4): este helper reproducía la lógica BUGUEADA
+   * original (siempre incluía el segmento `request-id:`, incluso vacío). Se
+   * corrigió para reproducir la lógica real del SDK de Mercado Pago
+   * (`buildManifest` en `mercado-pago.signature.ts`): un segmento se OMITE
+   * por completo, no se deja con valor vacío, cuando su input es falsy.
+   * Pasar `requestId: undefined` (en vez de no pasar el parámetro, que sigue
+   * default-eando a `'req-1'`) omite el segmento `request-id:` del manifest
+   * Y el header `x-request-id` de la petición, para probar ese caso.
    */
   const firmaValida = (
     dataId: string,
-    requestId = 'req-1',
+    requestId: string | undefined = 'req-1',
   ): Record<string, string> => {
     const ts = Math.floor(Date.now() / 1000).toString();
-    const manifest = `id:${dataId};request-id:${requestId};ts:${ts};`;
+    const parts: string[] = [];
+    if (dataId) {
+      parts.push(`id:${dataId}`);
+    }
+    if (requestId) {
+      parts.push(`request-id:${requestId}`);
+    }
+    parts.push(`ts:${ts}`);
+    const manifest = parts.join(';') + ';';
     const v1 = createHmac('sha256', env.MP_WEBHOOK_SECRET)
       .update(manifest)
       .digest('hex');
-    return {
-      'x-signature': `ts=${ts},v1=${v1}`,
-      'x-request-id': requestId,
-    };
+    const headers: Record<string, string> = { 'x-signature': `ts=${ts},v1=${v1}` };
+    if (requestId) {
+      headers['x-request-id'] = requestId;
+    }
+    return headers;
   };
 
   beforeAll(async () => {
@@ -374,5 +392,188 @@ describe('Webhook y confirmación de pago (e2e)', () => {
       .post(`/orders/${orderId}/payment/sync`)
       .set(auth(otroClienteToken))
       .expect(404);
+  });
+
+  // --- Fix round 1: tests nuevos por hallazgo del review -----------------
+
+  it('Critical 1: una notificación tardía de un intento rechazado no pisa un pago ya aprobado', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-8');
+    orderId = seeded.orderId;
+
+    // Intento B: se aprueba primero (igual que el cliente reintentando y
+    // teniendo éxito la segunda vez).
+    getPayment.mockResolvedValueOnce({
+      id: 'mp-pay-8b',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+    });
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-8b'))
+      .send({ type: 'payment', data: { id: 'mp-pay-8b' } })
+      .expect(200);
+
+    const [afterApproval] = await dataSource.query(
+      `select status from orders where id = $1`,
+      [orderId],
+    );
+    expect(afterApproval.status).toBe('pending_acceptance');
+
+    // Intento A (el primero, rechazado) entrega su notificación TARDE,
+    // después de que B ya aprobó.
+    getPayment.mockResolvedValueOnce({
+      id: 'mp-pay-8a',
+      status: 'rejected',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+    });
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-8a'))
+      .send({ type: 'payment', data: { id: 'mp-pay-8a' } })
+      .expect(200);
+
+    const [p] = await dataSource.query(
+      `select status, mp_payment_id from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(p).toMatchObject({ status: 'approved', mp_payment_id: 'mp-pay-8b' });
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
+    expect(o.status).toBe('pending_acceptance');
+  });
+
+  it('Critical 2: un pago aprobado cuyo pedido quedó atascado se autocorrige en el próximo sync', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-9');
+    orderId = seeded.orderId;
+
+    // Simula la falla entre el commit de `payments` y el llamado a
+    // `transition`: el pago queda `approved` directo por SQL, el pedido
+    // se queda en `pending_payment` (como si `reconcile` hubiera comiteado
+    // pero el proceso se hubiera caído antes de llamar a `transition`).
+    await dataSource.query(
+      `update payments set status = 'approved', mp_payment_id = 'mp-pay-9' where order_id = $1`,
+      [orderId],
+    );
+    const [antes] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
+    expect(antes.status).toBe('pending_payment');
+
+    const res = await request(server)
+      .post(`/orders/${orderId}/payment/sync`)
+      .set(auth(customerToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'pending_acceptance' });
+    // El autocurado no necesita volver a preguntarle nada a Mercado Pago:
+    // el pago YA estaba `approved`, sólo hacía falta reintentar `transition`.
+    expect(getPayment).not.toHaveBeenCalled();
+    expect(findPaymentByExternalReference).not.toHaveBeenCalled();
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
+    expect(o.status).toBe('pending_acceptance');
+  });
+
+  it('Important 3: un monto que no coincide con el pedido no se aprueba', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-10');
+    orderId = seeded.orderId;
+
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-10',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS - 100, // no coincide con payments.amount_cents
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-10'))
+      .send({ type: 'payment', data: { id: 'mp-pay-10' } })
+      .expect(200);
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
+    expect(o.status).toBe('pending_payment');
+
+    const [p] = await dataSource.query(`select status from payments where order_id = $1`, [
+      orderId,
+    ]);
+    expect(p.status).toBe('pending');
+  });
+
+  it('Important 4: una notificación válida sin x-request-id también verifica', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-11');
+    orderId = seeded.orderId;
+
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-11',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-11', undefined)) // sin x-request-id
+      .send({ type: 'payment', data: { id: 'mp-pay-11' } })
+      .expect(200);
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
+    expect(o.status).toBe('pending_acceptance');
+  });
+
+  it('Important 5: una notificación de otro tipo (no "payment") se ignora y devuelve 200', async () => {
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mo-123'))
+      .send({ type: 'merchant_order', data: { id: 'mo-123' } })
+      .expect(200);
+
+    expect(getPayment).not.toHaveBeenCalled();
+  });
+
+  it('Important 5: un data.id que la API de Mercado Pago no puede resolver devuelve 200, no 500', async () => {
+    getPayment.mockRejectedValueOnce(new Error('Mercado Pago respondió 404 en /v1/payments/no-existe'));
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('no-existe'))
+      .send({ type: 'payment', data: { id: 'no-existe' } })
+      .expect(200);
+  });
+
+  it('Important 6: el sync encuentra un intento aprobado aunque el mp_payment_id guardado sea de uno rechazado', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-12');
+    orderId = seeded.orderId;
+
+    // Un webhook anterior ya guardó el intento rechazado.
+    await dataSource.query(
+      `update payments set status = 'rejected', mp_payment_id = 'mp-pay-12-rejected' where order_id = $1`,
+      [orderId],
+    );
+
+    // El cliente reintentó y Mercado Pago le asignó un id de pago distinto,
+    // que recién ahora se descubre vía `findPaymentByExternalReference`.
+    findPaymentByExternalReference.mockResolvedValue({
+      id: 'mp-pay-12-approved',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+    });
+
+    const res = await request(server)
+      .post(`/orders/${orderId}/payment/sync`)
+      .set(auth(customerToken));
+
+    expect(res.status).toBe(200);
+    expect(res.body).toMatchObject({ status: 'pending_acceptance', paymentStatus: 'approved' });
+    // Nunca debe usar `getPayment` con el id rechazado guardado: por eso
+    // este caso, antes del fix, se quedaba atascado para siempre.
+    expect(getPayment).not.toHaveBeenCalled();
+
+    const [p] = await dataSource.query(
+      `select status, mp_payment_id from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(p).toMatchObject({ status: 'approved', mp_payment_id: 'mp-pay-12-approved' });
   });
 });

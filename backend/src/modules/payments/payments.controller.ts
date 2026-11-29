@@ -3,6 +3,7 @@ import {
   Controller,
   Headers,
   HttpCode,
+  Logger,
   Param,
   Post,
   Query,
@@ -22,6 +23,9 @@ interface MercadoPagoWebhookBody {
   [key: string]: unknown;
 }
 
+/** Tipo de notificación de Mercado Pago que este controller sabe procesar. */
+const PAYMENT_NOTIFICATION_TYPE = 'payment';
+
 /**
  * `webhook` es público a propósito (sin `@UseGuards(RolesGuard)`, sin JWT):
  * Mercado Pago no tiene un token de este sistema, y pedirle uno sería
@@ -40,6 +44,7 @@ interface MercadoPagoWebhookBody {
 @Controller()
 export class PaymentsController {
   private readonly env = loadEnv();
+  private readonly logger = new Logger(PaymentsController.name);
 
   constructor(
     private readonly paymentsService: PaymentsService,
@@ -66,9 +71,26 @@ export class PaymentsController {
       throw new UnauthorizedException('Firma de Mercado Pago inválida');
     }
 
+    // Fix round 1, Important 5: filtrar temprano por tipo, DESPUÉS de
+    // verificar la firma (esa verificación sigue siendo lo primero de todo,
+    // invariante que no cambia) pero ANTES de llamar a `PaymentsService`/a
+    // la API de Mercado Pago. Mercado Pago manda notificaciones de otros
+    // tipos (`merchant_order`, etc.) a la misma URL; no hay nada que este
+    // módulo sepa reconciliar para esos tipos, así que se responde 200 sin
+    // tocar nada más.
+    const type = this.extractType(query ?? {}, body ?? {});
+    if (type !== PAYMENT_NOTIFICATION_TYPE) {
+      this.logger.log(
+        `Notificación de Mercado Pago de tipo "${type ?? '(sin tipo)'}" ignorada (no es "payment").`,
+      );
+      return { received: true };
+    }
+
     // Siempre 200 una vez que la firma es válida, incluso si no hay nada
     // que hacer (`data.id` ajeno, o el estado no cambió): un 500 acá hace
-    // que Mercado Pago reintente para siempre.
+    // que Mercado Pago reintente para siempre. `handleWebhookNotification`
+    // ya atrapa el caso de un `data.id` que no resuelve contra la API (otro
+    // caso de Important 5: no deja que esa excepción se convierta en 500).
     await this.paymentsService.handleWebhookNotification(dataId, body);
     return { received: true };
   }
@@ -109,5 +131,24 @@ export class PaymentsController {
       return fromBody;
     }
     return fromBody === undefined || fromBody === null ? '' : String(fromBody);
+  }
+
+  /**
+   * Mismo criterio que `extractDataId`: primero la query string
+   * (`?type=payment`, el formato real de Mercado Pago), y si no está ahí,
+   * el body (`{ type: 'payment' }`, el formato que usan los tests de este
+   * archivo). Fix round 1, Important 5.
+   */
+  private extractType(
+    query: Record<string, unknown>,
+    body: MercadoPagoWebhookBody,
+  ): string | undefined {
+    const fromQuery = query?.['type'];
+    if (typeof fromQuery === 'string' && fromQuery.length > 0) {
+      return fromQuery;
+    }
+
+    const fromBody = body?.type;
+    return typeof fromBody === 'string' ? fromBody : undefined;
   }
 }
