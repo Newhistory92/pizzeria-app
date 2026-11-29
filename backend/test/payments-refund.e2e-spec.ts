@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHmac } from 'crypto';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   FastifyAdapter,
@@ -33,6 +34,8 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
   let env: ReturnType<typeof loadEnv>;
 
   let refund: jest.Mock;
+  let getPayment: jest.Mock;
+  let findPaymentByExternalReference: jest.Mock;
 
   let customerId: string;
   let staffUserId: string;
@@ -201,6 +204,8 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
   beforeAll(async () => {
     env = loadEnv();
     refund = jest.fn();
+    getPayment = jest.fn();
+    findPaymentByExternalReference = jest.fn();
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
@@ -208,8 +213,8 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
       .overrideProvider(MERCADO_PAGO_CLIENT)
       .useValue({
         createPreference: jest.fn(),
-        getPayment: jest.fn(),
-        findPaymentByExternalReference: jest.fn(),
+        getPayment,
+        findPaymentByExternalReference,
         refund,
       })
       .compile();
@@ -261,10 +266,26 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
 
   beforeEach(() => {
     refund.mockReset();
+    getPayment.mockReset();
+    findPaymentByExternalReference.mockReset();
   });
+
+  /** Firma válida del webhook: mismo helper que `payments-webhook.e2e-spec.ts`. */
+  const firmaValida = (dataId: string): Record<string, string> => {
+    const ts = Math.floor(Date.now() / 1000).toString();
+    const manifest = `id:${dataId};request-id:req-1;ts:${ts};`;
+    const v1 = createHmac('sha256', env.MP_WEBHOOK_SECRET)
+      .update(manifest)
+      .digest('hex');
+    return { 'x-signature': `ts=${ts},v1=${v1}`, 'x-request-id': 'req-1' };
+  };
 
   afterAll(async () => {
     if (createdOrderIds.length > 0) {
+      await dataSource.query(
+        `delete from payment_events where payment_id in (select id from payments where order_id = any($1))`,
+        [createdOrderIds],
+      );
       await dataSource.query(
         `delete from refunds where payment_id in (select id from payments where order_id = any($1))`,
         [createdOrderIds],
@@ -636,5 +657,71 @@ describe('Reembolso al cancelar o rechazar un pedido pago (e2e)', () => {
       seeded.paymentId,
     ]);
     expect(p.status).toBe('refunded');
+  });
+
+  /**
+   * Final review, Important 1: el guard de monotonicidad de `reconcile`
+   * sólo protegía `approved`. Después de un reembolso real (vía la API, no
+   * seedeado), una reentrega del webhook que todavía ve el pago `approved`
+   * en Mercado Pago — o un sync del cliente — no puede volver a pisar
+   * `payments.status`.
+   */
+  it('un webhook o un sync que llega después del reembolso no pisa refunded', async () => {
+    const seeded = await seedPaidOrder({
+      status: OrderStatus.ACCEPTED,
+      mpPaymentId: 'mp-pay-11',
+      idempotencyKey: 'refund-k-11',
+    });
+
+    refund.mockResolvedValue({ id: 'mp-ref-11', status: 'approved' });
+    await request(server)
+      .post(`/admin/orders/${seeded.orderId}/cancel`)
+      .set(auth(adminToken))
+      .send({ reason: 'x' })
+      .expect(200);
+
+    const pagoAprobadoEnMp = {
+      id: 'mp-pay-11',
+      status: 'approved',
+      externalReference: seeded.orderId,
+      amountCents: TOTAL_CENTS,
+    };
+    getPayment.mockResolvedValue(pagoAprobadoEnMp);
+    findPaymentByExternalReference.mockResolvedValue(pagoAprobadoEnMp);
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-11'))
+      .send({ type: 'payment', data: { id: 'mp-pay-11' } })
+      .expect(200);
+    expect(getPayment).toHaveBeenCalledWith('mp-pay-11');
+
+    const [trasWebhook] = await dataSource.query(
+      `select status, mp_payment_id from payments where id = $1`,
+      [seeded.paymentId],
+    );
+    expect(trasWebhook).toMatchObject({ status: 'refunded', mp_payment_id: 'mp-pay-11' });
+
+    // La entrega igual queda registrada (auditoría), y procesada.
+    const eventos = await dataSource.query(
+      `select processed from payment_events where payment_id = $1`,
+      [seeded.paymentId],
+    );
+    expect(eventos).toEqual([{ processed: true }]);
+
+    const paymentsService = app.get(PaymentsService);
+    await expect(paymentsService.confirmFromProvider(seeded.orderId)).resolves.toBe(
+      PaymentStatus.REFUNDED,
+    );
+
+    const [trasSync] = await dataSource.query(`select status from payments where id = $1`, [
+      seeded.paymentId,
+    ]);
+    expect(trasSync.status).toBe('refunded');
+
+    const [o] = await dataSource.query(`select status from orders where id = $1`, [
+      seeded.orderId,
+    ]);
+    expect(o.status).toBe('cancelled');
   });
 });

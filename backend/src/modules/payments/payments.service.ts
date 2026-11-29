@@ -396,6 +396,15 @@ export class PaymentsService {
       return PaymentStatus.APPROVED;
     }
 
+    if (row.status === PaymentStatus.REFUNDED) {
+      // Final review, Important 1: un pago ya reembolsado es terminal — ni
+      // se vuelve a consultar a Mercado Pago ni se intenta mover el pedido
+      // (que ya quedó cancelado/rechazado en la misma transacción del
+      // reembolso). `reconcile` tiene el mismo guard, por si se llegara
+      // por otro camino.
+      return PaymentStatus.REFUNDED;
+    }
+
     const providerPayment = await this.mercadoPago.findPaymentByExternalReference(orderId);
 
     const result = await this.reconcile(orderId, providerPayment, null);
@@ -462,7 +471,8 @@ export class PaymentsService {
    *    `orders.payment_method`: Task 8 los fija juntos al crear el pedido, y
    *    son mutuamente consistentes por diseño; no hace falta un join a
    *    `orders` para chequear esto.)
-   * 2. **Monotonicidad** (Critical 1): si la fila YA está `approved`, no se
+   * 2. **Monotonicidad** (Critical 1; `refunded` sumado en el final review,
+   *    Important 1): si la fila YA está `approved` o `refunded`, no se
    *    vuelve a escribir sin importar qué diga la notificación — ni para un
    *    `data.id` distinto (un intento previo abandonado entregando tarde),
    *    ni para el mismo `data.id` reportando un estado "downstream" real
@@ -528,11 +538,16 @@ export class PaymentsService {
         return { paymentStatus: row.status };
       }
 
-      // 2. Monotonicidad: una fila ya `approved` nunca se vuelve a escribir
-      // desde este método, sin importar el `data.id` o el estado entrantes.
-      if (row.status === PaymentStatus.APPROVED) {
+      // 2. Monotonicidad: una fila ya `approved` o `refunded` nunca se
+      // vuelve a escribir desde este método, sin importar el `data.id` o el
+      // estado entrantes. `refunded` (final review, Important 1) es tan
+      // terminal como `approved`: lo escribe sólo `refundOrder` (Task 10),
+      // y sin este chequeo una reentrega tardía del webhook (o un sync del
+      // cliente) que viera el pago todavía `approved` en la API de Mercado
+      // Pago lo pisaba de vuelta a `approved`/`rejected`.
+      if (this.isTerminalPaymentStatus(row.status)) {
         await markEventProcessed();
-        return { paymentStatus: PaymentStatus.APPROVED };
+        return { paymentStatus: row.status };
       }
 
       const newStatus = this.mapProviderStatus(providerPayment.status);
@@ -616,6 +631,16 @@ export class PaymentsService {
         return PaymentStatus.PENDING;
       }
     }
+  }
+
+  /**
+   * Estados de `payments.status` que el webhook/sync nunca vuelve a
+   * escribir (guard de monotonicidad de `reconcile`): `approved` (plata ya
+   * cobrada, Task 9) y `refunded` (plata ya devuelta, Task 10; final
+   * review, Important 1).
+   */
+  private isTerminalPaymentStatus(status: PaymentStatus): boolean {
+    return status === PaymentStatus.APPROVED || status === PaymentStatus.REFUNDED;
   }
 
   /** Mismo patrón que `OrdersService.isUniqueViolation`/`CatalogService`. */
