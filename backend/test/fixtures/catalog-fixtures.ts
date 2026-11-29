@@ -30,6 +30,10 @@ export interface CatalogFixture {
     /** NO removible, receta de `conGrupoMinMax`. */
     queso: string;
   };
+  /** Nombres reales (con sufijo aleatorio) de los ingredientes que algún test compara literalmente. */
+  ingredientNames: {
+    cebolla: string;
+  };
   optionIds: {
     /** Grupo global "Extras"; precio cargado sólo en `individual`. */
     jamon: string;
@@ -57,8 +61,8 @@ const randomSuffix = (): string => Math.random().toString(36).slice(2, 10);
  * Crea un catálogo completo y realista para probar `PricingService` contra
  * la base real (ver `pricing.e2e-spec.ts`). Pensado para correr en paralelo
  * con el resto de los archivos de spec de Jest: todos los nombres llevan un
- * sufijo aleatorio (igual que `catalog-public.e2e-spec.ts`), salvo donde un
- * test necesita el nombre exacto de vuelta.
+ * sufijo aleatorio (igual que `catalog-public.e2e-spec.ts`), sin excepción;
+ * un test que necesita el nombre exacto de vuelta lo lee del propio fixture.
  *
  * Forma del fixture (qué representa cada pieza, para quien revise el diff
  * sin haber leído los `it`/`it.each` del brief uno por uno):
@@ -86,8 +90,8 @@ const randomSuffix = (): string => Math.random().toString(36).slice(2, 10);
  *   para ese tamaño".
  * - `cebolla`: ingrediente removible (`removable = true`) de la receta de
  *   `napolitana`, con `sizeId` nulo (aplica a cualquier tamaño). Su nombre
- *   se deja SIN sufijo porque el test de "quitar ingrediente" espera el
- *   `nameSnapshot` literal `'Cebolla'` de vuelta.
+ *   lleva sufijo como todos los demás; el test de "quitar ingrediente"
+ *   compara el `nameSnapshot` contra `ingredientNames.cebolla`.
  * - `queso`: ingrediente NO removible (`removable = false`) de la receta de
  *   `conGrupoMinMax`, usado para el caso de "ingrediente no removable".
  * - `jamon` / `jamonGrande`: dos opciones del grupo global "Extras"
@@ -236,9 +240,14 @@ export async function createCatalogFixture(
     ingredientIds.push(row.id);
     return row.id;
   };
-  // Nombre SIN sufijo: el test de "quitar ingrediente" espera el
-  // nameSnapshot literal 'Cebolla' de vuelta.
-  const cebollaId = await insertIngredient('Cebolla');
+  // CON sufijo, como todo el resto (final review, Important 6): antes iba
+  // pelado ('Cebolla') y chocaba con `dev-seed.ts`, que busca ingredientes
+  // POR NOMBRE — corriendo en otro worker de Jest a la vez, la semilla
+  // enganchaba la fila de este fixture (y después la cleanUp de acá abortaba
+  // por FK, o la semilla insertaba contra un id ya borrado). El test de
+  // "quitar ingrediente" compara contra `ingredientNames.cebolla`.
+  const cebollaName = `Cebolla pricing ${s}`;
+  const cebollaId = await insertIngredient(cebollaName);
   const quesoId = await insertIngredient(`Queso pricing ${s}`);
 
   const insertProductIngredient = async (
@@ -419,6 +428,7 @@ export async function createCatalogFixture(
       borrado: borradoId,
     },
     ingredientIds: { cebolla: cebollaId, queso: quesoId },
+    ingredientNames: { cebolla: cebollaName },
     optionIds: {
       jamon: jamonId,
       jamonGrande: jamonGrandeId,

@@ -182,7 +182,8 @@ describe('Motor de precios (e2e)', () => {
         kind: 'remove',
         optionId: null,
         ingredientId: cebolla,
-        nameSnapshot: 'Cebolla',
+        // El nombre real capturado del fixture (con sufijo), no un literal.
+        nameSnapshot: fixture.ingredientNames.cebolla,
         priceCents: 0,
       },
     ]);
