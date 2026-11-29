@@ -1,0 +1,113 @@
+import {
+  Body,
+  Controller,
+  Headers,
+  HttpCode,
+  Param,
+  Post,
+  Query,
+  Req,
+  UnauthorizedException,
+  UseGuards,
+} from '@nestjs/common';
+import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
+import { loadEnv } from '../../config/env';
+import { OrderDto, OrdersService } from '../orders/orders.service';
+import { verifyWebhookSignature } from './mercado-pago.signature';
+import { PaymentsService } from './payments.service';
+
+interface MercadoPagoWebhookBody {
+  type?: unknown;
+  data?: { id?: unknown };
+  [key: string]: unknown;
+}
+
+/**
+ * `webhook` es público a propósito (sin `@UseGuards(RolesGuard)`, sin JWT):
+ * Mercado Pago no tiene un token de este sistema, y pedirle uno sería
+ * autenticar con algo que no es nuestro. La autenticidad de la notificación
+ * se verifica con `verifyWebhookSignature` en su lugar — ANTES de leer
+ * cualquier otra cosa del body que no sea `data.id` (la clave de búsqueda),
+ * y antes de llamar a `PaymentsService`/a la API de Mercado Pago. El
+ * cuerpo de la notificación (incluido lo que diga `status`) nunca se usa
+ * para decidir nada: sólo `data.id` para saber QUÉ pago volver a mirar.
+ *
+ * `sync` SÍ exige `RolesGuard` (cualquier usuario autenticado): la
+ * ownership real la valida `OrdersService.findByIdFor` más abajo, con el
+ * mismo criterio que Task 5 (un pedido ajeno es un 404, nunca un 403 — no
+ * se le confirma a nadie que un id ajeno existe).
+ */
+@Controller()
+export class PaymentsController {
+  private readonly env = loadEnv();
+
+  constructor(
+    private readonly paymentsService: PaymentsService,
+    private readonly orders: OrdersService,
+  ) {}
+
+  @Post('payments/mercadopago/webhook')
+  @HttpCode(200)
+  async webhook(
+    @Query() query: Record<string, unknown>,
+    @Body() body: MercadoPagoWebhookBody,
+    @Headers('x-signature') signatureHeader: string | undefined,
+    @Headers('x-request-id') requestId: string | undefined,
+  ): Promise<{ received: true }> {
+    const dataId = this.extractDataId(query ?? {}, body ?? {});
+
+    const valid = verifyWebhookSignature({
+      dataId,
+      requestId,
+      signatureHeader,
+      secret: this.env.MP_WEBHOOK_SECRET,
+    });
+    if (!valid) {
+      throw new UnauthorizedException('Firma de Mercado Pago inválida');
+    }
+
+    // Siempre 200 una vez que la firma es válida, incluso si no hay nada
+    // que hacer (`data.id` ajeno, o el estado no cambió): un 500 acá hace
+    // que Mercado Pago reintente para siempre.
+    await this.paymentsService.handleWebhookNotification(dataId, body);
+    return { received: true };
+  }
+
+  @Post('orders/:id/payment/sync')
+  @HttpCode(200)
+  @UseGuards(RolesGuard)
+  async sync(
+    @Param('id') orderId: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<OrderDto> {
+    // Ownership ANTES de tocar nada: un pedido ajeno nunca llega a
+    // `confirmFromProvider` (ni a ninguna llamada a la API de MP).
+    await this.orders.findByIdFor(orderId, request.user);
+    await this.paymentsService.confirmFromProvider(orderId);
+    return this.orders.findByIdFor(orderId, request.user);
+  }
+
+  /**
+   * `data.id` sale primero de la query string (`?data.id=...`, el formato
+   * real de las notificaciones de Mercado Pago según su documentación) y,
+   * si no está ahí, del body (`{ data: { id: ... } }`, el formato que usan
+   * los tests de este archivo). Ver la nota de confianza en
+   * `mercado-pago.signature.ts`: no se pudo verificar cuál de los dos usa
+   * Mercado Pago en notificaciones reales desde este entorno.
+   */
+  private extractDataId(
+    query: Record<string, unknown>,
+    body: MercadoPagoWebhookBody,
+  ): string {
+    const fromQuery = query?.['data.id'];
+    if (typeof fromQuery === 'string' && fromQuery.length > 0) {
+      return fromQuery;
+    }
+
+    const fromBody = body?.data?.id;
+    if (typeof fromBody === 'string') {
+      return fromBody;
+    }
+    return fromBody === undefined || fromBody === null ? '' : String(fromBody);
+  }
+}
