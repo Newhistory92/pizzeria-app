@@ -67,12 +67,23 @@ export interface MercadoPagoPayment {
  * ya acá para fijar la forma exacta que ese task consume, sin tener que
  * retocar esta interfaz después.
  */
+export interface CreatePreferenceInput {
+  orderId: string;
+  totalCents: number;
+  description: string;
+  /**
+   * Final review, Critical 2: el MISMO instante que `orders.expires_at`.
+   * La preferencia deja de ser pagable cuando el pedido expira — sin esto,
+   * el link de Checkout Pro seguía cobrable indefinidamente después de que
+   * el job de expiración (Task 11) ya había movido el pedido a `expired`, y
+   * un pago aprobado más tarde quedaba como plata cobrada sin pedido que
+   * cocinar ni reembolso posible (`expired` no admite transición a nada).
+   */
+  expiresAt: Date;
+}
+
 export interface MercadoPagoClient {
-  createPreference(input: {
-    orderId: string;
-    totalCents: number;
-    description: string;
-  }): Promise<MercadoPagoPreference>;
+  createPreference(input: CreatePreferenceInput): Promise<MercadoPagoPreference>;
   getPayment(mpPaymentId: string): Promise<MercadoPagoPayment>;
   findPaymentByExternalReference(
     orderId: string,
@@ -85,6 +96,15 @@ export interface MercadoPagoClient {
 }
 
 const MERCADO_PAGO_API_BASE = 'https://api.mercadopago.com';
+
+/**
+ * Formato de fecha que documenta Checkout Pro para `expiration_date_*`
+ * (`yyyy-MM-dd'T'HH:mm:ss.SSS±HH:mm`, p. ej. `2026-11-29T12:00:00.000-03:00`):
+ * se manda en UTC con offset explícito `+00:00` en vez de la `Z` de
+ * `toISOString()`, para no depender de que Mercado Pago acepte la `Z`.
+ */
+export const toMercadoPagoDate = (date: Date): string =>
+  date.toISOString().replace(/Z$/, '+00:00');
 
 interface MercadoPagoPreferenceResponse {
   id: string;
@@ -121,15 +141,28 @@ interface MercadoPagoRefundResponse {
 export class MercadoPagoHttpClient implements MercadoPagoClient {
   private readonly env = loadEnv();
 
-  async createPreference(input: {
-    orderId: string;
-    totalCents: number;
-    description: string;
-  }): Promise<MercadoPagoPreference> {
+  /**
+   * Final review, Critical 2: la preferencia nace con vencimiento
+   * (`expires` + `expiration_date_from`/`expiration_date_to`, este último
+   * igual a `orders.expires_at`) y con `binary_mode: true`, que obliga a
+   * Mercado Pago a resolver cada pago al instante como aprobado o rechazado
+   * — nunca un `pending`/`in_process` de un medio lento (efectivo en
+   * ticket, transferencia) que se acredite horas después de que el pedido
+   * ya expiró. Lo que queda (un pago que arrancó dentro de la ventana y se
+   * aprobó justo después del corte) es el caso residual raro que el
+   * autocurado + log de `PaymentsService.attemptTransition` ya cubre.
+   */
+  async createPreference(
+    input: CreatePreferenceInput,
+  ): Promise<MercadoPagoPreference> {
     const backUrl = `${this.env.APP_DEEP_LINK_BASE}/${input.orderId}`;
     const response = await this.request('/checkout/preferences', {
       method: 'POST',
       body: JSON.stringify({
+        binary_mode: true,
+        expires: true,
+        expiration_date_from: toMercadoPagoDate(new Date()),
+        expiration_date_to: toMercadoPagoDate(input.expiresAt),
         items: [
           {
             title: input.description,

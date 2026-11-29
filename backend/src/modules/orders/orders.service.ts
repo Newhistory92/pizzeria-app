@@ -218,7 +218,11 @@ export class OrdersService {
           ? `now() + interval '30 minutes'`
           : 'null';
 
-        const [orderRow]: Array<{ id: string; created_at: Date }> =
+        const [orderRow]: Array<{
+          id: string;
+          created_at: Date;
+          expires_at: Date | null;
+        }> =
           await manager.query(
             `insert into orders (
                user_id, address_id, address_formatted_snapshot, address_reference_snapshot,
@@ -226,7 +230,7 @@ export class OrdersService {
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
                payment_method, idempotency_key, expires_at
              ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,${expiresAtSql})
-             returning id, created_at`,
+             returning id, created_at, expires_at`,
             [
               userId,
               address.id,
@@ -279,6 +283,10 @@ export class OrdersService {
               orderId: orderRow.id,
               totalCents: priced.totalCents,
               description: `Pedido ${orderRow.id}`,
+              // Final review, Critical 2: el link de pago vence en el MISMO
+              // instante que el pedido (el `expires_at` que Postgres acaba
+              // de calcular, no un segundo reloj en JS).
+              expiresAt: orderRow.expires_at!,
             });
           } catch {
             throw new MercadoPagoPreferenceError();

@@ -218,6 +218,31 @@ describe('Creación de pedido con Mercado Pago (e2e)', () => {
     expect(o.ventana).toMatchObject({ minutes: 30 });
   });
 
+  /**
+   * Final review, Critical 2: el link de pago tiene que vencer junto con el
+   * pedido. Se compara contra el `expires_at` REAL guardado en la base (no
+   * un "más o menos 30 minutos" calculado en el test).
+   */
+  it('la preferencia vence en el mismo instante que orders.expires_at', async () => {
+    createPreference.mockResolvedValue({ id: 'pref-exp', initPoint: 'https://mp/exp' });
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({ ...pedidoValido('mp-exp'), paymentMethod: 'mercadopago' });
+    expect(res.status).toBe(201);
+    createdOrderIds.push(res.body.id);
+
+    const [o] = await dataSource.query(
+      `select expires_at, created_at from orders where id = $1`,
+      [res.body.id],
+    );
+    expect(createPreference).toHaveBeenCalledTimes(1);
+    const [{ expiresAt }] = createPreference.mock.calls[0];
+    expect(expiresAt).toBeInstanceOf(Date);
+    expect(expiresAt.getTime()).toBe(new Date(o.expires_at).getTime());
+    expect(expiresAt.getTime() - new Date(o.created_at).getTime()).toBe(30 * 60 * 1000);
+  });
+
   it('si Mercado Pago falla, no queda ningún pedido a medio crear', async () => {
     createPreference.mockRejectedValue(new Error('MP caído'));
     const res = await request(server)
