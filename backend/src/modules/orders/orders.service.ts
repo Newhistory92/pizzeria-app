@@ -26,6 +26,7 @@ import { OrderStatus, PaymentMethod } from './entities/order.entity';
 import { UserRole } from '../auth/entities/user.entity';
 import { AccessTokenPayload } from '../../common/roles.guard';
 import { canTransition } from './order-state-machine';
+import { ZoneResolverService } from '../delivery/zone-resolver.service';
 
 /**
  * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
@@ -107,7 +108,6 @@ interface AddressForOrderRow {
   delivery_fee_cents: number;
   eta_min_minutes: number;
   eta_max_minutes: number;
-  zone_active: boolean;
 }
 
 /**
@@ -133,7 +133,8 @@ interface AddressForOrderRow {
  * transacción ya revertida y se devuelve el pedido original con 201, sin
  * tocar nada.
  *
- * Nota sobre `PricingService.priceOrder` y `storeHours.isOpenAt`/
+ * Nota sobre `PricingService.priceOrder`, `ZoneResolverService` (final
+ * review, Important 5) y `storeHours.isOpenAt`/
  * `storeSettingsRepo`: corren en su propia conexión del pool, fuera del
  * cliente transaccional que usa el resto de este método (`PricingService`
  * usa su propio `DataSource.query()` — no un `EntityManager` de
@@ -159,6 +160,7 @@ export class OrdersService {
     private readonly storeSettingsRepo: Repository<StoreSettings>,
     @Inject(MERCADO_PAGO_CLIENT)
     private readonly mercadoPago: MercadoPagoClient,
+    private readonly zoneResolver: ZoneResolverService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -738,29 +740,60 @@ export class OrdersService {
     }
   }
 
-  /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
+  /**
+   * Resuelve la dirección DEL USUARIO (nunca de otro) y la zona que la
+   * cubre HOY.
+   *
+   * Final review, Important 5: la zona se vuelve a resolver por punto
+   * (`ZoneResolverService.resolveZoneForPoint` con el lat/lng guardado de
+   * la dirección — el mismo resolver que usó `AddressesController` al
+   * guardarla), en vez de confiar en `addresses.delivery_zone_id`, que se
+   * fijó una sola vez al crear la dirección. Si el admin redibujó o achicó
+   * el polígono desde entonces, una dirección que hoy queda afuera de toda
+   * zona activa se rechaza igual que una cuya zona se desactivó; y si ahora
+   * cae en OTRA zona, se usan el id, el fee y la ETA de esa zona. El
+   * `addresses.delivery_zone_id` guardado no se toca (sigue siendo lo que
+   * se resolvió al crear la dirección); el pedido registra la zona real en
+   * su propio `orders.delivery_zone_id`.
+   */
   private async resolveAddress(
     manager: EntityManager,
     addressId: string,
     userId: string,
   ): Promise<AddressForOrderRow> {
-    const [row]: AddressForOrderRow[] = await manager.query(
-      `select a.id, a.formatted_address, a.reference_note, a.lat, a.lng, a.delivery_zone_id,
-              z.delivery_fee_cents, z.eta_min_minutes, z.eta_max_minutes, z.active as zone_active
+    const [row]: Array<{
+      id: string;
+      formatted_address: string;
+      reference_note: string | null;
+      lat: number;
+      lng: number;
+    }> = await manager.query(
+      `select a.id, a.formatted_address, a.reference_note, a.lat, a.lng
        from addresses a
-       join delivery_zones z on z.id = a.delivery_zone_id
        where a.id = $1 and a.user_id = $2`,
       [addressId, userId],
     );
     if (!row) {
       throw new NotFoundException(`Dirección ${addressId} no encontrada`);
     }
-    if (!row.zone_active) {
+
+    const zone = await this.zoneResolver.resolveZoneForPoint(
+      Number(row.lat),
+      Number(row.lng),
+    );
+    if (!zone) {
       throw new BadRequestException(
         'La dirección quedó fuera del área de reparto',
       );
     }
-    return row;
+
+    return {
+      ...row,
+      delivery_zone_id: zone.id,
+      delivery_fee_cents: Number(zone.deliveryFeeCents),
+      eta_min_minutes: zone.etaMinMinutes,
+      eta_max_minutes: zone.etaMaxMinutes,
+    };
   }
 
   /** Inserta `order_items` + `order_item_halves` + `order_item_modifiers` desde el output de `PricingService`. */

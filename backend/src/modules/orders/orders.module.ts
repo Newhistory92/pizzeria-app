@@ -1,5 +1,6 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { DeliveryModule } from '../delivery/delivery.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
@@ -13,10 +14,10 @@ import { OrdersService } from './orders.service';
  * `AuthModule` provee `RolesGuard` para `OrdersController`/
  * `OrdersAdminController` (Task 6, kanban de cocina); `PricingModule`
  * da `PricingService.priceOrder` (Task 2); `StoreModule` da
- * `StoreHoursService.isOpenAt` (plan 1). No se importa `DeliveryModule`:
- * `OrdersService` resuelve dirección/zona con SQL crudo directo a
- * `addresses`/`delivery_zones` (mismo patrón que `ZoneResolverService`),
- * sin depender de que `DeliveryModule` exporte nada.
+ * `StoreHoursService.isOpenAt` (plan 1). `DeliveryModule` da
+ * `ZoneResolverService` (final review, Important 5): `createOrder` vuelve a
+ * resolver la zona por el punto de la dirección en el momento del pedido,
+ * en vez de confiar en el `delivery_zone_id` guardado al crear la dirección.
  *
  * `MercadoPagoModule` (Task 8) da `MERCADO_PAGO_CLIENT`, que
  * `OrdersService` necesita para el camino de pago con Mercado Pago.
@@ -54,6 +55,7 @@ import { OrdersService } from './orders.service';
 @Module({
   imports: [
     AuthModule,
+    DeliveryModule,
     PricingModule,
     StoreModule,
     MercadoPagoModule,

@@ -15,5 +15,8 @@ import { ZonesController } from './zones.controller';
   imports: [TypeOrmModule.forFeature([DeliveryZone, Address]), AuthModule],
   controllers: [ZonesController, ZonesAdminController, AddressesController],
   providers: [ZoneResolverService],
+  // `OrdersModule` re-resuelve la zona por punto al crear cada pedido
+  // (final review, Important 5).
+  exports: [ZoneResolverService],
 })
 export class DeliveryModule {}

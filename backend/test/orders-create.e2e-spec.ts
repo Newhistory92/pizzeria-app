@@ -69,6 +69,8 @@ describe('Creación de pedido en efectivo (e2e)', () => {
 
   /** Pedidos creados por los tests, borrados scoped por id en `afterEach`. */
   const createdOrderIds: string[] = [];
+  /** Zonas extra creadas por tests puntuales; se desactivan en `afterEach` y se borran en `afterAll`. */
+  const extraZoneIds: string[] = [];
 
   const auth = (token: string): Record<string, string> => ({
     Authorization: `Bearer ${token}`,
@@ -175,9 +177,17 @@ describe('Creación de pedido en efectivo (e2e)', () => {
     // Varios tests mutan el fee/estado de la zona compartida para probar la
     // reconciliación de envío y el rechazo por zona inactiva: se deja como
     // al principio para que el orden de los tests no importe.
+    if (extraZoneIds.length > 0) {
+      await dataSource.query(
+        `update delivery_zones set active = false where id = any($1)`,
+        [extraZoneIds],
+      );
+    }
     await dataSource.query(
-      `update delivery_zones set delivery_fee_cents = $2, active = true where id = $1`,
-      [zoneId, DEFAULT_ZONE_FEE_CENTS],
+      `update delivery_zones
+       set delivery_fee_cents = $2, active = true, polygon = ST_SetSRID(ST_GeomFromText($3), 4326)
+       where id = $1`,
+      [zoneId, DEFAULT_ZONE_FEE_CENTS, SQUARE_C],
     );
 
     if (createdOrderIds.length > 0) {
@@ -198,8 +208,8 @@ describe('Creación de pedido en efectivo (e2e)', () => {
     await dataSource.query(`delete from addresses where id = any($1)`, [
       [addressId, direccionDeOtro],
     ]);
-    await dataSource.query(`delete from delivery_zones where id = $1`, [
-      zoneId,
+    await dataSource.query(`delete from delivery_zones where id = any($1)`, [
+      [zoneId, ...extraZoneIds],
     ]);
     await dataSource.query(`delete from users where id = any($1)`, [
       [customerId, otroUsuarioId],
@@ -369,6 +379,79 @@ describe('Creación de pedido en efectivo (e2e)', () => {
       .send(pedidoValido('k-8'));
     expect(res.status).toBe(400);
     expect(res.body.message).toMatch(/área de reparto/i);
+  });
+
+  /**
+   * Final review, Important 5: la zona se vuelve a resolver por el punto de
+   * la dirección al pedir, no se confía en el `delivery_zone_id` guardado
+   * cuando se creó la dirección. Los dos polígonos de abajo caen DENTRO del
+   * cuadrado propio de este archivo (`SQUARE_C`), así que no se superponen
+   * con ningún otro spec e2e corriendo en paralelo.
+   */
+  it('si la zona se redibujó y la dirección quedó afuera, no puede pedir', async () => {
+    // La zona sigue activa, pero ahora es un cuadradito en una esquina de
+    // SQUARE_C que ya no cubre TEST_POINT (-31.615, -68.615).
+    await dataSource.query(
+      `update delivery_zones
+       set polygon = ST_SetSRID(ST_GeomFromText($2), 4326)
+       where id = $1`,
+      [
+        zoneId,
+        'POLYGON((-68.620 -31.620, -68.620 -31.618, -68.618 -31.618, -68.618 -31.620, -68.620 -31.620))',
+      ],
+    );
+    const [{ zona_guardada }] = await dataSource.query(
+      `select delivery_zone_id as zona_guardada from addresses where id = $1`,
+      [addressId],
+    );
+    expect(zona_guardada).toBe(zoneId); // la dirección todavía apunta a la zona vieja
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send(pedidoValido('k-zona-1'));
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/área de reparto/i);
+    const filas = await dataSource.query(
+      `select id from orders where idempotency_key = 'k-zona-1'`,
+    );
+    expect(filas).toHaveLength(0);
+  });
+
+  it('si ahora la cubre OTRA zona, el pedido usa la zona, el envío y la ETA de hoy', async () => {
+    // La zona original con la que se guardó la dirección se desactiva, y
+    // una zona nueva (más barata y con otra ETA) cubre hoy el punto.
+    await dataSource.query(`update delivery_zones set active = false where id = $1`, [
+      zoneId,
+    ]);
+    const [nueva] = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro pedidos redibujada', ST_SetSRID(ST_GeomFromText($1), 4326), 120000, 20, 35, true)
+       returning id`,
+      [
+        'POLYGON((-68.6155 -31.6155, -68.6155 -31.6145, -68.6145 -31.6145, -68.6145 -31.6155, -68.6155 -31.6155))',
+      ],
+    );
+    extraZoneIds.push(nueva.id);
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      // El cliente vio el envío de la zona vieja (150000): la regla de
+      // siempre (min(cotizado, zona de hoy)) le cobra el de la zona nueva.
+      .send({ ...pedidoValido('k-zona-2'), quotedDeliveryFeeCents: 150000 });
+    expect(res.status).toBe(201);
+    createdOrderIds.push(res.body.id);
+    expect(res.body.deliveryFeeCents).toBe(120000);
+    expect(res.body).toMatchObject({ etaMinMinutes: 20, etaMaxMinutes: 35 });
+
+    const [o] = await dataSource.query(
+      `select delivery_zone_id from orders where id = $1`,
+      [res.body.id],
+    );
+    expect(o.delivery_zone_id).toBe(nueva.id);
   });
 
   it('la dirección de otro usuario no se puede usar', async () => {
