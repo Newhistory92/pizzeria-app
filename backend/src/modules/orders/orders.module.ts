@@ -2,11 +2,13 @@ import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { StoreModule } from '../store/store.module';
+import { OrdersAdminController } from './orders-admin.controller';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
 
 /**
- * `AuthModule` provee `RolesGuard` para `OrdersController`; `PricingModule`
+ * `AuthModule` provee `RolesGuard` para `OrdersController`/
+ * `OrdersAdminController` (Task 6, kanban de cocina); `PricingModule`
  * da `PricingService.priceOrder` (Task 2); `StoreModule` da
  * `StoreHoursService.isOpenAt` (plan 1). No se importa `DeliveryModule`:
  * `OrdersService` resuelve dirección/zona con SQL crudo directo a
@@ -23,7 +25,7 @@ import { OrdersService } from './orders.service';
  */
 @Module({
   imports: [AuthModule, PricingModule, StoreModule],
-  controllers: [OrdersController],
+  controllers: [OrdersController, OrdersAdminController],
   providers: [OrdersService],
   exports: [OrdersService],
 })

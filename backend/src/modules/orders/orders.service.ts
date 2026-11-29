@@ -19,6 +19,7 @@ import { PaymentStatus } from '../payments/entities/payment.entity';
 import { OrderStatus, PaymentMethod } from './entities/order.entity';
 import { UserRole } from '../auth/entities/user.entity';
 import { AccessTokenPayload } from '../../common/roles.guard';
+import { canTransition } from './order-state-machine';
 
 /** Código de error de Postgres para violación de unique constraint. */
 const UNIQUE_VIOLATION = '23505';
@@ -307,6 +308,87 @@ export class OrdersService {
       const { userId: _userId, ...dto } = order!;
       return dto;
     });
+  }
+
+  /**
+   * Cola de cocina para el kanban admin/staff (Task 6): todos los pedidos
+   * salvo los que todavía están esperando el pago (`pending_payment` no es
+   * trabajo de cocina todavía — ni siquiera se sabe si van a pagar), del más
+   * viejo al más nuevo (una cola, no un feed).
+   */
+  async findForKitchen(): Promise<OrderDto[]> {
+    const idRows: Array<{ id: string }> = await this.dataSource.query(
+      `select id from orders where status != $1 order by created_at asc`,
+      [OrderStatus.PENDING_PAYMENT],
+    );
+    const orders = await Promise.all(
+      idRows.map((row) => this.loadOrderDto(row.id)),
+    );
+    return orders.map((order) => {
+      const { userId: _userId, ...dto } = order!;
+      return dto;
+    });
+  }
+
+  /**
+   * Único camino por el que cambia `orders.status` en todo el código (Task
+   * 6: Task 9/10/11 llaman a este método en vez de tocar la columna). Corre
+   * en una transacción que:
+   *
+   * 1. Toma un row lock (`select ... for update`) sobre el pedido ANTES de
+   *    mirar su estado actual — necesario porque Task 11 va a tener una
+   *    corrida de un job de expiración contra el webhook de Mercado Pago
+   *    intentando mover el mismo pedido al mismo tiempo; sin este lock,
+   *    ambos podrían leer el mismo estado viejo y los dos pasar la
+   *    validación de `canTransition`, pisándose la escritura uno al otro.
+   * 2. Valida la transición con la máquina de estados pura
+   *    (`canTransition`); si no es válida, tira `ConflictException` (409)
+   *    ANTES de escribir nada — la fila vuelve exactamente como estaba
+   *    (ni `orders.status` ni `order_status_history` cambian) porque
+   *    lanzar dentro de `dataSource.transaction` hace rollback de todo,
+   *    incluido el lock tomado arriba.
+   * 3. Si es válida, actualiza `orders.status` e inserta la fila de
+   *    `order_status_history` en la misma transacción.
+   *
+   * `changedBy` es `null` cuando el cambio lo dispara el sistema (webhook
+   * de Mercado Pago o el job de expiración, Task 9/11) en vez de un
+   * admin/staff humano (Task 6, `OrdersAdminController`).
+   */
+  async transition(
+    orderId: string,
+    to: OrderStatus,
+    changedBy: string | null,
+  ): Promise<OrderDto> {
+    await this.dataSource.transaction(async (manager) => {
+      const [row]: Array<{ status: OrderStatus }> = await manager.query(
+        `select status from orders where id = $1 for update`,
+        [orderId],
+      );
+      if (!row) {
+        throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+      }
+      if (!canTransition(row.status, to)) {
+        throw new ConflictException(
+          `No se puede pasar de "${row.status}" a "${to}"`,
+        );
+      }
+
+      await manager.query(`update orders set status = $1 where id = $2`, [
+        to,
+        orderId,
+      ]);
+      await manager.query(
+        `insert into order_status_history (order_id, status, changed_by_user_id)
+         values ($1, $2, $3)`,
+        [orderId, to, changedBy],
+      );
+    });
+
+    // Fuera de la transacción (ya confirmada): `loadOrderDto` corre en su
+    // propia conexión del pool, mismo patrón que `findByIdFor`/`findForUser`.
+    const order = await this.loadOrderDto(orderId);
+    const { userId: _userId, ...dto } = order!;
+    return dto;
   }
 
   /** Resuelve la dirección DEL USUARIO (nunca de otro) y su zona activa. */
