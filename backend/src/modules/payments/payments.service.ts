@@ -1,4 +1,12 @@
-import { ConflictException, forwardRef, Inject, Injectable, Logger } from '@nestjs/common';
+import {
+  BadGatewayException,
+  ConflictException,
+  forwardRef,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { OrderStatus, PaymentMethod } from '../orders/entities/order.entity';
@@ -21,6 +29,27 @@ interface PaymentRow {
 interface ReconcileResult {
   /** Estado autoritativo de `payments` DESPUÉS de esta llamada a `reconcile` (haya escrito o no). */
   paymentStatus: PaymentStatus;
+}
+
+/**
+ * Señal interna para distinguir, en el `catch` de `refundOrder`, un fallo
+ * real de `MercadoPagoClient.refund` (red, 500, o un reembolso que Mercado
+ * Pago no aprueba) de `ConflictException`/`NotFoundException`, que deben
+ * seguir propagando tal cual. Mismo patrón que `MercadoPagoPreferenceError`
+ * en `orders.service.ts`: no se exporta, es un detalle de implementación de
+ * este archivo.
+ */
+class MercadoPagoRefundError extends Error {}
+
+/** Código de error de Postgres para violación de unique constraint. */
+const UNIQUE_VIOLATION = '23505';
+
+interface PaymentForRefundRow {
+  id: string;
+  status: PaymentStatus;
+  amountCents: number;
+  mpPaymentId: string | null;
+  provider: PaymentMethod;
 }
 
 /**
@@ -143,6 +172,136 @@ export class PaymentsService {
     );
     if (result?.paymentStatus === PaymentStatus.APPROVED) {
       await this.attemptTransition(providerPayment.externalReference);
+    }
+  }
+
+  /**
+   * Reembolso al cancelar/rechazar un pedido ya pago (Task 10). Lo llama
+   * `OrdersAdminController` (`cancel`/`reject`) SIEMPRE ANTES de
+   * `OrdersService.transition(..., CANCELLED | REJECTED, ...)`, nunca al
+   * revés: un pedido `cancelled`/`rejected` con la plata todavía en Mercado
+   * Pago es exactamente el anti-objetivo que el diseño entero de este
+   * módulo busca evitar. El controller decide SI corresponde llamar a este
+   * método (pedido de Mercado Pago con pago `approved`); este método no
+   * vuelve a mirar `orders.status` para nada, porque cancelar/rechazar es
+   * responsabilidad exclusiva de `OrdersService.transition`.
+   *
+   * Corre en una sola transacción:
+   *
+   * 1. `select ... for update` sobre la fila de `payments` del pedido —
+   *    mismo patrón de lock que `reconcile`/`OrdersService.transition`:
+   *    serializa dos llamadas concurrentes sobre el mismo pedido (dos
+   *    cancelaciones, o una cancelación y un rechazo corriendo a la vez)
+   *    una detrás de la otra, nunca en paralelo.
+   * 2. Si la fila ya está `refunded`, tira `ConflictException` (409) sin
+   *    tocar nada más — éste es el camino normal de "cancelar/rechazar dos
+   *    veces", porque la primera llamada ya deja `payments.status =
+   *    'refunded'`.
+   * 3. Inserta la fila de `refunds` con la clave determinística
+   *    `'refund:' + orderId` ANTES de llamar a Mercado Pago. Si por algún
+   *    motivo el lock de arriba no alcanzara a serializar dos intentos (dos
+   *    transacciones corriendo en conexiones distintas sobre una fila que
+   *    todavía no existe en la primera pasada), el `UNIQUE` de
+   *    `refunds.idempotency_key` (Task 3) es la segunda barrera: un `23505`
+   *    acá se trata como "ya se reembolsó" ⇒ 409, nunca un 500 — mismo
+   *    patrón que `orders.idempotency_key` en `OrdersService.createOrder`.
+   * 4. Llama a `MercadoPagoClient.refund` con ESE MISMO valor como
+   *    `X-Idempotency-Key`, así un reintento de Mercado Pago (si lo hubiera)
+   *    devuelve el mismo reembolso en vez de crear uno nuevo del lado de
+   *    ellos.
+   * 5. Sólo si Mercado Pago responde `approved` se pasa `payments.status` a
+   *    `refunded` y `refunds.status` a `approved`. Cualquier otra respuesta
+   *    (`pending`/`rejected`) o que la llamada tire (red, 500, lo que sea)
+   *    hace rollback de TODA la transacción (incluida la fila de `refunds`
+   *    recién insertada) y termina en `BadGatewayException` (502): el
+   *    pedido no puede quedar cancelado/rechazado con la plata todavía sin
+   *    confirmar de vuelta en Mercado Pago.
+   */
+  async refundOrder(
+    orderId: string,
+    reason: string,
+    createdBy: string | null,
+  ): Promise<void> {
+    const idempotencyKey = `refund:${orderId}`;
+
+    try {
+      await this.dataSource.transaction(async (manager) => {
+        const [payment]: PaymentForRefundRow[] = await manager.query(
+          `select id, status, amount_cents as "amountCents", mp_payment_id as "mpPaymentId", provider
+           from payments where order_id = $1 for update`,
+          [orderId],
+        );
+        if (!payment) {
+          throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+        }
+        if (payment.provider !== PaymentMethod.MERCADOPAGO) {
+          // Defensivo: `OrdersAdminController` ya filtra por
+          // `paymentMethod`/`paymentStatus` del pedido antes de llamar acá,
+          // pero este método no confía ciegamente en eso — un pedido en
+          // efectivo nunca debería llegar hasta acá.
+          throw new ConflictException(
+            `El pago del pedido ${orderId} no es de Mercado Pago`,
+          );
+        }
+        if (payment.status === PaymentStatus.REFUNDED) {
+          throw new ConflictException(
+            `El pago del pedido ${orderId} ya fue reembolsado`,
+          );
+        }
+
+        const [refundRow]: Array<{ id: string }> = await manager.query(
+          `insert into refunds (payment_id, amount_cents, reason, status, idempotency_key, created_by)
+           values ($1, $2, $3, $4, $5, $6)
+           returning id`,
+          [
+            payment.id,
+            payment.amountCents,
+            reason,
+            PaymentStatus.PENDING,
+            idempotencyKey,
+            createdBy,
+          ],
+        );
+
+        let mpResult: { id: string; status: 'approved' | 'pending' | 'rejected' };
+        try {
+          mpResult = await this.mercadoPago.refund({
+            mpPaymentId: payment.mpPaymentId!,
+            amountCents: payment.amountCents,
+            idempotencyKey,
+          });
+        } catch {
+          throw new MercadoPagoRefundError();
+        }
+
+        if (mpResult.status !== 'approved') {
+          // `pending`/`rejected`: la plata no volvió (todavía, o nunca).
+          // Tratarlo igual que una falla de red: rollback completo, el
+          // pedido se queda exactamente como estaba.
+          throw new MercadoPagoRefundError();
+        }
+
+        await manager.query(
+          `update refunds set mp_refund_id = $1, status = $2 where id = $3`,
+          [mpResult.id, PaymentStatus.APPROVED, refundRow.id],
+        );
+        await manager.query(`update payments set status = $1 where id = $2`, [
+          PaymentStatus.REFUNDED,
+          payment.id,
+        ]);
+      });
+    } catch (error) {
+      if (error instanceof MercadoPagoRefundError) {
+        throw new BadGatewayException(
+          `No se pudo reembolsar el pago del pedido ${orderId} en Mercado Pago`,
+        );
+      }
+      if (this.isUniqueViolation(error)) {
+        throw new ConflictException(
+          `El pago del pedido ${orderId} ya fue reembolsado`,
+        );
+      }
+      throw error;
     }
   }
 
@@ -405,5 +564,13 @@ export class PaymentsService {
         return PaymentStatus.PENDING;
       }
     }
+  }
+
+  /** Mismo patrón que `OrdersService.isUniqueViolation`/`CatalogService`. */
+  private isUniqueViolation(error: unknown): boolean {
+    const code =
+      (error as { code?: string; driverError?: { code?: string } })
+        ?.driverError?.code ?? (error as { code?: string })?.code;
+    return code === UNIQUE_VIOLATION;
   }
 }

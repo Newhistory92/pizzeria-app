@@ -10,19 +10,17 @@ import { PaymentsService } from './payments.service';
  * `mercado-pago.module.ts`): `PaymentsService` necesita
  * `OrdersService.transition`/`findByIdFor` para mover el pedido a cocina
  * cuando el pago se confirma, así que este módulo importa `OrdersModule`.
- * Pero desde Task 10, `OrdersModule` va a necesitar importar
- * `PaymentsModule` de vuelta (el admin de pedidos reembolsa al
- * cancelar/rechazar) — eso cierra un ciclo real entre ambos dominios, no es
- * un error de diseño.
+ * Desde Task 10, `OrdersModule` importa `PaymentsModule` de vuelta (el
+ * admin de pedidos reembolsa al cancelar/rechazar un pedido ya pago) — eso
+ * cierra un ciclo real entre ambos dominios, no es un error de diseño.
  *
  * NestJS exige `forwardRef()` en LOS DOS extremos de un ciclo de módulos, o
- * no alcanza con arreglarlo de un solo lado: por eso este import ya usa
- * `forwardRef(() => OrdersModule)` desde ESTE task, aunque `OrdersModule`
- * todavía no importe `PaymentsModule` de vuelta (eso lo agrega Task 10). Si
- * se esperara a Task 10 para agregar el `forwardRef` de este lado, Task 10
- * se encontraría con el ciclo ya cerrado de un lado sin `forwardRef` y
- * tendría que volver a tocar este archivo. El `@Inject(forwardRef(() =>
- * OrdersService))` del lado de la clase vive en `payments.service.ts`.
+ * no alcanza con arreglarlo de un solo lado: por eso este import ya usaba
+ * `forwardRef(() => OrdersModule)` desde Task 9, antes incluso de que
+ * `OrdersModule` importara `PaymentsModule` de vuelta (eso lo agregó Task
+ * 10, en `orders.module.ts`, con el mismo `forwardRef` del lado recíproco).
+ * El `@Inject(forwardRef(() => OrdersService))` del lado de la clase vive
+ * en `payments.service.ts`.
  *
  * `AuthModule` da `RolesGuard` (y lo que ese guard necesita,
  * `StaffWhitelistService`) para `POST /orders/:id/payment/sync`, mismo

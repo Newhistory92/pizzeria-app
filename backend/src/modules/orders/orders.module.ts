@@ -1,6 +1,7 @@
-import { Module } from '@nestjs/common';
+import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
+import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
 import { StoreModule } from '../store/store.module';
 import { OrdersAdminController } from './orders-admin.controller';
@@ -17,13 +18,23 @@ import { OrdersService } from './orders.service';
  * sin depender de que `DeliveryModule` exporte nada.
  *
  * `MercadoPagoModule` (Task 8) da `MERCADO_PAGO_CLIENT`, que
- * `OrdersService` necesita para el camino de pago con Mercado Pago. Se
- * importa ESE módulo chico, nunca `PaymentsModule` (que todavía no existe
- * como dependencia real — Task 9 lo crea): `PaymentsService` va a
- * necesitar `OrdersService.transition` más adelante, así que si
- * `OrdersModule` importara `PaymentsModule` acá se cerraría un ciclo real
- * entre ambos módulos. Ver la "Decisión de wiring" en
- * `mercado-pago.module.ts`.
+ * `OrdersService` necesita para el camino de pago con Mercado Pago.
+ *
+ * `PaymentsModule` (Task 10, cierra el ciclo que la "Decisión de wiring" de
+ * `payments.module.ts` dejó anunciado desde Task 9): `OrdersAdminController`
+ * necesita `PaymentsService.refundOrder` para reembolsar al cancelar/
+ * rechazar un pedido ya pago. `PaymentsModule` ya importa `OrdersModule`
+ * con `forwardRef` desde Task 9 (`PaymentsService` necesita
+ * `OrdersService.transition`/`findByIdFor`); este import, con el mismo
+ * `forwardRef`, es el lado recíproco que NestJS exige para resolver un
+ * ciclo real entre dos módulos — no alcanza con arreglarlo de un solo lado.
+ * `OrdersAdminController` inyecta `PaymentsService` SIN `forwardRef` en su
+ * constructor: el `forwardRef` en la clase sólo hace falta donde el ciclo
+ * de CLASES se cierra (`OrdersService` ↔ `PaymentsService`, si en algún
+ * lugar se inyectaran entre sí), y acá eso nunca pasa a propósito —
+ * `OrdersService` nunca inyecta `PaymentsService`, ni al revés; la
+ * orquestación ("reembolsar antes de transicionar") vive en el controller.
+ * Ver la "Decisión de wiring" del plan de Task 10 para el detalle completo.
  *
  * No se declara `TypeOrmModule.forFeature([StoreSettings])` acá: `StoreModule`
  * ya re-exporta su propio `TypeOrmModule` (que registró `StoreSettings` y
@@ -34,7 +45,13 @@ import { OrdersService } from './orders.service';
  * crudo.
  */
 @Module({
-  imports: [AuthModule, PricingModule, StoreModule, MercadoPagoModule],
+  imports: [
+    AuthModule,
+    PricingModule,
+    StoreModule,
+    MercadoPagoModule,
+    forwardRef(() => PaymentsModule),
+  ],
   controllers: [OrdersController, OrdersAdminController],
   providers: [OrdersService],
   exports: [OrdersService],

@@ -1,8 +1,10 @@
 import {
   Body,
   Controller,
+  forwardRef,
   Headers,
   HttpCode,
+  Inject,
   Logger,
   Param,
   Post,
@@ -40,6 +42,23 @@ const PAYMENT_NOTIFICATION_TYPE = 'payment';
  * ownership real la valida `OrdersService.findByIdFor` más abajo, con el
  * mismo criterio que Task 5 (un pedido ajeno es un 404, nunca un 403 — no
  * se le confirma a nadie que un id ajeno existe).
+ *
+ * `OrdersService` se inyecta con `forwardRef` (fix defensivo de Task 10,
+ * sobre un hallazgo del review de Task 9): este controller vive dentro de
+ * `PaymentsModule`, que desde Task 10 participa de un ciclo REAL con
+ * `OrdersModule` (`forwardRef(() => OrdersModule)` en
+ * `payments.module.ts`, recíproco de `forwardRef(() => PaymentsModule)` en
+ * `orders.module.ts`) — antes de Task 10 ese ciclo no existía todavía
+ * (`OrdersModule` no importaba `PaymentsModule` de vuelta), así que esta
+ * inyección venía funcionando sin `forwardRef` sin que nada la pusiera a
+ * prueba. Verificado en este task: con el ciclo ya cerrado de los dos
+ * lados, `OrdersService` resuelve igual de bien con o sin `forwardRef` acá
+ * (la suite completa, incluidos los tests de `sync` que dependen de
+ * `this.orders.findByIdFor`, sigue en verde) — pero se deja el
+ * `forwardRef` de todos modos porque es el mismo patrón, de bajo riesgo,
+ * que ya usa `PaymentsService` para esta misma dependencia, y documenta la
+ * intención en vez de depender de un orden de instanciación que no está
+ * garantizado por Nest.
  */
 @Controller()
 export class PaymentsController {
@@ -48,6 +67,7 @@ export class PaymentsController {
 
   constructor(
     private readonly paymentsService: PaymentsService,
+    @Inject(forwardRef(() => OrdersService))
     private readonly orders: OrdersService,
   ) {}
 
