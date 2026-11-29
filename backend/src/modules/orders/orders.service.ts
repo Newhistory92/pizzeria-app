@@ -1,6 +1,8 @@
 import {
+  BadGatewayException,
   BadRequestException,
   ConflictException,
+  Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -16,10 +18,22 @@ import {
 import { STORE_SETTINGS_ID, StoreHoursService } from '../store/store-hours.service';
 import { StoreSettings } from '../store/entities/store-settings.entity';
 import { PaymentStatus } from '../payments/entities/payment.entity';
+import {
+  MERCADO_PAGO_CLIENT,
+  MercadoPagoClient,
+} from '../payments/mercado-pago.client';
 import { OrderStatus, PaymentMethod } from './entities/order.entity';
 import { UserRole } from '../auth/entities/user.entity';
 import { AccessTokenPayload } from '../../common/roles.guard';
 import { canTransition } from './order-state-machine';
+
+/**
+ * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
+ * `MercadoPagoClient.createPreference` (⇒ 502) de cualquier otro error que
+ * burbujee desde la transacción. No se exporta: es un detalle de
+ * implementación de este archivo.
+ */
+class MercadoPagoPreferenceError extends Error {}
 
 /** Código de error de Postgres para violación de unique constraint. */
 const UNIQUE_VIOLATION = '23505';
@@ -66,12 +80,19 @@ interface AddressForOrderRow {
 }
 
 /**
- * Creación y lectura de pedidos. `createOrder` es el camino de efectivo
- * (Mercado Pago es Task 8): resuelve la dirección del usuario, valida que el
- * local esté abierto y tomando pedidos, cotiza con `PricingService` (nunca
- * confía en un precio mandado por el cliente), valida el mínimo de compra, y
- * si todo pasa, inserta el pedido completo (pedido + ítems + mitades +
- * modificadores + primera fila de historial + pago) en una sola transacción.
+ * Creación y lectura de pedidos. `createOrder` resuelve la dirección del
+ * usuario, valida que el local esté abierto y tomando pedidos, cotiza con
+ * `PricingService` (nunca confía en un precio mandado por el cliente),
+ * valida el mínimo de compra, y si todo pasa, inserta el pedido completo
+ * (pedido + ítems + mitades + modificadores + primera fila de historial +
+ * pago) en una sola transacción.
+ *
+ * Camino de Mercado Pago (Task 8): el pedido queda en `pending_payment` con
+ * `expires_at` a 30 minutos, y la preferencia de Checkout Pro
+ * (`MercadoPagoClient.createPreference`) se pide DENTRO de esa misma
+ * transacción — si Mercado Pago falla, se revierte todo lo insertado (no
+ * queda ningún pedido a medio crear) y se responde `BadGatewayException`
+ * (502). `cashChangeForCents` no aplica a este camino (400 si se manda).
  *
  * Idempotencia: `orders.idempotency_key` tiene un `UNIQUE`. Una segunda
  * llamada con la misma clave hace que el `insert into orders` viole esa
@@ -105,15 +126,18 @@ export class OrdersService {
     private readonly storeHours: StoreHoursService,
     @InjectRepository(StoreSettings)
     private readonly storeSettingsRepo: Repository<StoreSettings>,
+    @Inject(MERCADO_PAGO_CLIENT)
+    private readonly mercadoPago: MercadoPagoClient,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
-    if (input.paymentMethod !== PaymentMethod.CASH) {
-      // Mercado Pago es Task 8: este servicio todavía no sabe generar un
-      // `checkoutUrl`, así que cualquier otro método se rechaza acá en vez
-      // de dejarlo pasar a medio implementar.
+    const isMercadoPago = input.paymentMethod === PaymentMethod.MERCADOPAGO;
+
+    if (isMercadoPago && input.cashChangeForCents !== undefined) {
+      // `cashChangeForCents` sólo tiene sentido si hay plata física de por
+      // medio: un pedido de Mercado Pago se cobra online, nunca con vuelto.
       throw new BadRequestException(
-        'Este método de pago todavía no está disponible',
+        'cashChangeForCents sólo aplica a pedidos en efectivo',
       );
     }
 
@@ -167,7 +191,7 @@ export class OrdersService {
         }
 
         let cashChangeForCents: number | null = null;
-        if (input.cashChangeForCents !== undefined) {
+        if (!isMercadoPago && input.cashChangeForCents !== undefined) {
           if (input.cashChangeForCents < priced.totalCents) {
             throw new BadRequestException(
               'El vuelto debe ser mayor o igual al total del pedido',
@@ -176,6 +200,24 @@ export class OrdersService {
           cashChangeForCents = input.cashChangeForCents;
         }
 
+        const status = isMercadoPago
+          ? OrderStatus.PENDING_PAYMENT
+          : OrderStatus.PENDING_ACCEPTANCE;
+
+        // `expires_at` sólo aplica al camino de Mercado Pago (esperando el
+        // webhook, Task 9/11): un pedido en efectivo nunca expira. La
+        // expresión SQL va embebida en el texto del query (no como
+        // parámetro): es uno de dos literales fijos, nunca interpolación de
+        // un valor externo. Usa `now()` (no un timestamp calculado en JS)
+        // para que quede sobre la MISMA marca de tiempo que el default de
+        // `created_at` — dentro de una transacción, `now()` es estable
+        // (devuelve el inicio de la transacción) así que ambas columnas
+        // terminan separadas por EXACTAMENTE 30 minutos, sin el drift de
+        // microsegundos que tendría comparar dos relojes JS/SQL distintos.
+        const expiresAtSql = isMercadoPago
+          ? `now() + interval '30 minutes'`
+          : 'null';
+
         const [orderRow]: Array<{ id: string; created_at: Date }> =
           await manager.query(
             `insert into orders (
@@ -183,7 +225,7 @@ export class OrdersService {
                address_lat, address_lng, delivery_zone_id, eta_min_minutes, eta_max_minutes,
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
                payment_method, idempotency_key, expires_at
-             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,${expiresAtSql})
              returning id, created_at`,
             [
               userId,
@@ -195,16 +237,13 @@ export class OrdersService {
               address.delivery_zone_id,
               address.eta_min_minutes,
               address.eta_max_minutes,
-              OrderStatus.PENDING_ACCEPTANCE,
+              status,
               priced.subtotalCents,
               deliveryFeeCents,
               priced.discountTotalCents,
               priced.totalCents,
               input.paymentMethod,
               input.idempotencyKey,
-              // `expires_at` queda null: sólo expiran los `pending_payment`
-              // de Mercado Pago (Task 11), no los pedidos en efectivo.
-              null,
             ],
           );
 
@@ -213,7 +252,7 @@ export class OrdersService {
         await manager.query(
           `insert into order_status_history (order_id, status, changed_by_user_id)
            values ($1, $2, null)`,
-          [orderRow.id, OrderStatus.PENDING_ACCEPTANCE],
+          [orderRow.id, status],
         );
 
         await manager.query(
@@ -229,9 +268,27 @@ export class OrdersService {
           ],
         );
 
+        // La preferencia se pide DENTRO de la transacción: si Mercado Pago
+        // falla, lanzar acá revierte todo lo insertado arriba (pedido,
+        // ítems, historial, pago) en vez de dejar un pedido a medio crear.
+        let checkoutUrl: string | undefined;
+        if (isMercadoPago) {
+          let preference;
+          try {
+            preference = await this.mercadoPago.createPreference({
+              orderId: orderRow.id,
+              totalCents: priced.totalCents,
+              description: `Pedido ${orderRow.id}`,
+            });
+          } catch {
+            throw new MercadoPagoPreferenceError();
+          }
+          checkoutUrl = preference.initPoint;
+        }
+
         return {
           id: orderRow.id,
-          status: OrderStatus.PENDING_ACCEPTANCE,
+          status,
           paymentMethod: input.paymentMethod,
           paymentStatus: PaymentStatus.PENDING,
           subtotalCents: priced.subtotalCents,
@@ -246,9 +303,15 @@ export class OrdersService {
           },
           items: priced.items,
           createdAt: orderRow.created_at.toISOString(),
+          ...(checkoutUrl !== undefined ? { checkoutUrl } : {}),
         };
       });
     } catch (error) {
+      if (error instanceof MercadoPagoPreferenceError) {
+        throw new BadGatewayException(
+          'No se pudo generar la preferencia de pago en Mercado Pago',
+        );
+      }
       if (this.isUniqueViolation(error)) {
         const existing = await this.findOrderDtoByIdempotencyKey(
           input.idempotencyKey,

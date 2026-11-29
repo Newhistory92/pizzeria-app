@@ -1,0 +1,183 @@
+import { Injectable } from '@nestjs/common';
+import { loadEnv } from '../../config/env';
+
+/**
+ * Token de inyección del cliente de Mercado Pago. Mismo patrón que
+ * `GOOGLE_OAUTH_CLIENT` (ver `auth.service.ts`/`auth.module.ts`): se expone
+ * como provider separado para que los tests e2e puedan reemplazarlo con un
+ * stub vía `overrideProvider(MERCADO_PAGO_CLIENT)` y así controlar
+ * `createPreference`/`getPayment`/etc. sin llamadas reales a la API de
+ * Mercado Pago.
+ */
+export const MERCADO_PAGO_CLIENT = 'MERCADO_PAGO_CLIENT';
+
+export interface MercadoPagoPreference {
+  id: string;
+  initPoint: string;
+}
+
+export interface MercadoPagoPayment {
+  id: string;
+  status: 'pending' | 'approved' | 'rejected' | 'refunded' | 'cancelled';
+  externalReference: string;
+  amountCents: number;
+}
+
+/**
+ * Puerto hacia Mercado Pago. `OrdersService` (Task 8) usa `createPreference`;
+ * `PaymentsService` (Task 9/10) va a usar las otras tres — se declaran todas
+ * ya acá para fijar la forma exacta que ese task consume, sin tener que
+ * retocar esta interfaz después.
+ */
+export interface MercadoPagoClient {
+  createPreference(input: {
+    orderId: string;
+    totalCents: number;
+    description: string;
+  }): Promise<MercadoPagoPreference>;
+  getPayment(mpPaymentId: string): Promise<MercadoPagoPayment>;
+  findPaymentByExternalReference(
+    orderId: string,
+  ): Promise<MercadoPagoPayment | null>;
+  refund(input: {
+    mpPaymentId: string;
+    amountCents: number;
+    idempotencyKey: string;
+  }): Promise<{ id: string; status: 'approved' | 'pending' | 'rejected' }>;
+}
+
+const MERCADO_PAGO_API_BASE = 'https://api.mercadopago.com';
+
+interface MercadoPagoPreferenceResponse {
+  id: string;
+  init_point: string;
+}
+
+interface MercadoPagoPaymentResponse {
+  id: number;
+  status: MercadoPagoPayment['status'];
+  external_reference: string;
+  transaction_amount: number;
+}
+
+interface MercadoPagoPaymentSearchResponse {
+  results: MercadoPagoPaymentResponse[];
+}
+
+interface MercadoPagoRefundResponse {
+  id: number;
+  status: 'approved' | 'pending' | 'rejected';
+}
+
+/**
+ * Implementación real sobre `fetch` nativo, sin el SDK de Mercado Pago: la
+ * superficie que se necesita son cuatro llamadas, y el `X-Idempotency-Key`
+ * del reembolso (Task 10) tiene que quedar explícito y auditable en el
+ * código de este archivo en vez de escondido dentro de un SDK de terceros.
+ *
+ * Mercado Pago factura en unidades (pesos), no en centavos: la conversión
+ * `/ 100` (y la inversa `* 100` al leer montos de vuelta) vive sólo acá, el
+ * resto de la app siempre trabaja en centavos.
+ */
+@Injectable()
+export class MercadoPagoHttpClient implements MercadoPagoClient {
+  private readonly env = loadEnv();
+
+  async createPreference(input: {
+    orderId: string;
+    totalCents: number;
+    description: string;
+  }): Promise<MercadoPagoPreference> {
+    const backUrl = `${this.env.APP_DEEP_LINK_BASE}/${input.orderId}`;
+    const response = await this.request('/checkout/preferences', {
+      method: 'POST',
+      body: JSON.stringify({
+        items: [
+          {
+            title: input.description,
+            quantity: 1,
+            unit_price: input.totalCents / 100,
+          },
+        ],
+        external_reference: input.orderId,
+        notification_url: `${this.env.PUBLIC_BASE_URL}/payments/mercadopago/webhook`,
+        back_urls: {
+          success: backUrl,
+          pending: backUrl,
+          failure: backUrl,
+        },
+      }),
+    });
+    const data = (await response.json()) as MercadoPagoPreferenceResponse;
+    return { id: data.id, initPoint: data.init_point };
+  }
+
+  async getPayment(mpPaymentId: string): Promise<MercadoPagoPayment> {
+    const response = await this.request(`/v1/payments/${mpPaymentId}`, {
+      method: 'GET',
+    });
+    const data = (await response.json()) as MercadoPagoPaymentResponse;
+    return this.toMercadoPagoPayment(data);
+  }
+
+  async findPaymentByExternalReference(
+    orderId: string,
+  ): Promise<MercadoPagoPayment | null> {
+    const response = await this.request(
+      `/v1/payments/search?external_reference=${encodeURIComponent(orderId)}`,
+      { method: 'GET' },
+    );
+    const data = (await response.json()) as MercadoPagoPaymentSearchResponse;
+    const [first] = data.results;
+    return first ? this.toMercadoPagoPayment(first) : null;
+  }
+
+  async refund(input: {
+    mpPaymentId: string;
+    amountCents: number;
+    idempotencyKey: string;
+  }): Promise<{ id: string; status: 'approved' | 'pending' | 'rejected' }> {
+    const response = await this.request(
+      `/v1/payments/${input.mpPaymentId}/refunds`,
+      {
+        method: 'POST',
+        headers: { 'X-Idempotency-Key': input.idempotencyKey },
+        body: JSON.stringify({ amount: input.amountCents / 100 }),
+      },
+    );
+    const data = (await response.json()) as MercadoPagoRefundResponse;
+    return { id: String(data.id), status: data.status };
+  }
+
+  private toMercadoPagoPayment(
+    data: MercadoPagoPaymentResponse,
+  ): MercadoPagoPayment {
+    return {
+      id: String(data.id),
+      status: data.status,
+      externalReference: data.external_reference,
+      amountCents: Math.round(data.transaction_amount * 100),
+    };
+  }
+
+  private async request(
+    path: string,
+    init: { method: string; body?: string; headers?: Record<string, string> },
+  ): Promise<Response> {
+    const response = await fetch(`${MERCADO_PAGO_API_BASE}${path}`, {
+      method: init.method,
+      body: init.body,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.env.MP_ACCESS_TOKEN}`,
+        ...init.headers,
+      },
+    });
+    if (!response.ok) {
+      throw new Error(
+        `Mercado Pago respondió ${response.status} en ${path}`,
+      );
+    }
+    return response;
+  }
+}
