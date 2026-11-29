@@ -13,7 +13,10 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 import { PaymentStatus } from '../src/modules/payments/entities/payment.entity';
-import { MERCADO_PAGO_CLIENT } from '../src/modules/payments/mercado-pago.client';
+import {
+  MERCADO_PAGO_CLIENT,
+  MercadoPagoNotFoundError,
+} from '../src/modules/payments/mercado-pago.client';
 
 /**
  * Cuadrado propio de este archivo (mismo motivo que el resto de los specs
@@ -531,14 +534,38 @@ describe('Webhook y confirmación de pago (e2e)', () => {
     expect(getPayment).not.toHaveBeenCalled();
   });
 
-  it('Important 5: un data.id que la API de Mercado Pago no puede resolver devuelve 200, no 500', async () => {
-    getPayment.mockRejectedValueOnce(new Error('Mercado Pago respondió 404 en /v1/payments/no-existe'));
+  it('Important 5: un data.id que la API de Mercado Pago no puede resolver (404) devuelve 200, no 500', async () => {
+    getPayment.mockRejectedValueOnce(
+      new MercadoPagoNotFoundError('/v1/payments/no-existe'),
+    );
 
     await request(server)
       .post('/payments/mercadopago/webhook')
       .set(firmaValida('no-existe'))
       .send({ type: 'payment', data: { id: 'no-existe' } })
       .expect(200);
+  });
+
+  // --- Fix round 2: regresión señalada en el re-review -------------------
+
+  it('Fix round 2: una falla real de la API de Mercado Pago (no 404) propaga 500, no se silencia con 200', async () => {
+    // Simula un 500/timeout/rate-limit de la API de Mercado Pago (un `Error`
+    // plano, igual al que `MercadoPagoHttpClient.request` tira para
+    // cualquier status no-OK que no sea 404, o una falla de red real) — a
+    // diferencia del caso anterior (404, `MercadoPagoNotFoundError`), esto
+    // NO debe devolver 200: un pago real aprobado llegando justo cuando la
+    // API de Mercado Pago falla transitoriamente no puede quedar silenciado,
+    // porque Mercado Pago dejaría de reintentar esa notificación para
+    // siempre.
+    getPayment.mockRejectedValueOnce(
+      new Error('Mercado Pago respondió 500 en /v1/payments/mp-pay-falla'),
+    );
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-falla'))
+      .send({ type: 'payment', data: { id: 'mp-pay-falla' } })
+      .expect(500);
   });
 
   it('Important 6: el sync encuentra un intento aprobado aunque el mp_payment_id guardado sea de uno rechazado', async () => {

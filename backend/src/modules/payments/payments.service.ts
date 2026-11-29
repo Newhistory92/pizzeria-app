@@ -6,6 +6,7 @@ import { OrdersService } from '../orders/orders.service';
 import {
   MERCADO_PAGO_CLIENT,
   MercadoPagoClient,
+  MercadoPagoNotFoundError,
   MercadoPagoPayment,
 } from './mercado-pago.client';
 import { PaymentStatus } from './entities/payment.entity';
@@ -92,6 +93,20 @@ export class PaymentsService {
    * que ponerle a la fila, porque no hay ningún pago nuestro al que
    * asociarla.
    *
+   * Fix round 2 (regresión del fix round 1, señalada en el re-review): el
+   * catch de acá SÓLO atrapa `MercadoPagoNotFoundError` (404 real de la API
+   * de Mercado Pago contra ESE `data.id`) — cualquier otro error
+   * (`MercadoPagoHttpClient.request` tirando por un 500/429/lo que sea, o
+   * `fetch` rechazando por timeout/falla de red) se re-lanza sin atraparlo,
+   * así el controller deja que burbujee como 500 y Mercado Pago reintenda la
+   * entrega, exactamente como antes del fix round 1. La versión anterior
+   * atrapaba CUALQUIER error acá (un catch-all alrededor de `getPayment`),
+   * lo que silenciaba con 200 una entrega real de un pago aprobado si la API
+   * de Mercado Pago fallaba transitoriamente justo en esa consulta — el
+   * pedido se quedaba `pending_payment` para siempre (sin que Mercado Pago
+   * supiera que debía reintentar), exactamente la clase de falla que este
+   * módulo entero existe para evitar.
+   *
    * Un `data.id` que SÍ resuelve contra la API pero cuyo `externalReference`
    * no corresponde a ningún pedido nuestro (`reconcile` devuelve `null`
    * porque no hay fila en `payments` para ese `externalReference`) no hace
@@ -106,9 +121,15 @@ export class PaymentsService {
     try {
       providerPayment = await this.mercadoPago.getPayment(dataId);
     } catch (error) {
+      if (!(error instanceof MercadoPagoNotFoundError)) {
+        // Falla real de la API de Mercado Pago (500, timeout, rate-limit,
+        // error de red) — no es "este id no existe". Se re-lanza para que
+        // el controller devuelva 500 y Mercado Pago reintente la entrega.
+        throw error;
+      }
       this.logger.warn(
         `No se pudo resolver el pago "${dataId}" contra la API de Mercado Pago ` +
-          `(${(error as Error).message}). Se ignora esta notificación: no hay ` +
+          `(${error.message}). Se ignora esta notificación: no hay ` +
           `payment_id propio para registrar un evento, y reintentar un id que no ` +
           `existe no lo va a resolver.`,
       );

@@ -11,6 +11,27 @@ import { loadEnv } from '../../config/env';
  */
 export const MERCADO_PAGO_CLIENT = 'MERCADO_PAGO_CLIENT';
 
+/**
+ * Error específico para un 404 de la API de Mercado Pago (fix round 2 de
+ * Task 9, regresión señalada en el re-review del fix round 1): antes,
+ * `MercadoPagoHttpClient.request` tiraba un `Error` plano para CUALQUIER
+ * respuesta no-OK, y `PaymentsService.handleWebhookNotification` atrapaba
+ * ese `Error` plano entero alrededor de `getPayment` — lo que silenciaba
+ * por igual un 404 real (el caso que Important 5 quería cubrir: un
+ * `data.id` que no resuelve a ningún pago) Y un 500/timeout/rate-limit de
+ * la API de Mercado Pago (que SÍ debe propagar como 500 para que Mercado
+ * Pago reintente la entrega). Esta clase le da al caller una forma de
+ * distinguir el 404 del resto sin parsear el mensaje del error: sólo
+ * `request` la tira, y sólo cuando `response.status === 404`; cualquier
+ * otro status no-OK sigue tirando el `Error` genérico de siempre.
+ */
+export class MercadoPagoNotFoundError extends Error {
+  constructor(path: string) {
+    super(`Mercado Pago respondió 404 en ${path}`);
+    this.name = 'MercadoPagoNotFoundError';
+  }
+}
+
 export interface MercadoPagoPreference {
   id: string;
   initPoint: string;
@@ -191,6 +212,9 @@ export class MercadoPagoHttpClient implements MercadoPagoClient {
       },
     });
     if (!response.ok) {
+      if (response.status === 404) {
+        throw new MercadoPagoNotFoundError(path);
+      }
       throw new Error(
         `Mercado Pago respondió ${response.status} en ${path}`,
       );
