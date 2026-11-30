@@ -359,7 +359,7 @@ export class PaymentsService {
       // conexión del pool, y se desestructura `userId` del resultado en vez
       // de descartarlo, porque `emitStatusChanged` lo necesita.
       const result = await this.orders.loadOrderDto(orderId);
-      const { userId, ...dto } = result!;
+      const { userId, riderId: _riderId, ...dto } = result!;
       await this.orderEvents.emitStatusChanged(dto, userId);
     } catch (error) {
       if (error instanceof MercadoPagoRefundError) {

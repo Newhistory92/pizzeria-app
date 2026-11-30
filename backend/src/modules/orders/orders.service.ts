@@ -83,6 +83,7 @@ interface OrderSnapshotRow {
   address_formatted_snapshot: string;
   address_reference_snapshot: string | null;
   created_at: Date;
+  rider_id: string | null;
 }
 
 /**
@@ -400,11 +401,12 @@ export class OrdersService {
   /**
    * Lectura para seguimiento (Task 5). `requester` es el payload completo del
    * JWT (no sólo el `userId`) porque la regla de acceso depende del rol: un
-   * `customer` sólo puede ver SUS pedidos (cualquier otro ⇒
-   * `NotFoundException`, nunca `ForbiddenException` — no se le confirma a un
-   * cliente que el id de un pedido ajeno existe); cualquier otro rol
-   * (`staff`/`admin`/`rider`, ya autenticado y revalidado contra la lista
-   * blanca por `RolesGuard`) puede ver cualquier pedido, para atender al
+   * `customer` sólo puede ver SUS pedidos, y un `rider` sólo el pedido que
+   * tiene asignado (`orders.rider_id`) — cualquier otro caso en ambas
+   * ramas ⇒ `NotFoundException`, nunca `ForbiddenException` — no se le
+   * confirma a un cliente ni a un repartidor que el id de un pedido ajeno
+   * existe. `staff`/`admin` (ya autenticados y revalidados contra la lista
+   * blanca por `RolesGuard`) pueden ver cualquier pedido, para atender al
    * cliente o hacer seguimiento del reparto. Task 9 reusa este método para
    * devolver el pedido ya reconciliado.
    */
@@ -419,7 +421,10 @@ export class OrdersService {
     if (requester.role === UserRole.CUSTOMER && order.userId !== requester.sub) {
       throw new NotFoundException(`Pedido ${orderId} no encontrado`);
     }
-    const { userId: _userId, ...dto } = order;
+    if (requester.role === UserRole.RIDER && order.riderId !== requester.sub) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
+    const { userId: _userId, riderId: _riderId, ...dto } = order;
     return dto;
   }
 
@@ -466,7 +471,7 @@ export class OrdersService {
       if (!order) {
         continue;
       }
-      const { userId: _userId, ...dto } = order;
+      const { userId: _userId, riderId: _riderId, ...dto } = order;
       dtos.push(dto);
     }
     return dtos;
@@ -521,7 +526,7 @@ export class OrdersService {
     // Fuera de la transacción (ya confirmada): `loadOrderDto` corre en su
     // propia conexión del pool, mismo patrón que `findByIdFor`/`findForUser`.
     const order = await this.loadOrderDto(orderId);
-    const { userId, ...dto } = order!;
+    const { userId, riderId: _riderId, ...dto } = order!;
 
     // Task 3: el único emisor de eventos de tiempo real, enganchado acá
     // porque `transition` es el único código que escribe `orders.status` —
@@ -891,7 +896,7 @@ export class OrdersService {
     if (!order) {
       return null;
     }
-    const { userId: _userId, ...dto } = order;
+    const { userId: _userId, riderId: _riderId, ...dto } = order;
     return dto;
   }
 
@@ -910,10 +915,11 @@ export class OrdersService {
    * catálogo — ese id real no sobrevive al snapshot y no se puede
    * reconstruir sin inventar uno.
    *
-   * No filtra por usuario: la autorización (dueño vs. staff) es
-   * responsabilidad de quien llama (`findByIdFor`) — por eso devuelve
-   * también `userId`, que esos llamadores sacan del DTO antes de
-   * responderlo (nunca es parte de `OrderDto`, que no lo declara).
+   * No filtra por usuario ni por repartidor: la autorización (dueño vs.
+   * staff vs. repartidor asignado) es responsabilidad de quien llama
+   * (`findByIdFor`, Task 1) — por eso devuelve también `userId` y
+   * `riderId`, que esos llamadores sacan del DTO antes de responderlo
+   * (ninguno de los dos es parte de `OrderDto`, que no los declara).
    * `etaMinMinutes`/`etaMaxMinutes` salen de las columnas propias del
    * pedido (snapshot al momento de la compra), nunca de `delivery_zones`:
    * la zona pudo cambiar su ETA después y el pedido ya hecho no se altera.
@@ -927,7 +933,7 @@ export class OrdersService {
    */
   async loadOrderDto(
     orderId: string,
-  ): Promise<(OrderDto & { userId: string }) | null> {
+  ): Promise<(OrderDto & { userId: string; riderId: string | null }) | null> {
     const byId = await this.loadOrderDtos([orderId]);
     return byId.get(orderId) ?? null;
   }
@@ -946,8 +952,11 @@ export class OrdersService {
    */
   private async loadOrderDtos(
     orderIds: string[],
-  ): Promise<Map<string, OrderDto & { userId: string }>> {
-    const result = new Map<string, OrderDto & { userId: string }>();
+  ): Promise<Map<string, OrderDto & { userId: string; riderId: string | null }>> {
+    const result = new Map<
+      string,
+      OrderDto & { userId: string; riderId: string | null }
+    >();
     if (orderIds.length === 0) {
       return result;
     }
@@ -955,7 +964,7 @@ export class OrdersService {
     const orderRows: OrderSnapshotRow[] = await this.dataSource.query(
       `select id, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
               discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
-              address_formatted_snapshot, address_reference_snapshot, created_at
+              address_formatted_snapshot, address_reference_snapshot, created_at, rider_id
        from orders
        where id = any($1)`,
       [orderIds],
@@ -1081,10 +1090,11 @@ export class OrdersService {
     orderRow: OrderSnapshotRow,
     paymentRow: { status: PaymentStatus; checkout_url: string | null } | undefined,
     items: PricedItem[],
-  ): OrderDto & { userId: string } {
+  ): OrderDto & { userId: string; riderId: string | null } {
     return {
       id: orderRow.id,
       userId: orderRow.user_id,
+      riderId: orderRow.rider_id,
       status: orderRow.status,
       paymentMethod: orderRow.payment_method,
       paymentStatus: paymentRow?.status ?? PaymentStatus.PENDING,
