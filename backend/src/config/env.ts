@@ -25,6 +25,7 @@ const envSchema = z.object({
   APP_DEEP_LINK_BASE: z
     .string({ required_error: 'APP_DEEP_LINK_BASE es obligatoria' })
     .min(1, 'APP_DEEP_LINK_BASE no puede estar vacía'),
+  EXPO_ACCESS_TOKEN: z.string().min(1).optional(),
 });
 
 export type Env = {
@@ -40,6 +41,11 @@ export type Env = {
   MP_WEBHOOK_SECRET: string;
   /** Base del deep link de la app, usada para construir los `back_urls` de la preferencia. */
   APP_DEEP_LINK_BASE: string;
+  /**
+   * Access token opcional de Expo, sólo necesario si en el dashboard de
+   * Expo se activó la seguridad reforzada de la API de push (Task 5).
+   */
+  EXPO_ACCESS_TOKEN?: string;
 };
 
 /**
@@ -70,5 +76,6 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     MP_ACCESS_TOKEN: parsed.MP_ACCESS_TOKEN,
     MP_WEBHOOK_SECRET: parsed.MP_WEBHOOK_SECRET,
     APP_DEEP_LINK_BASE: parsed.APP_DEEP_LINK_BASE,
+    EXPO_ACCESS_TOKEN: parsed.EXPO_ACCESS_TOKEN,
   };
 }
