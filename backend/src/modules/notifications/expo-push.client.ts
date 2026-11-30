@@ -91,11 +91,12 @@ export class ExpoPushHttpClient implements ExpoPushClient {
       headers,
       body: JSON.stringify(batch),
       // Final review, Important 1: sin timeout, un Expo lento (no caído)
-      // deja esta promesa colgada, y `sendBatch` la corre awaited desde
-      // `OrderEventsService.emitStatusChanged` → `OrdersService.transition`/
-      // `createOrder`/`PaymentsService.refundOrder`, los tres caminos reales
-      // que cambian `orders.status`. 5s es el mismo criterio que el resto del
-      // proyecto usa para llamadas HTTP externas (ver `MercadoPagoHttpClient`).
+      // deja esta promesa colgada indefinidamente. `OrderEventsService`
+      // ya no espera el resultado de `notifyStatusChanged` (es
+      // fire-and-forget), así que esto no bloquea ninguna respuesta HTTP,
+      // pero una llamada colgada para siempre sigue siendo un leak de la
+      // conexión y del timer interno de Node — 5s es un valor arbitrario,
+      // generoso para una API externa, elegido para este fix puntual.
       // Un timeout se manifiesta como el `AbortError` que `fetch` ya tira
       // solo — no hace falta capturarlo acá: sube tal cual, como cualquier
       // otro fallo de este método, hasta el try/catch que ya lo loguea y lo

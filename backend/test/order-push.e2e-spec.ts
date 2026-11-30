@@ -468,6 +468,9 @@ describe('Push al cliente en cada cambio de estado del pedido (e2e)', () => {
       .expect(200);
     const elapsedMs = Date.now() - start;
 
-    expect(elapsedMs).toBeLessThan(1000);
+    // 3s en vez de un valor más ajustado: sin el fix, esto cuelga hasta el
+    // timeout de Jest (muy por encima de 3s), así que este margen ya
+    // discrimina bien sin arriesgar un falso negativo en una corrida lenta.
+    expect(elapsedMs).toBeLessThan(3000);
   });
 });
