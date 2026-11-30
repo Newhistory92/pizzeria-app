@@ -330,6 +330,39 @@ describe('Push al cliente en cada cambio de estado del pedido (e2e)', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  // Final review, Important 2: un pedido en efectivo nace en
+  // `pending_acceptance` sin haber cobrado nada — el copy de ese estado
+  // ("Recibimos tu pago") es el de la otra forma de llegar ahí (la
+  // aprobación del webhook de Mercado Pago). El evento de cocina para este
+  // mismo call site ya está cubierto en
+  // `realtime-events.e2e-spec.ts` ("un pedido en efectivo recién creado
+  // emite kitchen:order-new"); acá sólo falta la mitad del push.
+  it('un pedido en efectivo recién creado no manda push, aunque el dueño tenga token registrado', async () => {
+    await registrarToken(customerToken, TOKEN_A);
+
+    const res = await request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({
+        idempotencyKey: `push-cash-${Date.now()}-${Math.random()}`,
+        addressId,
+        paymentMethod: 'cash',
+        items: [
+          {
+            sizeId: fixture.sizeIds.grande,
+            crustId: fixture.crustIds.comun,
+            quantity: 1,
+            halves: [{ productId: fixture.productIds.napolitana }],
+          },
+        ],
+      });
+    expect(res.status).toBe(201);
+    createdOrderIds.push(res.body.id);
+
+    await esperarUnPoco();
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('un cliente sin dispositivos registrados no genera ninguna llamada', async () => {
     await request(server)
       .post(`/admin/orders/${orderId}/accept`)
@@ -405,7 +438,36 @@ describe('Push al cliente en cada cambio de estado del pedido (e2e)', () => {
       .set(auth(staffToken))
       .expect(200);
 
+    // Final review, Minor (bundled per el finding 5.1): antes este test sólo
+    // chequeaba el estado del pedido, sin confirmar que el push se haya
+    // intentado siquiera — pasaba igual aunque el push nunca se disparara.
+    // `waitFor` sobre `send` cierra ese agujero: el mock sigue rechazando
+    // (`send.mockRejectedValue` arriba), así que esto también prueba que el
+    // rechazo no revierte nada.
+    await waitFor(() => expect(send).toHaveBeenCalled());
+
     const [o] = await dataSource.query(`select status from orders where id = $1`, [orderId]);
     expect(o.status).toBe('accepted');
+  });
+
+  // Final review, Important 1: un Expo LENTO (no caído) no debe bloquear la
+  // respuesta HTTP de un cambio de estado. `send` acá nunca resuelve dentro
+  // de la vida del test — si `emitStatusChanged` todavía esperara el push
+  // (como antes del fix), este request colgaría hasta el timeout de Jest en
+  // vez de responder rápido.
+  it('un Expo lento no bloquea la respuesta HTTP del cambio de estado', async () => {
+    await registrarToken(customerToken, TOKEN_A);
+    send.mockImplementation(() => new Promise(() => {
+      /* nunca resuelve: simula un Expo que cuelga, no que está caído */
+    }));
+
+    const start = Date.now();
+    await request(server)
+      .post(`/admin/orders/${orderId}/accept`)
+      .set(auth(staffToken))
+      .expect(200);
+    const elapsedMs = Date.now() - start;
+
+    expect(elapsedMs).toBeLessThan(1000);
   });
 });

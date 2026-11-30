@@ -90,6 +90,17 @@ export class ExpoPushHttpClient implements ExpoPushClient {
       method: 'POST',
       headers,
       body: JSON.stringify(batch),
+      // Final review, Important 1: sin timeout, un Expo lento (no caído)
+      // deja esta promesa colgada, y `sendBatch` la corre awaited desde
+      // `OrderEventsService.emitStatusChanged` → `OrdersService.transition`/
+      // `createOrder`/`PaymentsService.refundOrder`, los tres caminos reales
+      // que cambian `orders.status`. 5s es el mismo criterio que el resto del
+      // proyecto usa para llamadas HTTP externas (ver `MercadoPagoHttpClient`).
+      // Un timeout se manifiesta como el `AbortError` que `fetch` ya tira
+      // solo — no hace falta capturarlo acá: sube tal cual, como cualquier
+      // otro fallo de este método, hasta el try/catch que ya lo loguea y lo
+      // traga en `OrderPushService.notifyStatusChanged`.
+      signal: AbortSignal.timeout(5000),
     });
 
     if (!response.ok) {

@@ -133,6 +133,15 @@ export class OrdersGateway implements OnGatewayConnection {
    * dispara el ack (ver el comentario de `UUID_PATTERN`). Responde
    * `{ ok: false }`, igual que un pedido ajeno o inexistente — no se
    * distingue, misma razón de resistencia a enumeración que esos dos casos.
+   *
+   * Final review, Minor (bundled): `body?.orderId` (no `body.orderId`) — un
+   * `subscribe:order` sin body (o `{}`) es el único caso que el fix round 1
+   * no cubría. `body` indefinido hacía que leer `.orderId` tirase un
+   * `TypeError` fuera del alcance del `UUID_PATTERN.test`, y ese `TypeError`
+   * cuelga el ack exactamente igual que el caso que `UUID_PATTERN` ya
+   * resuelve. `UUID_PATTERN.test(undefined)` ya devuelve `false` sin tirar,
+   * así que el optional chaining alcanza para que este caso caiga al mismo
+   * `{ ok: false }`.
    */
   @SubscribeMessage('subscribe:order')
   async handleSubscribeOrder(
@@ -144,7 +153,7 @@ export class OrdersGateway implements OnGatewayConnection {
       return { ok: false };
     }
 
-    if (!UUID_PATTERN.test(body.orderId)) {
+    if (!UUID_PATTERN.test(body?.orderId)) {
       return { ok: false };
     }
 

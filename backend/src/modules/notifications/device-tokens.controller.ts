@@ -48,8 +48,15 @@ export class DeviceTokensController {
     @Body() body: RegisterDeviceTokenRequestBody,
     @Req() request: AuthenticatedRequest,
   ): Promise<DeviceTokenDto> {
-    const expoPushToken = this.assertExpoPushToken(body.expoPushToken);
-    const platform = this.assertPlatform(body.platform);
+    // Final review, Minor (bundled): `body?.`, no `body.` — un
+    // `POST /device-tokens` sin body tira `TypeError` al leer
+    // `.expoPushToken` antes de llegar a `assertExpoPushToken`, lo que
+    // responde 500 en vez del 400 que ya existe para un token/platform
+    // inválido. El optional chaining hace que un body ausente caiga en la
+    // misma validación de siempre (`value` llega `undefined`, que ya
+    // dispara `BadRequestException`).
+    const expoPushToken = this.assertExpoPushToken(body?.expoPushToken);
+    const platform = this.assertPlatform(body?.platform);
 
     const [row] = await this.dataSource.query(
       `insert into device_tokens (user_id, expo_push_token, platform, active)

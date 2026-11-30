@@ -148,4 +148,14 @@ describe('Registro del token de push del dispositivo (e2e)', () => {
   it('sin token de acceso es 401', async () => {
     await request(server).post('/device-tokens').send({}).expect(401);
   });
+
+  // Final review, Minor (bundled): un `POST /device-tokens` SIN body (no
+  // `{}`, directamente sin body) tiraba `TypeError` al leer
+  // `body.expoPushToken` antes de llegar a `assertExpoPushToken`, lo que
+  // Nest responde como 500 en vez del 400 que ya existe para un token
+  // inválido — mismo síntoma que un token vacío, pero por una ruta de
+  // código distinta (nunca llega a validar nada).
+  it('sin body es 400, no 500', async () => {
+    await request(server).post('/device-tokens').set(auth(customerToken)).expect(400);
+  });
 });

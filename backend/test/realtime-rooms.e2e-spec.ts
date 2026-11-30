@@ -357,6 +357,41 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     await expect(ackOrTimeout).resolves.toMatchObject({ ok: false });
   });
 
+  // Final review, Minor (bundled): mismo síntoma que el `orderId` mal
+  // formado de arriba, pero para un `subscribe:order` SIN body en absoluto
+  // (o `{}`) — el único caso que ese fix no cubría, porque leer
+  // `body.orderId` sobre un `body` indefinido tira `TypeError` ANTES de
+  // llegar a `UUID_PATTERN.test`. Mismo `Promise.race` contra un timeout
+  // propio para que, si la regresión vuelve, el síntoma sea inconfundible
+  // ("el ack nunca llegó") en vez de el timeout default de Jest.
+  it('subscribe:order sin body responde ok:false en vez de colgar el ack', async () => {
+    const socket = await connect(customerToken);
+    const emitSinBody = (): Promise<Ack> =>
+      new Promise((resolve) => {
+        socket.emit('subscribe:order', (ack: Ack) => resolve(ack));
+      });
+    const ackOrTimeout = Promise.race([
+      emitSinBody(),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('el ack nunca llegó')), 1000),
+      ),
+    ]);
+    await expect(ackOrTimeout).resolves.toMatchObject({ ok: false });
+  });
+
+  it('subscribe:order con body {} responde ok:false en vez de colgar el ack', async () => {
+    const socket = await connect(customerToken);
+    const ackOrTimeout = Promise.race([
+      new Promise<Ack>((resolve) => {
+        socket.emit('subscribe:order', {}, (ack: Ack) => resolve(ack));
+      }),
+      new Promise<never>((_resolve, reject) =>
+        setTimeout(() => reject(new Error('el ack nunca llegó')), 1000),
+      ),
+    ]);
+    await expect(ackOrTimeout).resolves.toMatchObject({ ok: false });
+  });
+
   it.each([
     ['admin', () => adminToken, true],
     ['staff', () => staffToken, true],

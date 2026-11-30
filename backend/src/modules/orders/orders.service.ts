@@ -366,8 +366,15 @@ export class OrdersService {
       // trabajo de cocina, y pasa a serlo recién cuando el webhook lo mueva
       // a `pending_acceptance` vía `transition()` (ese llamado ya está
       // cubierto ahí, no acá).
+      //
+      // Final review, Important 2: `sendPush = false` acá (y sólo acá). Un
+      // pedido en efectivo todavía no cobró nada, y el copy de
+      // `pending_acceptance` ("Recibimos tu pago") es el de la aprobación
+      // del webhook de Mercado Pago — un push falso de "ya pagaste" en este
+      // call site. El evento de cocina (`kitchen:order-new`) no se toca: va
+      // siempre, incondicional, dentro de `emitStatusChanged`.
       if (!isMercadoPago) {
-        await this.orderEvents.emitStatusChanged(dto, userId);
+        await this.orderEvents.emitStatusChanged(dto, userId, false);
       }
 
       return dto;
