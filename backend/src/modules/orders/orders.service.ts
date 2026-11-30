@@ -100,6 +100,14 @@ const KITCHEN_STATUSES: OrderStatus[] = [
   OrderStatus.ON_THE_WAY,
 ];
 
+/**
+ * Estados que ve la cola del repartidor (Task 2): sólo los que tiene algo
+ * para hacer. `ACCEPTED` queda afuera a propósito (todavía se está
+ * cocinando: no hay nada que el repartidor pueda hacer) y los cuatro
+ * terminales también, igual criterio que `KITCHEN_STATUSES` arriba.
+ */
+const RIDER_STATUSES: OrderStatus[] = [OrderStatus.READY, OrderStatus.ON_THE_WAY];
+
 interface AddressForOrderRow {
   id: string;
   formatted_address: string;
@@ -453,6 +461,39 @@ export class OrdersService {
       [KITCHEN_STATUSES],
     );
     return this.loadOrderDtoList(idRows.map((row) => row.id));
+  }
+
+  /**
+   * Cola del repartidor (Task 2): sólo SUS pedidos (`rider_id = riderUserId`)
+   * en `RIDER_STATUSES`, del más viejo al más nuevo — mismo criterio que
+   * `findForKitchen` (una cola, no un feed). Un pedido ya entregado deja de
+   * aparecer acá pero sigue siendo legible por `findByIdFor` (Task 1).
+   * `riderUserId` siempre sale de `request.user.sub` (ver el controller),
+   * así que un repartidor nunca puede pedir la cola de otro.
+   */
+  async findForRider(riderUserId: string): Promise<OrderDto[]> {
+    const idRows: Array<{ id: string }> = await this.dataSource.query(
+      `select id from orders where rider_id = $1 and status = any($2) order by created_at asc`,
+      [riderUserId, RIDER_STATUSES],
+    );
+    return this.loadOrderDtoList(idRows.map((row) => row.id));
+  }
+
+  /**
+   * Chequeo de pertenencia que Task 3 reusa en sus tres endpoints de acción
+   * del repartidor (aceptar/marcar en camino/entregado, lo que sea que
+   * defina ese task). Mismo mensaje y mismo criterio "no existe o no es
+   * tuyo ⇒ 404, nunca 403" que `findByIdFor` (ver su comentario): un
+   * repartidor nunca se entera de que un pedido ajeno existe.
+   */
+  async assertRiderAssigned(orderId: string, riderUserId: string): Promise<void> {
+    const [row]: Array<{ rider_id: string | null }> = await this.dataSource.query(
+      `select rider_id from orders where id = $1`,
+      [orderId],
+    );
+    if (!row || row.rider_id !== riderUserId) {
+      throw new NotFoundException(`Pedido ${orderId} no encontrado`);
+    }
   }
 
   /**
