@@ -12,7 +12,7 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 import { PaymentStatus } from '../src/modules/payments/entities/payment.entity';
-import { OrderDto } from '../src/modules/orders/orders.service';
+import { OrderDto, OrdersService } from '../src/modules/orders/orders.service';
 
 /**
  * Cuadrado propio de este archivo (ver el mismo comentario, y la misma
@@ -355,5 +355,45 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
     ['admin', () => adminToken],
   ])('%s no entra a /rider/orders', async (_rol, token) => {
     await request(server).get('/rider/orders').set(auth(token())).expect(403);
+  });
+
+  /**
+   * `assertRiderAssigned` todavía no tiene ningún endpoint que lo llame en
+   * esta rama (lo va a usar Task 3, en sus tres acciones del repartidor),
+   * así que se llama acá directo sobre la instancia real del servicio
+   * (`app.get(OrdersService)`), mismo patrón que
+   * `orders-kitchen.e2e-spec.ts` ("el kanban tolera un pedido borrado...").
+   * Es `public` justamente para que Task 3 (otro controller) pueda
+   * inyectarlo y llamarlo, así que probarlo directo acá no rompe
+   * encapsulamiento.
+   *
+   * Lo que importa pinear: el mensaje exacto, no sólo el tipo de excepción
+   * — tiene que ser TEXTUALMENTE el mismo template que usa `findByIdFor`
+   * para sus dos casos ("ajeno" e "inexistente"), para que un 404 de este
+   * helper sea indistinguible de cualquier otro 404 por el mismo motivo en
+   * todo el código. Un futuro cambio de wording en un solo lugar (y no en
+   * el otro) tiene que hacer fallar este test.
+   */
+  describe('assertRiderAssigned', () => {
+    let ordersService: OrdersService;
+
+    beforeAll(() => {
+      ordersService = app.get(OrdersService);
+    });
+
+    it('tira NotFoundException con el mismo mensaje que findByIdFor si el pedido no existe', async () => {
+      const inexistente = '00000000-0000-0000-0000-000000000000';
+      await expect(
+        ordersService.assertRiderAssigned(inexistente, riderId),
+      ).rejects.toThrow(`Pedido ${inexistente} no encontrado`);
+    });
+
+    it('tira NotFoundException con el mismo mensaje que findByIdFor si el pedido es de otro repartidor', async () => {
+      // `pedidoReady` está asignado a `riderId` (ver el seed de arriba);
+      // se lo pide acá con `otroRiderId`.
+      await expect(
+        ordersService.assertRiderAssigned(pedidoReady, otroRiderId),
+      ).rejects.toThrow(`Pedido ${pedidoReady} no encontrado`);
+    });
   });
 });
