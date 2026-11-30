@@ -302,6 +302,16 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
     await dataSource.query(`delete from payments where order_id = any($1)`, [
       createdOrderIds,
     ]);
+    // `deliveries.order_id` tiene FK `ON DELETE NO ACTION` contra `orders`
+    // (ver la migración `1795914135003-logistics`): a diferencia de
+    // `order_status_history` (CASCADE), hay que borrar esto antes de
+    // `orders` o el delete de abajo rompe por la FK. Task 3 es la primera
+    // que siembra filas en `deliveries` en este archivo (sus acciones
+    // `on-the-way`/`delivered` hacen `update deliveries set ...`, que
+    // necesita la fila ya creada).
+    await dataSource.query(`delete from deliveries where order_id = any($1)`, [
+      createdOrderIds,
+    ]);
     await dataSource.query(`delete from orders where id = any($1)`, [
       createdOrderIds,
     ]);
@@ -394,6 +404,141 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
       await expect(
         ordersService.assertRiderAssigned(pedidoReady, otroRiderId),
       ).rejects.toThrow(`Pedido ${pedidoReady} no encontrado`);
+    });
+  });
+
+  /**
+   * Las tres acciones del repartidor (Task 3). A diferencia de los
+   * `pedidoReady`/`pedidoEnCamino`/`pedidoAccepted` del `beforeAll` de
+   * arriba (que Task 2 usa para afirmar el ORDEN de la lista y no se
+   * tocan), estos se siembran de nuevo en un `beforeEach` propio: los tres
+   * primeros tests mutan el pedido que usan (`on-the-way`/`delivered`/
+   * `cash-collected`), y varios de los de abajo reusan los mismos nombres
+   * de fixture — compartir una sola fila haría que el resultado dependa
+   * del orden en que Jest corra los tests.
+   */
+  describe('Acciones del repartidor (e2e)', () => {
+    let pedidoReady: string;
+    let pedidoEnCamino: string;
+    let pedidoAccepted: string;
+    let pedidoEfectivo: string;
+    let pedidoSinRider: string;
+
+    beforeEach(async () => {
+      const unico = `${Date.now()}-${Math.random()}`;
+      const now = new Date();
+
+      pedidoReady = await seedOrder({
+        userId: customerId,
+        riderUserId: riderId,
+        status: OrderStatus.READY,
+        idempotencyKey: `rider-actions-ready-${unico}`,
+        createdAt: now,
+      });
+      pedidoEnCamino = await seedOrder({
+        userId: customerId,
+        riderUserId: riderId,
+        status: OrderStatus.ON_THE_WAY,
+        idempotencyKey: `rider-actions-en-camino-${unico}`,
+        createdAt: now,
+      });
+      // `seedOrder` no inserta en `deliveries` (Task 2 no la necesitaba);
+      // `markOnTheWay`/`markDelivered` hacen `update deliveries set ...`
+      // sobre una fila que tiene que existir de antes (normalmente la crea
+      // `assignRider`, Task 7) — se siembra acá a mano para los dos
+      // pedidos que SÍ van a transicionar en los tests de abajo.
+      await dataSource.query(
+        `insert into deliveries (order_id, rider_id, assigned_at)
+         values ($1, $2, now()), ($3, $2, now())`,
+        [pedidoReady, riderId, pedidoEnCamino],
+      );
+
+      pedidoAccepted = await seedOrder({
+        userId: customerId,
+        riderUserId: riderId,
+        status: OrderStatus.ACCEPTED,
+        idempotencyKey: `rider-actions-accepted-${unico}`,
+        createdAt: now,
+      });
+
+      pedidoEfectivo = await seedOrder({
+        userId: customerId,
+        riderUserId: riderId,
+        status: OrderStatus.READY,
+        idempotencyKey: `rider-actions-efectivo-${unico}`,
+        createdAt: now,
+      });
+      // `seedOrder` deja el pago en `approved` de entrada; se lo vuelve a
+      // `pending` para que la aserción de abajo ("queda en `approved`")
+      // verifique una transición real, no un no-op.
+      await dataSource.query(
+        `update payments set status = $1 where order_id = $2`,
+        [PaymentStatus.PENDING, pedidoEfectivo],
+      );
+
+      pedidoSinRider = await seedOrder({
+        userId: customerId,
+        riderUserId: null,
+        status: OrderStatus.READY,
+        idempotencyKey: `rider-actions-sin-rider-${unico}`,
+        createdAt: now,
+      });
+    });
+
+    it('marca retirado un pedido propio en ready', async () => {
+      const res = await request(server)
+        .post(`/rider/orders/${pedidoReady}/on-the-way`).set(auth(riderToken));
+      expect(res.status).toBe(200);
+      expect(res.body.status).toBe('on_the_way');
+      const [d] = await dataSource.query(
+        `select picked_up_at from deliveries where order_id = $1`, [pedidoReady]);
+      expect(d.picked_up_at).not.toBeNull();
+    });
+
+    it('marca entregado un pedido propio en camino', async () => {
+      const res = await request(server)
+        .post(`/rider/orders/${pedidoEnCamino}/delivered`).set(auth(riderToken));
+      expect(res.body.status).toBe('delivered');
+    });
+
+    it('marca el efectivo cobrado de un pedido propio', async () => {
+      await request(server)
+        .post(`/rider/orders/${pedidoEfectivo}/cash-collected`).set(auth(riderToken)).expect(200);
+      const [p] = await dataSource.query(
+        `select status from payments where order_id = $1`, [pedidoEfectivo]);
+      expect(p.status).toBe('approved');
+    });
+
+    // Review Focus 1
+    it.each([
+      ['on-the-way', () => pedidoReady],
+      ['delivered', () => pedidoEnCamino],
+      ['cash-collected', () => pedidoEfectivo],
+    ])('un repartidor no puede %s un pedido ajeno', async (accion, pedido) => {
+      await request(server)
+        .post(`/rider/orders/${pedido()}/${accion}`).set(auth(otroRiderToken)).expect(404);
+    });
+
+    // Review Focus 5
+    it('no puede marcar entregado un pedido que todavía está en preparación', async () => {
+      await request(server)
+        .post(`/rider/orders/${pedidoAccepted}/delivered`).set(auth(riderToken)).expect(409);
+    });
+
+    // Review Focus 3
+    it.each(['accept', 'reject', 'cancel'])(
+      'un repartidor no puede %s por los endpoints de admin',
+      async (accion) => {
+        await request(server)
+          .post(`/admin/orders/${pedidoReady}/${accion}`)
+          .set(auth(riderToken)).send({ reason: 'x' }).expect(403);
+      },
+    );
+
+    it('un repartidor no puede asignarse un pedido a sí mismo', async () => {
+      await request(server)
+        .post(`/admin/orders/${pedidoSinRider}/assign-rider`)
+        .set(auth(riderToken)).send({ riderUserId: riderId }).expect(403);
     });
   });
 });
