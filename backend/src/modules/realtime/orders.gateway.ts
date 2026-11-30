@@ -111,14 +111,18 @@ export class OrdersGateway implements OnGatewayConnection {
 
   /**
    * Sala del pedido `<id>`: según la matriz de permisos del diseño, entra el
-   * `customer` dueño del pedido (se revalida con una consulta a `orders`
-   * cada vez — nunca cacheada, mismo criterio que `StaffWhitelistService`),
-   * o cualquier `admin`/`staff` sin esa consulta extra. Un `rider` no entra
-   * a ninguna sala de pedido todavía — decisión, no omisión: la matriz le da
-   * al repartidor sólo "los propios" pedidos, y las pantallas de repartidor
-   * son de fase 2 (ver el comentario del brief de este task). Un pedido
-   * inexistente responde lo mismo que uno ajeno — no se distingue, por la
-   * misma razón que el plan 2 devuelve 404 y no 403 por HTTP.
+   * `customer` dueño del pedido o el `rider` asignado a él — ambos se
+   * revalidan cada vez contra `orders` (nunca cacheado, mismo criterio que
+   * `StaffWhitelistService`), pero con UNA sola consulta que trae
+   * `user_id` y `rider_id` en el mismo viaje (Task 4): se decide con el rol
+   * cuál de las dos columnas comparar, en vez de dos consultas separadas
+   * según la rama. Cualquier `admin`/`staff` entra a cualquier sala sin esa
+   * consulta extra. La sala `kitchen` sigue sin admitir `rider` (ver
+   * `handleSubscribeKitchen`): la matriz le da al repartidor sólo "los
+   * propios" pedidos, no el kanban completo. Un pedido inexistente responde
+   * lo mismo que uno ajeno (de otro cliente, o asignado a otro rider) — no
+   * se distingue, por la misma razón que el plan 2 devuelve 404 y no 403 por
+   * HTTP.
    *
    * Chequeo defensivo: `socket.data.user` lo pone `handleConnection`, pero
    * Socket.IO le manda el ack del handshake al cliente (que ya puede emitir
@@ -157,16 +161,16 @@ export class OrdersGateway implements OnGatewayConnection {
       return { ok: false };
     }
 
-    if (user.role === UserRole.CUSTOMER) {
-      const [row]: Array<{ user_id: string }> = await this.dataSource.query(
-        `select user_id from orders where id = $1`,
-        [body.orderId],
-      );
-      if (!row || row.user_id !== user.sub) {
+    if (user.role === UserRole.CUSTOMER || user.role === UserRole.RIDER) {
+      const [row]: Array<{ user_id: string; rider_id: string | null }> =
+        await this.dataSource.query(`select user_id, rider_id from orders where id = $1`, [
+          body.orderId,
+        ]);
+      const ownerId = user.role === UserRole.CUSTOMER ? row?.user_id : row?.rider_id;
+      if (!row || ownerId !== user.sub) {
         return { ok: false };
       }
     } else if (user.role !== UserRole.ADMIN && user.role !== UserRole.STAFF) {
-      // `rider` (el único rol que queda): no entra a ninguna sala de pedido.
       return { ok: false };
     }
 

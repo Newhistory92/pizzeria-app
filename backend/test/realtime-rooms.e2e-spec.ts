@@ -42,19 +42,24 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
   const staffEmail = 'cocina-rooms@pizzeria.com';
   const adminEmail = 'admin-rooms@pizzeria.com';
   const riderEmail = 'rider-rooms@pizzeria.com';
+  const otroRiderEmail = 'otro-rider-rooms@pizzeria.com';
 
   let customerId: string;
   let otroClienteId: string;
+  let riderId: string;
+  let otroRiderId: string;
 
   let customerToken: string;
   let otroClienteToken: string;
   let staffToken: string;
   let adminToken: string;
   let riderToken: string;
+  let otroRiderToken: string;
 
   let zoneId: string;
   let addressId: string;
   let orderId: string;
+  let pedidoAsignado: string;
 
   const createdOrderIds: string[] = [];
   const createdAddressIds: string[] = [];
@@ -68,12 +73,16 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
       expiresIn: '1h',
     });
 
-  const seedUser = async (email: string, googleId: string): Promise<string> => {
+  const seedUser = async (
+    email: string,
+    googleId: string,
+    role: UserRole = UserRole.CUSTOMER,
+  ): Promise<string> => {
     const rows = await dataSource.query(
       `insert into users (role, email, google_id, name)
-       values ('customer', $1, $2, 'Test')
+       values ($1, $2, $3, 'Test')
        returning id`,
-      [email, googleId],
+      [role, email, googleId],
     );
     createdUserIds.push(rows[0].id);
     return rows[0].id;
@@ -247,19 +256,27 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
       `insert into staff_allowed_emails (email, role, active) values
          ($1, 'staff', true),
          ($2, 'admin', true),
-         ($3, 'rider', true)
+         ($3, 'rider', true),
+         ($4, 'rider', true)
        on conflict (email) do update set role = excluded.role, active = true`,
-      [staffEmail, adminEmail, riderEmail],
+      [staffEmail, adminEmail, riderEmail, otroRiderEmail],
     );
 
     customerId = await seedUser('cliente-rooms@gmail.com', 'g-rooms-1');
     otroClienteId = await seedUser('otro-rooms@gmail.com', 'g-rooms-2');
+    // El repartidor necesita, además del token, una fila real en `users`
+    // (a diferencia de `staffToken`/`adminToken`, que usan un `sub`
+    // inventado): `orders.rider_id` tiene FK contra `users.id`, así que
+    // asignarle un pedido (más abajo) exige que ese id exista de verdad.
+    riderId = await seedUser(riderEmail, 'g-rooms-rider', UserRole.RIDER);
+    otroRiderId = await seedUser(otroRiderEmail, 'g-rooms-otro-rider', UserRole.RIDER);
 
     customerToken = signToken(customerId, UserRole.CUSTOMER, 'cliente-rooms@gmail.com');
     otroClienteToken = signToken(otroClienteId, UserRole.CUSTOMER, 'otro-rooms@gmail.com');
     staffToken = signToken('staff-rooms-sub', UserRole.STAFF, staffEmail);
     adminToken = signToken('admin-rooms-sub', UserRole.ADMIN, adminEmail);
-    riderToken = signToken('rider-rooms-sub', UserRole.RIDER, riderEmail);
+    riderToken = signToken(riderId, UserRole.RIDER, riderEmail);
+    otroRiderToken = signToken(otroRiderId, UserRole.RIDER, otroRiderEmail);
 
     const [zone] = await dataSource.query(
       `insert into delivery_zones
@@ -281,6 +298,16 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     createdAddressIds.push(addressId);
 
     orderId = await seedOrder(customerId, 'rooms-k-1');
+
+    // Pedido asignado a `riderId` (el repartidor "dueño" de los tests de
+    // abajo) — `orderId`, arriba, nunca tiene `rider_id` seteado, porque los
+    // demás tests de este archivo (dueño, otro cliente, staff, uuid mal
+    // formado) ya lo usan sin esperar ese estado.
+    pedidoAsignado = await seedOrder(customerId, 'rooms-k-rider');
+    await dataSource.query(`update orders set rider_id = $1 where id = $2`, [
+      riderId,
+      pedidoAsignado,
+    ]);
   });
 
   afterEach(async () => {
@@ -300,7 +327,7 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     await dataSource.query(`delete from addresses where id = any($1)`, [createdAddressIds]);
     await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
     await dataSource.query(`delete from staff_allowed_emails where email = any($1)`, [
-      [staffEmail, adminEmail, riderEmail],
+      [staffEmail, adminEmail, riderEmail, otroRiderEmail],
     ]);
     await dataSource.query(`delete from users where id = any($1)`, [createdUserIds]);
     await dataSource.destroy();
@@ -328,9 +355,21 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: true });
   });
 
-  it('un rider todavía no entra a ninguna sala de pedido', async () => {
+  it('el repartidor asignado entra a la sala de su pedido', async () => {
     const socket = await connect(riderToken);
-    await expect(subscribeOrder(socket, orderId)).resolves.toMatchObject({ ok: false });
+    await expect(subscribeOrder(socket, pedidoAsignado)).resolves.toMatchObject({ ok: true });
+  });
+
+  // Review Focus 4
+  it('un repartidor no entra a la sala de un pedido ajeno y no recibe sus eventos', async () => {
+    const socket = await connect(otroRiderToken);
+    await expect(subscribeOrder(socket, pedidoAsignado)).resolves.toMatchObject({ ok: false });
+
+    // y no recibe nada de ese pedido
+    const emitirCambioDeEstado = () =>
+      gateway.server.to(`order:${pedidoAsignado}`).emit('order:status', { status: 'accepted' });
+    const recibido = await raceEvent(socket, 'order:status', emitirCambioDeEstado);
+    expect(recibido).toBeNull();
   });
 
   it('un pedido que no existe no abre sala', async () => {
