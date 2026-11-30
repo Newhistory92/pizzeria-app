@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { loadEnv } from '../src/config/env';
 import {
   ExpoPushHttpClient,
   ExpoPushMessage,
@@ -128,5 +129,33 @@ describe('ExpoPushHttpClient (sin red)', () => {
     expect(fetchMock.mock.calls[1][1].headers.authorization).toBe(
       'Bearer expo-token-de-prueba',
     );
+  });
+
+  /**
+   * Fix round 1 (bug señalado por el task reviewer): dotenv parsea
+   * `EXPO_ACCESS_TOKEN=` (la línea en blanco que trae `.env.example`, y
+   * cualquier `.env` copiado de ahí sin completar) como `''`, no
+   * `undefined`. Antes del fix, `z.string().min(1).optional()` rechazaba
+   * ese `''` igual (`.optional()` sólo hace corto circuito en
+   * `undefined`), y `loadEnv()` tiraba — tumbando el arranque de toda la
+   * app, no sólo el envío de push. El `.transform` en `env.ts` normaliza
+   * `''` a `undefined`; estos dos tests cubren ambos lados: que
+   * `loadEnv()` no tira, y que el cliente de Expo lo trata exactamente
+   * igual que si la variable faltara (sin header `Authorization`).
+   */
+  it('EXPO_ACCESS_TOKEN vacío no hace que loadEnv tire', () => {
+    const env = loadEnv({ ...process.env, EXPO_ACCESS_TOKEN: '' });
+
+    expect(env.EXPO_ACCESS_TOKEN).toBeUndefined();
+  });
+
+  it('EXPO_ACCESS_TOKEN vacío se trata igual que ausente: sin Authorization', async () => {
+    fetchMock.mockResolvedValue(okResponse([{ status: 'ok', id: 't-1' }]));
+    process.env.EXPO_ACCESS_TOKEN = '';
+    const client = new ExpoPushHttpClient();
+
+    await client.send([mensaje(TOKEN_A)]);
+
+    expect(fetchMock.mock.calls[0][1].headers.authorization).toBeUndefined();
   });
 });

@@ -25,7 +25,16 @@ const envSchema = z.object({
   APP_DEEP_LINK_BASE: z
     .string({ required_error: 'APP_DEEP_LINK_BASE es obligatoria' })
     .min(1, 'APP_DEEP_LINK_BASE no puede estar vacía'),
-  EXPO_ACCESS_TOKEN: z.string().min(1).optional(),
+  // `.optional()` solo no alcanza: dotenv parsea `EXPO_ACCESS_TOKEN=` (línea
+  // vacía en `.env.example`/`.env`) como `''`, no `undefined`, y `.min(1)`
+  // rechazaría ese `''` igual aunque esté encadenado con `.optional()` (que
+  // solo hace corto circuito en `undefined`). El `.transform` normaliza
+  // `''` a `undefined` para que una variable opcional dejada en blanco no
+  // tire la app abajo entera al arrancar.
+  EXPO_ACCESS_TOKEN: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
 });
 
 export type Env = {
