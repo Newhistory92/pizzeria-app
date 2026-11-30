@@ -600,9 +600,20 @@ describe('Emisión de eventos de tiempo real al cambiar el estado de un pedido (
 
     const cliente = await connectAndSubscribeOrder(customerToken, pendingPaymentId);
 
+    // Mismo motivo que el resto de los tests de este archivo (ver el
+    // comentario del primer test): el listener se registra ANTES de
+    // disparar el trigger. Antes de Task 6, `emitStatusChanged` resolvía sin
+    // ningún I/O adicional después de emitir por socket, así que el test
+    // ganaba la carrera por pura casualidad aun registrando el listener
+    // después del trigger; Task 6 agrega un `await` real (la consulta de
+    // `device_tokens`) que le da lugar al event loop para que el cliente ya
+    // reciba el evento antes de que el test llegue a escucharlo, perdiendo
+    // esa carrera. Registrar antes elimina la dependencia de esa carrera.
+    const eventoCliente = nextEvent(cliente, 'order:status');
+
     await expiry.expireStalePendingPayments(new Date());
 
-    await expect(nextEvent(cliente, 'order:status')).resolves.toMatchObject({
+    await expect(eventoCliente).resolves.toMatchObject({
       status: 'expired',
     });
   });

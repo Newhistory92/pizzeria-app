@@ -1,6 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { OrderStatus } from '../orders/entities/order.entity';
 import type { OrderDto } from '../orders/orders.service';
+import { OrderPushService } from '../notifications/order-push.service';
 import { OrdersGateway } from './orders.gateway';
 
 /**
@@ -14,19 +15,24 @@ import { OrdersGateway } from './orders.gateway';
  * de que este servicio intente avisar a nadie.
  *
  * `OrdersGateway.emitToOrder`/`emitToKitchen` son los dos únicos puntos de
- * salida — nada más en el sistema los llama. Este servicio es el único
- * cliente de esos dos métodos.
+ * salida de socket — nada más en el sistema los llama. Este servicio es el
+ * único cliente de esos dos métodos. Desde Task 6, también es el único
+ * cliente de `OrderPushService.notifyStatusChanged`: el mismo único punto de
+ * emisión del plan vale tanto para los sockets como para el push al cliente.
  *
  * Todo el cuerpo de `emitStatusChanged` corre envuelto en try/catch: un
- * socket roto (o cualquier otro fallo al emitir) se loguea y nunca propaga.
- * El estado ya está confirmado en la base; no hay nada que una excepción acá
- * pueda (ni deba) revertir.
+ * socket roto, un fallo de Expo, o cualquier otro fallo al emitir/notificar
+ * se loguea y nunca propaga. El estado ya está confirmado en la base; no hay
+ * nada que una excepción acá pueda (ni deba) revertir.
  */
 @Injectable()
 export class OrderEventsService {
   private readonly logger = new Logger(OrderEventsService.name);
 
-  constructor(private readonly gateway: OrdersGateway) {}
+  constructor(
+    private readonly gateway: OrdersGateway,
+    private readonly orderPush: OrderPushService,
+  ) {}
 
   async emitStatusChanged(order: OrderDto, customerUserId: string): Promise<void> {
     try {
@@ -37,6 +43,8 @@ export class OrderEventsService {
       } else {
         this.gateway.emitToKitchen('kitchen:order-updated', order);
       }
+
+      await this.orderPush.notifyStatusChanged(order, customerUserId);
     } catch (error) {
       this.logger.warn(
         `No se pudo emitir el cambio de estado del pedido ${order.id} ` +

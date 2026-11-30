@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { OrderEventsService } from './order-events.service';
 import { OrdersGateway } from './orders.gateway';
 
@@ -14,9 +15,16 @@ import { OrdersGateway } from './orders.gateway';
  * `OrdersModule`/`PaymentsModule`. Por eso `OrdersModule`/`PaymentsModule`
  * pueden importar este módulo en un solo sentido, sin `forwardRef`: este
  * módulo nunca importa de vuelta a ninguno de los dos.
+ *
+ * `NotificationsModule` se importa acá (Task 6) para que
+ * `OrderEventsService` pueda inyectar `OrderPushService` y disparar el push
+ * desde el mismo (único) punto de emisión. `OrderPushService` sólo depende
+ * de `ExpoPushClient` y de la tabla `device_tokens` — nada de
+ * `RealtimeModule` —, así que esta es una dependencia en un solo sentido, sin
+ * `forwardRef`.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, NotificationsModule],
   providers: [OrdersGateway, OrderEventsService],
   exports: [OrdersGateway, OrderEventsService],
 })
