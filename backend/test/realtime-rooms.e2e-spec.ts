@@ -440,20 +440,34 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
       ok: true,
     });
 
+    // `raceEvent` llama a `trigger()` de forma sincrónica y no espera su
+    // promesa: si no se captura acá, un 4xx/5xx de cualquiera de los dos
+    // requests (p. ej. el token admin equivocado del fix round anterior)
+    // deja a `recibidoPorA` en null igual, pero por una razón distinta de
+    // la que el test afirma. Se guarda el resultado afuera y se confirma
+    // después de la carrera, no durante.
+    let resultado: { assignStatus: number; acceptStatus: number } | undefined;
     const reasignarYAceptar = (): void => {
-      void request(server)
-        .post(`/admin/orders/${pedidoReasignado}/assign-rider`)
-        .set(auth(adminRealToken))
-        .send({ riderUserId: otroRiderId })
-        .then(() =>
-          request(server)
-            .post(`/admin/orders/${pedidoReasignado}/accept`)
-            .set(auth(adminRealToken)),
-        );
+      void (async () => {
+        const assignRes = await request(server)
+          .post(`/admin/orders/${pedidoReasignado}/assign-rider`)
+          .set(auth(adminRealToken))
+          .send({ riderUserId: otroRiderId });
+        const acceptRes = await request(server)
+          .post(`/admin/orders/${pedidoReasignado}/accept`)
+          .set(auth(adminRealToken));
+        resultado = { assignStatus: assignRes.status, acceptStatus: acceptRes.status };
+      })();
     };
 
     const recibidoPorA = await raceEvent(socketA, 'order:status', reasignarYAceptar);
     expect(recibidoPorA).toBeNull();
+
+    await waitFor(() => {
+      expect(resultado).toBeDefined();
+      expect(resultado?.assignStatus).toBe(200);
+      expect(resultado?.acceptStatus).toBe(200);
+    });
   });
 
   it('un pedido que no existe no abre sala', async () => {
