@@ -211,9 +211,13 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
 
     // El repartidor necesita, además del token, una fila real en `users`
     // (el `riderToken` usa `riderId` como `sub`) y una fila en `riders`,
-    // porque `orders.rider_id` tiene FK contra `riders.user_id`. `RolesGuard`
-    // revalida cualquier rol no-`customer` contra `staff_allowed_emails` en
-    // cada request, así que también hace falta esa fila con `role = 'rider'`.
+    // porque `deliveries.rider_id` tiene FK contra `riders.user_id` (no
+    // `orders.rider_id`, que tiene FK contra `users.id` directo) —
+    // `assignRider` escribe en `deliveries` cuando se asigna/reasigna un
+    // pedido, y este archivo necesita eso para sus fixtures de
+    // `on-the-way`/`delivered`. `RolesGuard` revalida cualquier rol
+    // no-`customer` contra `staff_allowed_emails` en cada request, así que
+    // también hace falta esa fila con `role = 'rider'`.
     riderId = await seedUser(
       'rider-rider-orders@gmail.com',
       'g-rider-orders-rider',
@@ -345,6 +349,17 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
     const res = await request(server).get('/rider/orders').set(auth(riderToken));
     expect(res.status).toBe(200);
     expect(res.body.map((o: OrderDto) => o.id)).toEqual([pedidoReady, pedidoEnCamino]);
+  });
+
+  // Final review, finding 3 (recomendado por el reviewer): mismo chequeo
+  // de fuga de DTO que `orders-tracking.e2e-spec.ts` ("el DTO no expone
+  // userId ni riderId") ya hace del lado del cliente, acá del lado del
+  // repartidor.
+  it('el DTO de la cola del repartidor no expone userId ni riderId', async () => {
+    const res = await request(server).get('/rider/orders').set(auth(riderToken));
+    expect(res.body.length).toBeGreaterThan(0);
+    expect(res.body[0]).not.toHaveProperty('userId');
+    expect(res.body[0]).not.toHaveProperty('riderId');
   });
 
   it('no lista los pedidos de otro repartidor', async () => {
@@ -490,6 +505,11 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
         .post(`/rider/orders/${pedidoReady}/on-the-way`).set(auth(riderToken));
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('on_the_way');
+      // Final review, finding 3: mismo chequeo de fuga de DTO que la lista
+      // (arriba) y que `orders-tracking.e2e-spec.ts`, pero sobre la
+      // respuesta de una acción del repartidor (un `OrderDto` completo).
+      expect(res.body).not.toHaveProperty('userId');
+      expect(res.body).not.toHaveProperty('riderId');
       const [d] = await dataSource.query(
         `select picked_up_at from deliveries where order_id = $1`, [pedidoReady]);
       expect(d.picked_up_at).not.toBeNull();
@@ -509,14 +529,38 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
       expect(p.status).toBe('approved');
     });
 
-    // Review Focus 1
+    // Review Focus 1. Final review, finding 4 (recomendado por el
+    // reviewer): no alcanza con el 404 — hoy lo garantiza
+    // `assertRiderAssigned` corriendo ANTES que la acción en el
+    // controller, pero un reordenamiento futuro no lo detectaría si el
+    // test sólo mira el status code. Se relee el estado real (de `orders`
+    // para `on-the-way`/`delivered`, de `payments` para
+    // `cash-collected`) DESPUÉS del 404 y se afirma que quedó IGUAL que
+    // antes de la request.
     it.each([
-      ['on-the-way', () => pedidoReady],
-      ['delivered', () => pedidoEnCamino],
-      ['cash-collected', () => pedidoEfectivo],
-    ])('un repartidor no puede %s un pedido ajeno', async (accion, pedido) => {
+      ['on-the-way', () => pedidoReady, 'order' as const],
+      ['delivered', () => pedidoEnCamino, 'order' as const],
+      ['cash-collected', () => pedidoEfectivo, 'payment' as const],
+    ])('un repartidor no puede %s un pedido ajeno, y no cambia nada', async (accion, pedido, kind) => {
+      const id = pedido();
+      const readStatus = async (): Promise<string> => {
+        const [row] =
+          kind === 'order'
+            ? await dataSource.query(`select status from orders where id = $1`, [id])
+            : await dataSource.query(
+                `select status from payments where order_id = $1`,
+                [id],
+              );
+        return row.status;
+      };
+
+      const before = await readStatus();
+
       await request(server)
-        .post(`/rider/orders/${pedido()}/${accion}`).set(auth(otroRiderToken)).expect(404);
+        .post(`/rider/orders/${id}/${accion}`).set(auth(otroRiderToken)).expect(404);
+
+      const after = await readStatus();
+      expect(after).toBe(before);
     });
 
     // Review Focus 5

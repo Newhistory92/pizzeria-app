@@ -210,6 +210,33 @@ export class OrdersGateway implements OnGatewayConnection {
   }
 
   /**
+   * Final review (Important, finding 1): sacar a UN repartidor puntual de
+   * la sala de UN pedido puntual — usado por `OrdersService.assignRider`
+   * cuando reasigna el pedido a otro repartidor. Sin esto, el repartidor
+   * anterior se queda en `order:<id>` para siempre (hasta que su socket se
+   * desconecte solo) y sigue recibiendo `order:status` de un pedido que ya
+   * no es suyo, aunque el lado HTTP (`assertRiderAssigned`) ya lo rechace
+   * en el acto — exactamente la regla "sólo los propios" que este plan
+   * entero existe para hacer cumplir.
+   *
+   * `fetchSockets()` (no `this.server.sockets.sockets`, que
+   * `disconnectRevokedStaff` sí usa): esa es la forma soportada de Socket.IO
+   * para listar los sockets de una sala en particular en vez de todos los
+   * conectados al server. Compara `socket.data.user.sub` (no `socket.id`):
+   * un mismo repartidor puede tener más de un socket abierto (dos
+   * pestañas/dispositivos), y los dos tienen que salir de la sala, no sólo
+   * el primero que matchee.
+   */
+  async leaveOrderRoom(orderId: string, riderUserId: string): Promise<void> {
+    const sockets = await this.server.in(`order:${orderId}`).fetchSockets();
+    for (const socket of sockets) {
+      if ((socket.data as AuthenticatedSocket['data'])?.user?.sub === riderUserId) {
+        await socket.leave(`order:${orderId}`);
+      }
+    }
+  }
+
+  /**
    * Cada minuto, desconecta los sockets de personal (`role !== customer`)
    * cuyo acceso fue revocado desde que se conectaron — un `customer` nunca
    * depende de la lista blanca, así que nunca es candidato. El reloj en sí

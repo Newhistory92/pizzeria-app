@@ -8,6 +8,7 @@ import {
 } from '@nestjs/platform-fastify';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import jwt from 'jsonwebtoken';
+import request from 'supertest';
 import { io, Socket } from 'socket.io-client';
 import { AppModule } from '../src/app.module';
 import { dataSource } from '../src/database/data-source';
@@ -34,6 +35,7 @@ const TEST_POINT = { lat: -31.895, lng: -68.895 };
 
 describe('Salas de pedido y cocina del gateway (e2e)', () => {
   let app: NestFastifyApplication;
+  let server: ReturnType<NestFastifyApplication['getHttpServer']>;
   let env: ReturnType<typeof loadEnv>;
   let baseUrl: string;
   let gateway: OrdersGateway;
@@ -43,16 +45,26 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
   const adminEmail = 'admin-rooms@pizzeria.com';
   const riderEmail = 'rider-rooms@pizzeria.com';
   const otroRiderEmail = 'otro-rider-rooms@pizzeria.com';
+  // Final review, finding 1: a diferencia de `adminToken`/`staffToken`
+  // (`sub` inventado, nunca usado por los tests existentes, que sólo
+  // suscriben sockets), el test de reasignación de abajo llama a
+  // `POST /admin/orders/:id/accept`, que escribe
+  // `order_status_history.changed_by_user_id` (columna `uuid`) con
+  // `request.user.sub` — necesita un `sub` que sea un UUID real de
+  // `users`, no un string inventado.
+  const adminRealEmail = 'admin-real-rooms@pizzeria.com';
 
   let customerId: string;
   let otroClienteId: string;
   let riderId: string;
   let otroRiderId: string;
+  let adminRealId: string;
 
   let customerToken: string;
   let otroClienteToken: string;
   let staffToken: string;
   let adminToken: string;
+  let adminRealToken: string;
   let riderToken: string;
   let otroRiderToken: string;
 
@@ -72,6 +84,10 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     jwt.sign({ sub: userId, email, role }, env.JWT_SECRET, {
       expiresIn: '1h',
     });
+
+  const auth = (token: string): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
+  });
 
   const seedUser = async (
     email: string,
@@ -246,6 +262,7 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
     await app.listen(0, '127.0.0.1');
     const address = app.getHttpServer().address() as AddressInfo;
     baseUrl = `http://127.0.0.1:${address.port}`;
+    server = app.getHttpServer();
 
     gateway = moduleFixture.get(OrdersGateway);
     whitelist = moduleFixture.get(StaffWhitelistService);
@@ -257,24 +274,37 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
          ($1, 'staff', true),
          ($2, 'admin', true),
          ($3, 'rider', true),
-         ($4, 'rider', true)
+         ($4, 'rider', true),
+         ($5, 'admin', true)
        on conflict (email) do update set role = excluded.role, active = true`,
-      [staffEmail, adminEmail, riderEmail, otroRiderEmail],
+      [staffEmail, adminEmail, riderEmail, otroRiderEmail, adminRealEmail],
     );
 
     customerId = await seedUser('cliente-rooms@gmail.com', 'g-rooms-1');
     otroClienteId = await seedUser('otro-rooms@gmail.com', 'g-rooms-2');
+    adminRealId = await seedUser(adminRealEmail, 'g-rooms-admin-real', UserRole.ADMIN);
     // El repartidor necesita, además del token, una fila real en `users`
     // (a diferencia de `staffToken`/`adminToken`, que usan un `sub`
     // inventado): `orders.rider_id` tiene FK contra `users.id`, así que
     // asignarle un pedido (más abajo) exige que ese id exista de verdad.
     riderId = await seedUser(riderEmail, 'g-rooms-rider', UserRole.RIDER);
     otroRiderId = await seedUser(otroRiderEmail, 'g-rooms-otro-rider', UserRole.RIDER);
+    // Final review, finding 1: el test de reasignación de abajo llama al
+    // endpoint real de `POST /admin/orders/:id/assign-rider`, y
+    // `OrdersService.assignRider` exige que el NUEVO `riderUserId` tenga
+    // fila en `riders` (no cualquier `user_id` sirve). `riderId` no la
+    // necesita: a ÉL nunca se lo asigna por ese endpoint en este archivo
+    // (su pedido se asigna directo por SQL, como `pedidoAsignado` abajo).
+    await dataSource.query(
+      `insert into riders (user_id, vehicle_type, available) values ($1, 'moto', true)`,
+      [otroRiderId],
+    );
 
     customerToken = signToken(customerId, UserRole.CUSTOMER, 'cliente-rooms@gmail.com');
     otroClienteToken = signToken(otroClienteId, UserRole.CUSTOMER, 'otro-rooms@gmail.com');
     staffToken = signToken('staff-rooms-sub', UserRole.STAFF, staffEmail);
     adminToken = signToken('admin-rooms-sub', UserRole.ADMIN, adminEmail);
+    adminRealToken = signToken(adminRealId, UserRole.ADMIN, adminRealEmail);
     riderToken = signToken(riderId, UserRole.RIDER, riderEmail);
     otroRiderToken = signToken(otroRiderId, UserRole.RIDER, otroRiderEmail);
 
@@ -323,12 +353,22 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
   });
 
   afterAll(async () => {
+    // `deliveries.order_id` tiene FK `ON DELETE NO ACTION` contra `orders`
+    // (mismo motivo que `rider-orders.e2e-spec.ts`): el test de
+    // reasignación de abajo llama al `assign-rider` real, que hace upsert
+    // en `deliveries` — hay que borrar esto antes de `orders` o el delete
+    // de abajo rompe por la FK.
+    await dataSource.query(`delete from deliveries where order_id = any($1)`, [
+      createdOrderIds,
+    ]);
     await dataSource.query(`delete from orders where id = any($1)`, [createdOrderIds]);
     await dataSource.query(`delete from addresses where id = any($1)`, [createdAddressIds]);
     await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
     await dataSource.query(`delete from staff_allowed_emails where email = any($1)`, [
-      [staffEmail, adminEmail, riderEmail, otroRiderEmail],
+      [staffEmail, adminEmail, riderEmail, otroRiderEmail, adminRealEmail],
     ]);
+    // Antes de borrar `users`: `riders.user_id` tiene FK contra `users.id`.
+    await dataSource.query(`delete from riders where user_id = $1`, [otroRiderId]);
     await dataSource.query(`delete from users where id = any($1)`, [createdUserIds]);
     await dataSource.destroy();
     await app.close();
@@ -370,6 +410,50 @@ describe('Salas de pedido y cocina del gateway (e2e)', () => {
       gateway.server.to(`order:${pedidoAsignado}`).emit('order:status', { status: 'accepted' });
     const recibido = await raceEvent(socket, 'order:status', emitirCambioDeEstado);
     expect(recibido).toBeNull();
+  });
+
+  /**
+   * Final review, Important (finding 1, el arreglo principal de esta
+   * ronda): reasignar el pedido a OTRO repartidor tiene que sacar al
+   * repartidor anterior de `order:<id>` — si no, se queda escuchando
+   * `order:status` de un pedido que ya no es suyo (incluida la dirección
+   * del cliente) para siempre, aunque `assertRiderAssigned` ya lo
+   * rechazaría por HTTP en ese mismo instante. Pedido propio (self
+   * contained, no reusa `pedidoAsignado`: ese ya lo usan los dos tests de
+   * arriba, y reasignarlo acá rompería su estado para cualquier test que
+   * corra después).
+   *
+   * Mismo patrón `raceEvent`-antes-de-disparar que "un repartidor no
+   * entra..." arriba: el listener de A se registra ANTES de reasignar +
+   * aceptar, no después — si se registrara después, una entrega
+   * perfectamente síncrona del evento podría pasar desapercibida.
+   */
+  it('reasignar el pedido saca al repartidor anterior de la sala de ese pedido', async () => {
+    const pedidoReasignado = await seedOrder(customerId, 'rooms-k-reasignado');
+    await dataSource.query(`update orders set rider_id = $1 where id = $2`, [
+      riderId,
+      pedidoReasignado,
+    ]);
+
+    const socketA = await connect(riderToken);
+    await expect(subscribeOrder(socketA, pedidoReasignado)).resolves.toMatchObject({
+      ok: true,
+    });
+
+    const reasignarYAceptar = (): void => {
+      void request(server)
+        .post(`/admin/orders/${pedidoReasignado}/assign-rider`)
+        .set(auth(adminRealToken))
+        .send({ riderUserId: otroRiderId })
+        .then(() =>
+          request(server)
+            .post(`/admin/orders/${pedidoReasignado}/accept`)
+            .set(auth(adminRealToken)),
+        );
+    };
+
+    const recibidoPorA = await raceEvent(socketA, 'order:status', reasignarYAceptar);
+    expect(recibidoPorA).toBeNull();
   });
 
   it('un pedido que no existe no abre sala', async () => {

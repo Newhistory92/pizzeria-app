@@ -211,11 +211,12 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
 
     // El repartidor necesita, además del token, una fila real en `users`
     // (el `riderToken` usa `riderId` como `sub`, a diferencia del
-    // `staffToken` de arriba) y una fila en `riders`, porque
-    // `orders.rider_id` tiene FK contra `riders.user_id`. `RolesGuard`
-    // revalida cualquier rol no-`customer` contra `staff_allowed_emails`
-    // en cada request, así que también hace falta esa fila con
-    // `role = 'rider'`.
+    // `staffToken` de arriba): `orders.rider_id` tiene FK contra
+    // `users.id` (no contra `riders.user_id` — esa es la FK de
+    // `deliveries.rider_id`, que este archivo nunca toca, así que no hace
+    // falta una fila en `riders` acá). `RolesGuard` revalida cualquier rol
+    // no-`customer` contra `staff_allowed_emails` en cada request, así que
+    // también hace falta esa fila con `role = 'rider'`.
     riderId = await seedUser('rider-tracking@gmail.com', 'g-tracking-rider', UserRole.RIDER);
     otroRiderId = await seedUser(
       'otro-rider-tracking@gmail.com',
@@ -233,11 +234,6 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
        values ($1, 'rider', true), ($2, 'rider', true)
        on conflict (email) do update set role = excluded.role, active = true`,
       ['rider-tracking@gmail.com', 'otro-rider-tracking@gmail.com'],
-    );
-    await dataSource.query(
-      `insert into riders (user_id, vehicle_type, available)
-       values ($1, 'moto', true), ($2, 'moto', true)`,
-      [riderId, otroRiderId],
     );
 
     const [zone] = await dataSource.query(
@@ -328,10 +324,6 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
         ],
       ],
     );
-    // Antes de borrar `users`: `riders.user_id` tiene FK contra `users.id`.
-    await dataSource.query(`delete from riders where user_id = any($1)`, [
-      [riderId, otroRiderId],
-    ]);
     await dataSource.query(`delete from users where id = any($1)`, [
       createdUserIds,
     ]);

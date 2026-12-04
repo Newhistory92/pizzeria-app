@@ -4,6 +4,7 @@ import {
   ConflictException,
   Inject,
   Injectable,
+  Logger,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectDataSource, InjectRepository } from '@nestjs/typeorm';
@@ -28,6 +29,7 @@ import { AccessTokenPayload } from '../../common/roles.guard';
 import { canTransition } from './order-state-machine';
 import { ZoneResolverService } from '../delivery/zone-resolver.service';
 import { OrderEventsService } from '../realtime/order-events.service';
+import { OrdersGateway } from '../realtime/orders.gateway';
 
 /**
  * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
@@ -162,6 +164,8 @@ interface AddressForOrderRow {
  */
 @Injectable()
 export class OrdersService {
+  private readonly logger = new Logger(OrdersService.name);
+
   constructor(
     @InjectDataSource() private readonly dataSource: DataSource,
     private readonly pricingService: PricingService,
@@ -172,6 +176,7 @@ export class OrdersService {
     private readonly mercadoPago: MercadoPagoClient,
     private readonly zoneResolver: ZoneResolverService,
     private readonly orderEvents: OrderEventsService,
+    private readonly gateway: OrdersGateway,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -480,11 +485,13 @@ export class OrdersService {
   }
 
   /**
-   * Chequeo de pertenencia que Task 3 reusa en sus tres endpoints de acción
-   * del repartidor (aceptar/marcar en camino/entregado, lo que sea que
-   * defina ese task). Mismo mensaje y mismo criterio "no existe o no es
-   * tuyo ⇒ 404, nunca 403" que `findByIdFor` (ver su comentario): un
-   * repartidor nunca se entera de que un pedido ajeno existe.
+   * Chequeo de pertenencia que Task 3 reusa en los tres endpoints de acción
+   * del repartidor (`RiderOrdersController`: marcar en camino, entregado, y
+   * cobro en efectivo — aceptar/rechazar/cancelar siguen siendo
+   * exclusivos de admin/staff, vía `OrdersAdminController`, nunca del
+   * repartidor). Mismo mensaje y mismo criterio "no existe o no es tuyo ⇒
+   * 404, nunca 403" que `findByIdFor` (ver su comentario): un repartidor
+   * nunca se entera de que un pedido ajeno existe.
    */
   async assertRiderAssigned(orderId: string, riderUserId: string): Promise<void> {
     const [row]: Array<{ rider_id: string | null }> = await this.dataSource.query(
@@ -681,6 +688,25 @@ export class OrdersService {
    * `orders.status`, es ortogonal a la máquina de estados (se puede asignar
    * en cualquier estado no terminal, y de hecho el pedido de Mercado Pago
    * de los tests queda en `accepted` sin que esto lo bloquee).
+   *
+   * Final review (Important, finding 1): una REASIGNACIÓN (el pedido ya
+   * tenía otro repartidor asignado) tiene que sacar a ESE repartidor
+   * anterior de la sala de Socket.IO del pedido (`order:<id>`, ver
+   * `OrdersGateway.leaveOrderRoom`) — si no, se queda escuchando
+   * `order:status` de un pedido que ya no es suyo para siempre (hasta que
+   * su socket se desconecte solo), aunque el lado HTTP
+   * (`assertRiderAssigned`) ya lo rechace en el acto. El `rider_id`
+   * ANTERIOR se lee dentro de la MISMA transacción que hace el update
+   * (`select ... for update`, mismo patrón de row lock que
+   * `lockForTransition`), para que no haya ventana entre leer el valor
+   * viejo y escribir el nuevo. El `leaveOrderRoom` en sí corre DESPUÉS de
+   * que la transacción ya hizo commit (mismo principio que
+   * `transition`/`OrderEventsService.emitStatusChanged`: un efecto de
+   * tiempo real nunca es parte de la atomicidad de la escritura), envuelto
+   * en try/catch que loguea y nunca propaga — mismo criterio que
+   * `OrderEventsService.emitStatusChanged`: un socket que no se puede sacar
+   * de la sala no tiene nada que ver con si `assignRider` en sí tuvo éxito,
+   * que ya está commiteado en la base.
    */
   async assignRider(orderId: string, riderUserId: string): Promise<void> {
     const [rider]: Array<{ user_id: string }> = await this.dataSource.query(
@@ -693,23 +719,22 @@ export class OrdersService {
       );
     }
 
+    let previousRiderId: string | null = null;
+
     await this.dataSource.transaction(async (manager) => {
-      // Para `UPDATE ... RETURNING`, `query()` del driver de Postgres NO
-      // devuelve directamente las filas (a diferencia de un `INSERT ...
-      // RETURNING`, como en `createOrder`): devuelve la tupla
-      // `[filas, cantidadAfectada]` (ver `PostgresQueryRunner.query`).
-      // Desestructurar como si fuera un array de filas (`[order]`) sería un
-      // bug sutil: `order` quedaría en la propia lista de filas (`[]` si no
-      // matcheó ninguna), que es truthy aunque esté vacía — el `if (!order)`
-      // nunca dispararía y un `orderId` inexistente terminaría rompiendo el
-      // insert de `deliveries` por la FK en vez de devolver 404.
-      const [updatedRows]: [Array<{ id: string }>, number] = await manager.query(
-        `update orders set rider_id = $1 where id = $2 returning id`,
-        [riderUserId, orderId],
+      const [existing]: Array<{ rider_id: string | null }> = await manager.query(
+        `select rider_id from orders where id = $1 for update`,
+        [orderId],
       );
-      if (updatedRows.length === 0) {
+      if (!existing) {
         throw new NotFoundException(`Pedido ${orderId} no encontrado`);
       }
+      previousRiderId = existing.rider_id;
+
+      await manager.query(`update orders set rider_id = $1 where id = $2`, [
+        riderUserId,
+        orderId,
+      ]);
 
       await manager.query(
         `insert into deliveries (order_id, rider_id, assigned_at)
@@ -719,6 +744,19 @@ export class OrdersService {
         [orderId, riderUserId],
       );
     });
+
+    if (previousRiderId !== null && previousRiderId !== riderUserId) {
+      try {
+        await this.gateway.leaveOrderRoom(orderId, previousRiderId);
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo sacar al repartidor anterior (${previousRiderId}) de la ` +
+            `sala del pedido ${orderId} tras reasignarlo a ${riderUserId}: ` +
+            `${(error as Error).message}. La reasignación ya está commiteada en ` +
+            `la base; un socket que no se pudo sacar de la sala no la revierte.`,
+        );
+      }
+    }
   }
 
   /**
