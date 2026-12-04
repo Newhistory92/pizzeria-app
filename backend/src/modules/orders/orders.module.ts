@@ -10,6 +10,7 @@ import { OrderExpiryService } from './order-expiry.service';
 import { OrdersAdminController } from './orders-admin.controller';
 import { OrdersController } from './orders.controller';
 import { OrdersService } from './orders.service';
+import { RiderOrdersController } from './rider-orders.controller';
 
 /**
  * `AuthModule` provee `RolesGuard` para `OrdersController`/
@@ -70,7 +71,7 @@ import { OrdersService } from './orders.service';
     RealtimeModule,
     forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrdersController, OrdersAdminController],
+  controllers: [OrdersController, OrdersAdminController, RiderOrdersController],
   providers: [OrdersService, OrderExpiryService],
   exports: [OrdersService],
 })

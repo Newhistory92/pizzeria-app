@@ -40,11 +40,15 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
   let customerId: string;
   let otroClienteId: string;
   let clienteMineId: string;
+  let riderId: string;
+  let otroRiderId: string;
 
   let customerToken: string;
   let otroClienteToken: string;
   let staffToken: string;
   let clienteMineToken: string;
+  let riderToken: string;
+  let otroRiderToken: string;
 
   let zoneId: string;
   let addressId: string;
@@ -52,6 +56,7 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
 
   let orderId: string;
   let pendingPaymentId: string;
+  let orderSinRider: string;
   let masNuevo: string;
   let masViejo: string;
 
@@ -69,12 +74,16 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       expiresIn: '1h',
     });
 
-  const seedUser = async (email: string, googleId: string): Promise<string> => {
+  const seedUser = async (
+    email: string,
+    googleId: string,
+    role: UserRole = UserRole.CUSTOMER,
+  ): Promise<string> => {
     const rows = await dataSource.query(
       `insert into users (role, email, google_id, name)
-       values ('customer', $1, $2, 'Test')
+       values ($1, $2, $3, 'Test')
        returning id`,
-      [email, googleId],
+      [role, email, googleId],
     );
     createdUserIds.push(rows[0].id);
     return rows[0].id;
@@ -200,6 +209,33 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       ['staff-tracking@pizzeria.com'],
     );
 
+    // El repartidor necesita, además del token, una fila real en `users`
+    // (el `riderToken` usa `riderId` como `sub`, a diferencia del
+    // `staffToken` de arriba): `orders.rider_id` tiene FK contra
+    // `users.id` (no contra `riders.user_id` — esa es la FK de
+    // `deliveries.rider_id`, que este archivo nunca toca, así que no hace
+    // falta una fila en `riders` acá). `RolesGuard` revalida cualquier rol
+    // no-`customer` contra `staff_allowed_emails` en cada request, así que
+    // también hace falta esa fila con `role = 'rider'`.
+    riderId = await seedUser('rider-tracking@gmail.com', 'g-tracking-rider', UserRole.RIDER);
+    otroRiderId = await seedUser(
+      'otro-rider-tracking@gmail.com',
+      'g-tracking-otro-rider',
+      UserRole.RIDER,
+    );
+    riderToken = signToken(riderId, UserRole.RIDER, 'rider-tracking@gmail.com');
+    otroRiderToken = signToken(
+      otroRiderId,
+      UserRole.RIDER,
+      'otro-rider-tracking@gmail.com',
+    );
+    await dataSource.query(
+      `insert into staff_allowed_emails (email, role, active)
+       values ($1, 'rider', true), ($2, 'rider', true)
+       on conflict (email) do update set role = excluded.role, active = true`,
+      ['rider-tracking@gmail.com', 'otro-rider-tracking@gmail.com'],
+    );
+
     const [zone] = await dataSource.query(
       `insert into delivery_zones
         (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
@@ -236,6 +272,14 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       productNameSnapshot: 'Napolitana',
     });
 
+    // `orderId` queda asignado a `riderId` (el repartidor "dueño" de los
+    // tests de abajo); `orderSinRider` nunca tiene `rider_id` seteado.
+    await dataSource.query(`update orders set rider_id = $1 where id = $2`, [
+      riderId,
+      orderId,
+    ]);
+    orderSinRider = pendingPaymentId;
+
     // Dos pedidos del cliente DEDICADO a "mine", y ningún otro: así la
     // igualdad exacta de IDs del test de abajo no depende de qué otros
     // pedidos haya en la base.
@@ -271,7 +315,14 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
     ]);
     await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
     await dataSource.query(
-      `delete from staff_allowed_emails where email = 'staff-tracking@pizzeria.com'`,
+      `delete from staff_allowed_emails where email = any($1)`,
+      [
+        [
+          'staff-tracking@pizzeria.com',
+          'rider-tracking@gmail.com',
+          'otro-rider-tracking@gmail.com',
+        ],
+      ],
     );
     await dataSource.query(`delete from users where id = any($1)`, [
       createdUserIds,
@@ -300,6 +351,32 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       .get(`/orders/${orderId}`)
       .set(auth(staffToken))
       .expect(200);
+  });
+
+  it('el repartidor asignado ve su pedido', async () => {
+    await request(server).get(`/orders/${orderId}`).set(auth(riderToken)).expect(200);
+  });
+
+  // Review Focus 1
+  it('un repartidor no ve el pedido de otro repartidor', async () => {
+    await request(server)
+      .get(`/orders/${orderId}`)
+      .set(auth(otroRiderToken))
+      .expect(404);
+  });
+
+  // Review Focus 2
+  it('un repartidor sin pedido asignado no ve ninguno', async () => {
+    await request(server)
+      .get(`/orders/${orderSinRider}`)
+      .set(auth(riderToken))
+      .expect(404);
+  });
+
+  it('el DTO no expone userId ni riderId', async () => {
+    const res = await request(server).get(`/orders/${orderId}`).set(auth(customerToken));
+    expect(res.body).not.toHaveProperty('userId');
+    expect(res.body).not.toHaveProperty('riderId');
   });
 
   it('GET /orders/mine devuelve sólo los del token, más nuevo primero', async () => {
