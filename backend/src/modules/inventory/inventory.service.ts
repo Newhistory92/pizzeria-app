@@ -41,34 +41,48 @@ export class InventoryService {
    * por tamaño) no es un error: simplemente no aporta nada al mapa de
    * consumo.
    *
-   * Precisión (fix round 1, Important 2): `product_ingredients.quantity` y
+   * Precisión (fix round 1, Important 2; reestructurado en fix round 2 —
+   * ver más abajo): `product_ingredients.quantity` y
    * `order_ingredient_consumptions.quantity` son `numeric(10,3)`, que el
    * driver `pg` devuelve/espera como string, nunca como `number`. Toda la
-   * aritmética de este método corre en MILÉSIMAS ENTERAS (`number`, pero
-   * siempre un entero), no en `number` decimal: una cantidad como "0.003"
-   * se parsea UNA sola vez a `3` (milésimas) — esa conversión es segura
-   * porque el string que devuelve Postgres es un decimal exacto con como
-   * mucho 3 decimales — y a partir de ahí la fracción de la mitad, la
-   * exclusión de quitados y la multiplicación por `item.quantity` son todas
-   * operaciones sobre enteros (suma y multiplicación por un entero, exactas
-   * siempre; la única división es la fracción de la mitad, ver más abajo).
-   * Esto elimina estructuralmente el riesgo de que un error de redondeo de
-   * punto flotante (p. ej. al multiplicar por 0.5 una cantidad "rara" como
-   * 0.003 o 0.005 y después formatear con `toFixed(3)`) empuje el resultado
-   * para el lado equivocado de un empate de redondeo — nunca se opera con
-   * decimales de punto flotante hasta el paso final de formateo, que sólo
-   * divide por 1000 para construir el string `numeric(10,3)` a insertar (un
-   * entero de milésimas dividido por 1000 cae, en la práctica, siempre del
-   * lado correcto de `toFixed(3)`: el error de representación de un
-   * `number` de JS en esa división es muchísimo menor que el medio-milésimo
-   * que haría falta para cruzar el borde de redondeo).
+   * aritmética de este método corre en ENTEROS, no en `number` decimal: una
+   * cantidad como "0.003" se parsea UNA sola vez a `3` (milésimas) — esa
+   * conversión es segura porque el string que devuelve Postgres es un
+   * decimal exacto con como mucho 3 decimales. Nunca se opera con decimales
+   * de punto flotante hasta el paso final de formateo, por insumo (ver más
+   * abajo).
    *
-   * Regla de desempate al partir una cantidad IMPAR de milésimas por la
-   * mitad (fracción de mitad, `left`/`right`): redondeo hacia arriba
-   * ("round-half-up", `Math.round`) — el brief no fija una regla exacta;
-   * ésta es la elección más simple y predecible, y la única que hace falta
-   * documentar (no hay ningún caso de negativos: toda cantidad de receta es
-   * ≥ 0).
+   * Fix round 2 (bug introducido por el round 1): la fracción de mitad
+   * (×0.5) NO se redondea mitad por mitad. Si se redondeara ahí ("milésimas
+   * enteras por mitad"), dos mitades que comparten el MISMO insumo en una
+   * cantidad IMPAR de milésimas (p. ej. 125 ⇒ "0.125") redondearían cada
+   * una por separado (`round(125/2) = 63`) y sumarían 126 en vez de 125 —
+   * exactamente el caso que el propio plan señala como el que TIENE que
+   * salir exacto sin ningún caso especial ("0.5 + 0.5 da exactamente 1").
+   * Para evitarlo, la fracción de mitad se acumula en una unidad más fina
+   * que la milésima — "media milésima" (milésima × 2) — en vez de
+   * redondear ahí: una mitad `full` aporta `recipeThousandths × 2` (×1
+   * entero, en esta unidad más fina) y una mitad `left`/`right` aporta
+   * `recipeThousandths × 1` (×0.5 exacto en milésimas, SIN redondear,
+   * porque en la unidad de medias-milésimas ×0.5 es simplemente ×1, un
+   * entero siempre exacto, impar o par). La multiplicación por
+   * `item.quantity` y la suma entre mitades e ítems siguen siendo enteras y
+   * exactas en esa misma unidad. Sólo al final, por insumo (ya sumado TODO
+   * el pedido), se divide por 2 para volver a milésimas — ésa es la ÚNICA
+   * división/redondeo de todo el método, y pasa una sola vez por insumo,
+   * nunca por mitad ni por ítem.
+   *
+   * Regla de desempate en esa única división final (milésimas impares de
+   * "medias milésimas" totales, que sólo puede pasar si la suma de todo el
+   * pedido para ese insumo quedó en un número impar de medias-milésimas):
+   * redondeo hacia arriba ("round-half-up", `Math.round`) — el brief no
+   * fija una regla exacta; ésta es la elección más simple y predecible, y
+   * la única que hace falta documentar (no hay ningún caso de negativos:
+   * toda cantidad de receta es ≥ 0). El paso final de formateo (dividir por
+   * 1000 para construir el string `numeric(10,3)`) sigue siendo seguro
+   * aunque pase por `number`: el error de representación de esa división en
+   * punto flotante es muchísimo menor que el medio-milésimo que haría
+   * falta para cruzar un borde de redondeo.
    */
   async freezeConsumption(
     manager: EntityManager,
@@ -123,11 +137,14 @@ export class InventoryService {
       return recipe;
     };
 
-    // Milésimas enteras, sumadas a través de TODOS los ítems del pedido
-    // (bucle externo) y sus mitades (bucle interno) — un mismo insumo
-    // compartido por dos ítems distintos del array (no sólo por las dos
-    // mitades de un mitad-y-mitad) termina en la misma entrada del `Map`.
-    const totalsThousandths = new Map<string, number>();
+    // Acumulado en MEDIAS-MILÉSIMAS (milésima × 2), no en milésimas: así la
+    // fracción de mitad (×0.5) nunca necesita redondear mitad por mitad (ver
+    // el comentario del método, fix round 2). Sumado a través de TODOS los
+    // ítems del pedido (bucle externo) y sus mitades (bucle interno) — un
+    // mismo insumo compartido por dos ítems distintos del array (no sólo
+    // por las dos mitades de un mitad-y-mitad) termina en la misma entrada
+    // del `Map`.
+    const totalsHalfThousandths = new Map<string, number>();
     for (const item of items) {
       for (const half of item.halves) {
         // 2. Los ingredientes quitados de ESTA mitad únicamente.
@@ -142,26 +159,29 @@ export class InventoryService {
           if (removedIngredientIds.has(ingredientId)) {
             continue;
           }
-          // 1. La fracción de la mitad: una pizza física, no dos — "sin
-          // cebolla en la izquierda" y la receta de la derecha son
-          // independientes entre sí. `full` cuenta la receta entera (sin
-          // redondeo: ya es un entero); `left`/`right` la parten al medio
-          // con round-half-up (ver el comentario del método).
-          const halfThousandths =
-            half.half === 'full'
-              ? recipeThousandths
-              : Math.round(recipeThousandths / 2);
+          // 1. La fracción de la mitad, en medias-milésimas: `full` (×1 en
+          // milésimas) es ×2 en esta unidad; `left`/`right` (×0.5 en
+          // milésimas) es ×1 en esta unidad — ambos casos son una
+          // multiplicación entera EXACTA, nunca una división que haya que
+          // redondear acá.
+          const halfHalfThousandths =
+            half.half === 'full' ? recipeThousandths * 2 : recipeThousandths;
           // 3. La cantidad del ítem: multiplicación entera, siempre exacta.
-          const amountThousandths = halfThousandths * item.quantity;
-          totalsThousandths.set(
+          const amountHalfThousandths = halfHalfThousandths * item.quantity;
+          totalsHalfThousandths.set(
             ingredientId,
-            (totalsThousandths.get(ingredientId) ?? 0) + amountThousandths,
+            (totalsHalfThousandths.get(ingredientId) ?? 0) + amountHalfThousandths,
           );
         }
       }
     }
 
-    for (const [ingredientId, totalThousandths] of totalsThousandths) {
+    for (const [ingredientId, totalHalfThousandths] of totalsHalfThousandths) {
+      // Única división (y único redondeo) de todo el método: de
+      // medias-milésimas de vuelta a milésimas, ya con TODO el pedido
+      // sumado para este insumo — round-half-up (ver el comentario del
+      // método).
+      const totalThousandths = Math.round(totalHalfThousandths / 2);
       // Un consumo que resolvió a cero (p. ej. el único insumo de un
       // producto se quitó de todas las mitades en las que aparecía) no es
       // un hecho que valga la pena registrar — ver la nota del brief sobre
@@ -170,8 +190,8 @@ export class InventoryService {
       if (totalThousandths <= 0) {
         continue;
       }
-      // Único punto de conversión de vuelta a decimal: dividir por 1000 y
-      // formatear a 3 decimales para el `numeric(10,3)` de destino.
+      // Única conversión de vuelta a decimal: dividir por 1000 y formatear
+      // a 3 decimales para el `numeric(10,3)` de destino.
       const quantity = (totalThousandths / 1000).toFixed(3);
       await manager.query(
         `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)

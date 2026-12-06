@@ -51,14 +51,19 @@ interface ItemSpec {
  * pedido, sin volver a resolver la receta.
  *
  * Catálogo propio de este archivo: un solo tamaño (`grande`) y una sola masa
- * (`comun`), tres productos (`napolitana`, `fugazzeta`, `sinReceta`) y tres
- * insumos (`queso`, `tomate`, `cebolla`). La receta de `napolitana` tiene a
- * propósito una fila de `queso` para `size_id = null` (0.200) Y otra para
- * `size_id = grande` (0.300) — la específica tiene que ganar entera, no
- * promediarse ni sumarse con la general (Review Focus 1). La de `fugazzeta`
- * lleva `queso` (0.400) y `cebolla` (0.100, removible) — usada para los
- * casos de mitad y mitad y de ingredientes quitados (Review Focus 2 y 3).
- * `sinReceta` no tiene ninguna fila en `product_ingredients`.
+ * (`comun`), cuatro productos (`napolitana`, `fugazzeta`, `sinReceta`,
+ * `compartido`) y cinco insumos (`queso`, `tomate`, `cebolla`, `pizca`,
+ * `oregano`). La receta de `napolitana` tiene a propósito una fila de
+ * `queso` para `size_id = null` (0.200) Y otra para `size_id = grande`
+ * (0.300) — la específica tiene que ganar entera, no promediarse ni sumarse
+ * con la general (Review Focus 1). La de `fugazzeta` lleva `queso` (0.400),
+ * `cebolla` (0.100, removible) — usada para los casos de mitad y mitad y de
+ * ingredientes quitados (Review Focus 2 y 3) — y `pizca` (0.003, fix round
+ * 1: empate de redondeo de una sola mitad). `sinReceta` no tiene ninguna
+ * fila en `product_ingredients`. `compartido` lleva `oregano` (0.125, fix
+ * round 2: las DOS mitades comparten el mismo insumo a una cantidad impar
+ * de milésimas, y tienen que sumar exacto sin redondear cada mitad por
+ * separado).
  */
 describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
   let app: NestFastifyApplication;
@@ -76,11 +81,15 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
   let napolitana: string;
   let fugazzeta: string;
   let sinReceta: string;
+  /** Producto dedicado al caso de "dos mitades comparten un insumo en cantidad impar de milésimas" (fix round 2) — aparte, para no alterar la receta de `napolitana`/`fugazzeta` que ya usan los demás tests. */
+  let compartido: string;
   let queso: string;
   let tomate: string;
   let cebolla: string;
   /** Receta de `fugazzeta`: 0.003 — usada sólo para el caso de empate de redondeo al partir una cantidad impar de milésimas por la mitad (fix round 1, Important 2). */
   let pizca: string;
+  /** Receta de `compartido`: 0.125 (milésimas impares) — usada sólo para el caso de dos mitades que comparten el MISMO insumo a esa cantidad (fix round 2: tienen que sumar exacto, no redondear cada mitad por separado). */
+  let oregano: string;
 
   const productIds: string[] = [];
   const ingredientIds: string[] = [];
@@ -237,6 +246,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     napolitana = await insertProduct(`Napolitana stock ${s}`);
     fugazzeta = await insertProduct(`Fugazzeta stock ${s}`);
     sinReceta = await insertProduct(`SinReceta stock ${s}`);
+    compartido = await insertProduct(`Compartido stock ${s}`);
 
     const insertIngredient = async (name: string): Promise<string> => {
       const [row] = await dataSource.query(
@@ -252,6 +262,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     tomate = await insertIngredient(`Tomate stock ${s}`);
     cebolla = await insertIngredient(`Cebolla stock ${s}`);
     pizca = await insertIngredient(`Pizca stock ${s}`);
+    oregano = await insertIngredient(`Oregano stock ${s}`);
 
     const insertProductIngredient = async (
       productId: string,
@@ -280,6 +291,12 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     await insertProductIngredient(fugazzeta, null, queso, '0.400', false);
     await insertProductIngredient(fugazzeta, null, cebolla, '0.100', true);
     await insertProductIngredient(fugazzeta, null, pizca, '0.003', false);
+    // `compartido`: `oregano` (0.125, milésimas impares) — fix round 2: dos
+    // mitades de este MISMO producto tienen que congelar exactamente 0.125
+    // en total (no redondear 0.0625 hacia 0.063 en cada mitad y sumar
+    // 0.126). Aparte de `napolitana`/`fugazzeta` a propósito, para no
+    // alterar los demás tests que ya ejercitan la receta de esos dos.
+    await insertProductIngredient(compartido, null, oregano, '0.125', false);
     // `sinReceta`: a propósito, sin ninguna fila en `product_ingredients`.
 
     customerId = await seedUser('cliente-stock@gmail.com', 'g-stock-1');
@@ -461,6 +478,28 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     createdOrderIds.push(body.id);
     // 0.003 / 2 = 0.0015 → round-half-up → 0.002
     expect(await cantidadDe(body.id, pizca)).toBe('0.002');
+  });
+
+  /**
+   * Fix round 2: el round 1 redondeaba la fracción de mitad (×0.5) MITAD
+   * POR MITAD (`Math.round(recipeThousandths / 2)` por cada mitad, antes de
+   * sumar). Para un insumo compartido por las DOS mitades a una cantidad
+   * IMPAR de milésimas (0.125 = 125), eso daba `round(62.5) = 63` por
+   * mitad, y las dos mitades sumaban 126 milésimas en vez de 125 — un
+   * sobre-conteo garantizado, no un caso raro, y justo el que el propio
+   * plan señala como el que tiene que salir exacto sin ningún caso
+   * especial ("0.5 + 0.5 da exactamente 1"). Acá las dos mitades son el
+   * MISMO producto (`compartido`), así que `oregano` (0.125, general) se
+   * resuelve igual para las dos — el resultado tiene que ser exactamente
+   * 0.125, ni 0.126 ni 0.124.
+   */
+  it('dos mitades que comparten un insumo en cantidad impar de milésimas suman exacto, sin redondear de más', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, halves: [compartido, compartido], quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, oregano)).toBe('0.125');
   });
 
   it('un producto sin receta cargada no congela nada y el pedido se crea igual', async () => {
