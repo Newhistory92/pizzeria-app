@@ -603,6 +603,54 @@ describe('Alerta de stock mínimo al cruzar el mínimo (e2e)', () => {
       expect(res.status).toBe(404);
     });
 
+    /**
+     * Task 3 del plan de reportes financieros: `registerMovement` acepta un
+     * `unitCostCents` opcional en el body. Si viene, congela ESE valor (el
+     * precio realmente pagado) en vez del costo del catálogo — `tomate` está
+     * seedeado arriba con `cost_per_unit_cents = 999`, a propósito distinto
+     * de 1500, para que el test no pueda pasar por accidente si el código
+     * ignorara el valor del body y usara siempre el del insumo.
+     */
+    it('una compra con unitCostCents congela el precio pagado', async () => {
+      await registrar({ ingredientId: tomate, type: 'purchase', quantity: 3, unitCostCents: 1500 });
+      const [mov] = await dataSource.query(
+        `select unit_cost_cents from stock_movements where ingredient_id = $1`, [tomate]);
+      expect(mov.unit_cost_cents).toBe(1500);
+    });
+
+    it('cargar una compra no cambia el costo del catálogo', async () => {
+      await registrar({ ingredientId: tomate, type: 'purchase', quantity: 3, unitCostCents: 1500 });
+      const [ing] = await dataSource.query(
+        `select cost_per_unit_cents from ingredients where id = $1`, [tomate]);
+      expect(ing.cost_per_unit_cents).toBe(999);
+    });
+
+    it('sin unitCostCents cae al costo del insumo', async () => {
+      await registrar({ ingredientId: tomate, type: 'waste', quantity: 1, reason: 'Se pasó' });
+      const [mov] = await dataSource.query(
+        `select unit_cost_cents from stock_movements where ingredient_id = $1`, [tomate]);
+      expect(mov.unit_cost_cents).toBe(999);
+    });
+
+    it.each([
+      ['negativo', -1],
+      ['no entero', 10.5],
+      ['no numérico', 'abc'],
+    ])('rechaza un unitCostCents %s sin escribir nada', async (_caso, unitCostCents) => {
+      const res = await registrar({ ingredientId: tomate, type: 'purchase', quantity: 1, unitCostCents });
+      expect(res.status).toBe(400);
+      expect(await dataSource.query(
+        `select id from stock_movements where ingredient_id = $1`, [tomate])).toEqual([]);
+    });
+
+    it('ningún GET de inventario expone el costo congelado', async () => {
+      await registrar({ ingredientId: tomate, type: 'purchase', quantity: 1, unitCostCents: 1500 });
+      const res = await request(server)
+        .get(`/admin/inventory/movements?ingredientId=${tomate}`).set(auth(staffToken));
+      expect(res.body[0]).not.toHaveProperty('unitCostCents');
+      expect(res.body[0]).not.toHaveProperty('unit_cost_cents');
+    });
+
     it('un ajuste hacia abajo que cruza el mínimo también alerta', async () => {
       await dataSource.query(
         `update ingredients set stock_quantity = 0.400, min_stock = 0.200 where id = $1`,

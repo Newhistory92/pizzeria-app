@@ -650,6 +650,35 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
       expect(mov.created_by).toBe(staffUserId);
     });
 
+    /**
+     * Task 3 del plan de reportes financieros: `applyConsumption` tiene que
+     * congelar en `stock_movements.unit_cost_cents` el costo del insumo que
+     * valía EN ESE MOMENTO (bajo el lock de fila de `ingredients` que ya
+     * toma el `update ... returning`), no uno leído antes de tomar ese lock.
+     */
+    it('el consumo congela el costo del insumo al aceptar el pedido', async () => {
+      await dataSource.query(`update ingredients set cost_per_unit_cents = 1200 where id = $1`, [queso]);
+      const orderId = await pedidoPendiente([{ sizeId: grande, productId: napolitana, quantity: 1 }]);
+      await aceptar(orderId);
+      const [mov] = await dataSource.query(
+        `select unit_cost_cents from stock_movements where order_id = $1 and type = 'consumption'`,
+        [orderId],
+      );
+      expect(mov.unit_cost_cents).toBe(1200);
+    });
+
+    it('cambiar el costo del insumo no mueve el costo ya congelado', async () => {
+      await dataSource.query(`update ingredients set cost_per_unit_cents = 1200 where id = $1`, [queso]);
+      const orderId = await pedidoPendiente([{ sizeId: grande, productId: napolitana, quantity: 1 }]);
+      await aceptar(orderId);
+      await dataSource.query(`update ingredients set cost_per_unit_cents = 9999 where id = $1`, [queso]);
+      const [mov] = await dataSource.query(
+        `select unit_cost_cents from stock_movements where order_id = $1 and type = 'consumption'`,
+        [orderId],
+      );
+      expect(mov.unit_cost_cents).toBe(1200);
+    });
+
     // Review Focus 1
     it('aplicar el consumo dos veces no descuenta dos veces', async () => {
       const orderId = await pedidoPendiente([
