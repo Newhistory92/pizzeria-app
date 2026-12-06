@@ -632,6 +632,21 @@ describe('Alerta de stock mínimo al cruzar el mínimo (e2e)', () => {
       expect(mov.unit_cost_cents).toBe(999);
     });
 
+    /**
+     * Global Constraint del plan: `0` es un `unitCostCents` válido (insumo
+     * regalado/muestra, costo real), no "no vino". `tomate` sigue seedeado
+     * con `cost_per_unit_cents = 999` (≠ 0) arriba, así que este test no
+     * puede pasar por accidente si una futura edición cambiara el `??` de
+     * `registerMovement` por un `||` — eso trataría a `0` como falsy y
+     * caería al costo del catálogo (999), no a 0.
+     */
+    it('un unitCostCents de 0 se congela tal cual, no cae al costo del catálogo', async () => {
+      await registrar({ ingredientId: tomate, type: 'purchase', quantity: 1, unitCostCents: 0 });
+      const [mov] = await dataSource.query(
+        `select unit_cost_cents from stock_movements where ingredient_id = $1`, [tomate]);
+      expect(mov.unit_cost_cents).toBe(0);
+    });
+
     it.each([
       ['negativo', -1],
       ['no entero', 10.5],
