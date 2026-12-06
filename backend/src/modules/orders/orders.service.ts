@@ -23,6 +23,7 @@ import {
   MERCADO_PAGO_CLIENT,
   MercadoPagoClient,
 } from '../payments/mercado-pago.client';
+import { InventoryService } from '../inventory/inventory.service';
 import { OrderStatus, PaymentMethod } from './entities/order.entity';
 import { UserRole } from '../auth/entities/user.entity';
 import { AccessTokenPayload } from '../../common/roles.guard';
@@ -177,6 +178,7 @@ export class OrdersService {
     private readonly zoneResolver: ZoneResolverService,
     private readonly orderEvents: OrderEventsService,
     private readonly gateway: OrdersGateway,
+    private readonly inventoryService: InventoryService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -301,6 +303,18 @@ export class OrdersService {
           );
 
         await this.insertItems(manager, orderRow.id, priced.items);
+
+        // Task 2 (stock por receta): se congela el consumo de insumos AHORA,
+        // dentro de la misma transacción, con los ids que `priced.items`
+        // todavía tiene — `order_items`/`order_item_halves` (recién
+        // insertados arriba) sólo guardan nombres, nunca ids de catálogo, así
+        // que ésta es la única oportunidad de resolver la receta de este
+        // pedido. Si el pedido no se crea (rollback), este insert tampoco.
+        await this.inventoryService.freezeConsumption(
+          manager,
+          orderRow.id,
+          priced.items,
+        );
 
         await manager.query(
           `insert into order_status_history (order_id, status, changed_by_user_id)

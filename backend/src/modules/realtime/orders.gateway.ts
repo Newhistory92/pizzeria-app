@@ -22,6 +22,20 @@ export interface AuthenticatedSocket extends Socket {
 }
 
 /**
+ * Payload de `stock:low` (Task 4 del plan de stock por receta, ver
+ * `emitStockAlert`). `stockQuantity`/`minStock` viajan como `string`: son
+ * columnas `numeric(10,3)`, que el driver `pg` siempre devuelve como string
+ * (mismo motivo que el comentario de `freezeConsumption` en
+ * `InventoryService`), nunca como `number`.
+ */
+export interface StockAlertPayload {
+  ingredientId: string;
+  name: string;
+  stockQuantity: string;
+  minStock: string;
+}
+
+/**
  * Formato de UUID (sin atarse a una versión en particular, igual que
  * `orders.id`, generado por Postgres). Fix round 1 (Important 2 del
  * reviewer): `handleSubscribeOrder` usa `body.orderId` tal cual en una
@@ -204,9 +218,29 @@ export class OrdersGateway implements OnGatewayConnection {
     this.server.to(`order:${orderId}`).emit(event, payload);
   }
 
-  /** Emite `event` a la sala `kitchen` (Task 3). Mismo criterio que `emitToOrder`. */
+  /**
+   * Emite `event` a la sala `kitchen` (Task 3). Mismo criterio que
+   * `emitToOrder`: sólo `OrderEventsService` llama a este método para los
+   * eventos de pedidos — `emitStockAlert`, más abajo, es el emisor dedicado
+   * de la alerta de stock mínimo (Task 4 del plan de stock por receta), con
+   * su propio único cliente (`InventoryService`), así que este método ya no
+   * es el único punto de emisión a la sala `kitchen` en general.
+   */
   emitToKitchen(event: string, payload: unknown): void {
     this.server.to('kitchen').emit(event, payload);
+  }
+
+  /**
+   * Alerta de stock mínimo (Task 4 del plan de stock por receta): emite
+   * `stock:low` a la sala `kitchen` cuando un insumo cruza su mínimo al
+   * descontarlo. Sólo `InventoryService` llama a este método — es su único
+   * emisor, mismo criterio que `emitToOrder`/`emitToKitchen` documentan para
+   * `OrderEventsService`. Método propio (no una reutilización de
+   * `emitToKitchen`) para que ese invariante de único-cliente se mantenga
+   * para cada método por separado.
+   */
+  emitStockAlert(payload: StockAlertPayload): void {
+    this.server.to('kitchen').emit('stock:low', payload);
   }
 
   /**
