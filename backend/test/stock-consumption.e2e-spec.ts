@@ -79,6 +79,8 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
   let queso: string;
   let tomate: string;
   let cebolla: string;
+  /** Receta de `fugazzeta`: 0.003 — usada sólo para el caso de empate de redondeo al partir una cantidad impar de milésimas por la mitad (fix round 1, Important 2). */
+  let pizca: string;
 
   const productIds: string[] = [];
   const ingredientIds: string[] = [];
@@ -249,6 +251,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     queso = await insertIngredient(`Queso stock ${s}`);
     tomate = await insertIngredient(`Tomate stock ${s}`);
     cebolla = await insertIngredient(`Cebolla stock ${s}`);
+    pizca = await insertIngredient(`Pizca stock ${s}`);
 
     const insertProductIngredient = async (
       productId: string,
@@ -269,9 +272,14 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     await insertProductIngredient(napolitana, null, queso, '0.200', false);
     await insertProductIngredient(napolitana, grande, queso, '0.300', false);
     await insertProductIngredient(napolitana, null, tomate, '0.200', false);
-    // Fugazzeta: `queso` (0.400) y `cebolla` removible (0.100).
+    // Fugazzeta: `queso` (0.400), `cebolla` removible (0.100) y `pizca`
+    // (0.003) — esta última SÓLO para el caso de empate de redondeo (fix
+    // round 1, Important 2): al partirla por la mitad (milésimas impares)
+    // tiene que dar un resultado determinístico, no un valor que dependa
+    // del error de representación de punto flotante.
     await insertProductIngredient(fugazzeta, null, queso, '0.400', false);
     await insertProductIngredient(fugazzeta, null, cebolla, '0.100', true);
+    await insertProductIngredient(fugazzeta, null, pizca, '0.003', false);
     // `sinReceta`: a propósito, sin ninguna fila en `product_ingredients`.
 
     customerId = await seedUser('cliente-stock@gmail.com', 'g-stock-1');
@@ -413,6 +421,46 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     expect(status).toBe(201);
     createdOrderIds.push(body.id);
     expect(await cantidadDe(body.id, queso)).toBe('0.900');
+  });
+
+  /**
+   * Fix round 1, Important 1: el brief pide agrupar por `ingredient_id` "a
+   * través de TODO el pedido" — no sólo a través de las mitades de un mismo
+   * ítem mitad-y-mitad (ya cubierto por el test de arriba), sino también a
+   * través de DOS ÍTEMS DISTINTOS del array `items` que comparten un
+   * insumo. Acá son dos pizzas napolitana ENTERAS, cada una su propio ítem
+   * (no una sola con `quantity: 2`): cada una aporta 0.300 de queso y 0.200
+   * de tomate por separado, y la fila final tiene que ser la SUMA de las
+   * dos, no la de un solo ítem.
+   */
+  it('dos ítems distintos del pedido que comparten un insumo se suman en una sola fila', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, queso)).toBe('0.600'); // 0.300 + 0.300
+    expect(await cantidadDe(body.id, tomate)).toBe('0.400'); // 0.200 + 0.200
+  });
+
+  /**
+   * Fix round 1, Important 2: `pizca` (0.003 en la receta de `fugazzeta`)
+   * son milésimas IMPARES — al partirlas por la mitad (fracción de mitad)
+   * caen justo en un empate de redondeo (1.5 milésimas) que un cálculo en
+   * punto flotante podría resolver para cualquiera de los dos lados según
+   * el error de representación binaria del `0.003` original. La aritmética
+   * en milésimas enteras de `freezeConsumption` tiene que resolver esto
+   * siempre igual (round-half-up: 1.5 → 2), nunca al azar.
+   */
+  it('una cantidad impar de milésimas partida por la mitad redondea siempre igual (round-half-up), sin depender de punto flotante', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, halves: [napolitana, fugazzeta], quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    // 0.003 / 2 = 0.0015 → round-half-up → 0.002
+    expect(await cantidadDe(body.id, pizca)).toBe('0.002');
   });
 
   it('un producto sin receta cargada no congela nada y el pedido se crea igual', async () => {

@@ -25,8 +25,9 @@ interface ProductIngredientRow {
 export class InventoryService {
   /**
    * Resuelve la receta de cada mitad de cada ítem contra `product_ingredients`
-   * y agrupa por insumo, sumando todos los ítems del pedido, antes de
-   * insertar una fila por insumo en `order_ingredient_consumptions`.
+   * y agrupa por insumo, sumando TODOS los ítems del pedido (ítems distintos
+   * del `items[]`, no sólo las mitades de un mismo ítem mitad-y-mitad),
+   * antes de insertar una fila por insumo en `order_ingredient_consumptions`.
    *
    * Las tres multiplicaciones (en este orden, ver el comentario de cada
    * paso):
@@ -40,13 +41,34 @@ export class InventoryService {
    * por tamaño) no es un error: simplemente no aporta nada al mapa de
    * consumo.
    *
-   * Precisión: `product_ingredients.quantity` y `order_ingredient_consumptions.quantity`
-   * son `numeric(10,3)`, que el driver `pg` devuelve como string, nunca como
-   * `number`. Se parsea con `Number(...)` para la aritmética (mismo patrón
-   * que `PricingService`/`OrdersService` usan para sus columnas `numeric`) y
-   * se vuelve a formatear a 3 decimales con `toFixed(3)` antes de insertar —
-   * suficiente para estas cantidades de receta, que nunca acumulan un saldo
-   * corrido (a diferencia de `Ingredient.stockQuantity`).
+   * Precisión (fix round 1, Important 2): `product_ingredients.quantity` y
+   * `order_ingredient_consumptions.quantity` son `numeric(10,3)`, que el
+   * driver `pg` devuelve/espera como string, nunca como `number`. Toda la
+   * aritmética de este método corre en MILÉSIMAS ENTERAS (`number`, pero
+   * siempre un entero), no en `number` decimal: una cantidad como "0.003"
+   * se parsea UNA sola vez a `3` (milésimas) — esa conversión es segura
+   * porque el string que devuelve Postgres es un decimal exacto con como
+   * mucho 3 decimales — y a partir de ahí la fracción de la mitad, la
+   * exclusión de quitados y la multiplicación por `item.quantity` son todas
+   * operaciones sobre enteros (suma y multiplicación por un entero, exactas
+   * siempre; la única división es la fracción de la mitad, ver más abajo).
+   * Esto elimina estructuralmente el riesgo de que un error de redondeo de
+   * punto flotante (p. ej. al multiplicar por 0.5 una cantidad "rara" como
+   * 0.003 o 0.005 y después formatear con `toFixed(3)`) empuje el resultado
+   * para el lado equivocado de un empate de redondeo — nunca se opera con
+   * decimales de punto flotante hasta el paso final de formateo, que sólo
+   * divide por 1000 para construir el string `numeric(10,3)` a insertar (un
+   * entero de milésimas dividido por 1000 cae, en la práctica, siempre del
+   * lado correcto de `toFixed(3)`: el error de representación de un
+   * `number` de JS en esa división es muchísimo menor que el medio-milésimo
+   * que haría falta para cruzar el borde de redondeo).
+   *
+   * Regla de desempate al partir una cantidad IMPAR de milésimas por la
+   * mitad (fracción de mitad, `left`/`right`): redondeo hacia arriba
+   * ("round-half-up", `Math.round`) — el brief no fija una regla exacta;
+   * ésta es la elección más simple y predecible, y la única que hace falta
+   * documentar (no hay ningún caso de negativos: toda cantidad de receta es
+   * ≥ 0).
    */
   async freezeConsumption(
     manager: EntityManager,
@@ -69,11 +91,16 @@ export class InventoryService {
       [productIds],
     );
 
-    // Receta resuelta por (productId, sizeId): la fila con `size_id` puntual
-    // SOBREESCRIBE entera a la de `size_id is null` del mismo insumo — nunca
-    // se suman ni se promedian (ver el comentario del brief). Primero se
-    // carga la general y después se pisa con la específica, así el `Map`
-    // final ya queda con la cantidad correcta por insumo.
+    /** Única conversión de string decimal a número: milésimas enteras. */
+    const toThousandths = (quantity: string): number =>
+      Math.round(Number(quantity) * 1000);
+
+    // Receta resuelta por (productId, sizeId), en milésimas enteras: la
+    // fila con `size_id` puntual SOBREESCRIBE entera a la de `size_id is
+    // null` del mismo insumo — nunca se suman ni se promedian (ver el
+    // comentario del brief). Primero se carga la general y después se pisa
+    // con la específica, así el `Map` final ya queda con la cantidad
+    // correcta por insumo.
     const recipeCache = new Map<string, Map<string, number>>();
     const recipeFor = (productId: string, sizeId: string): Map<string, number> => {
       const cacheKey = `${productId}:${sizeId}`;
@@ -84,26 +111,25 @@ export class InventoryService {
       const recipe = new Map<string, number>();
       for (const row of rows) {
         if (row.product_id === productId && row.size_id === null) {
-          recipe.set(row.ingredient_id, Number(row.quantity));
+          recipe.set(row.ingredient_id, toThousandths(row.quantity));
         }
       }
       for (const row of rows) {
         if (row.product_id === productId && row.size_id === sizeId) {
-          recipe.set(row.ingredient_id, Number(row.quantity));
+          recipe.set(row.ingredient_id, toThousandths(row.quantity));
         }
       }
       recipeCache.set(cacheKey, recipe);
       return recipe;
     };
 
-    const totals = new Map<string, number>();
+    // Milésimas enteras, sumadas a través de TODOS los ítems del pedido
+    // (bucle externo) y sus mitades (bucle interno) — un mismo insumo
+    // compartido por dos ítems distintos del array (no sólo por las dos
+    // mitades de un mitad-y-mitad) termina en la misma entrada del `Map`.
+    const totalsThousandths = new Map<string, number>();
     for (const item of items) {
       for (const half of item.halves) {
-        // 1. La fracción de la mitad: una pizza física, no dos — "sin
-        // cebolla en la izquierda" y la receta de la derecha son
-        // independientes entre sí.
-        const halfFraction = half.half === 'full' ? 1 : 0.5;
-
         // 2. Los ingredientes quitados de ESTA mitad únicamente.
         const removedIngredientIds = new Set(
           half.modifiers
@@ -112,31 +138,45 @@ export class InventoryService {
         );
 
         const recipe = recipeFor(half.productId, item.sizeId);
-        for (const [ingredientId, quantity] of recipe) {
+        for (const [ingredientId, recipeThousandths] of recipe) {
           if (removedIngredientIds.has(ingredientId)) {
             continue;
           }
-          // 3. La cantidad del ítem, aplicada junto con la fracción de la mitad.
-          const amount = quantity * halfFraction * item.quantity;
-          totals.set(ingredientId, (totals.get(ingredientId) ?? 0) + amount);
+          // 1. La fracción de la mitad: una pizza física, no dos — "sin
+          // cebolla en la izquierda" y la receta de la derecha son
+          // independientes entre sí. `full` cuenta la receta entera (sin
+          // redondeo: ya es un entero); `left`/`right` la parten al medio
+          // con round-half-up (ver el comentario del método).
+          const halfThousandths =
+            half.half === 'full'
+              ? recipeThousandths
+              : Math.round(recipeThousandths / 2);
+          // 3. La cantidad del ítem: multiplicación entera, siempre exacta.
+          const amountThousandths = halfThousandths * item.quantity;
+          totalsThousandths.set(
+            ingredientId,
+            (totalsThousandths.get(ingredientId) ?? 0) + amountThousandths,
+          );
         }
       }
     }
 
-    for (const [ingredientId, total] of totals) {
-      const rounded = Number(total.toFixed(3));
+    for (const [ingredientId, totalThousandths] of totalsThousandths) {
       // Un consumo que resolvió a cero (p. ej. el único insumo de un
       // producto se quitó de todas las mitades en las que aparecía) no es
       // un hecho que valga la pena registrar — ver la nota del brief sobre
       // Task 1: la tabla no tiene `CHECK (quantity > 0)`, así que esto es
       // responsabilidad de este código, no de la base.
-      if (rounded <= 0) {
+      if (totalThousandths <= 0) {
         continue;
       }
+      // Único punto de conversión de vuelta a decimal: dividir por 1000 y
+      // formatear a 3 decimales para el `numeric(10,3)` de destino.
+      const quantity = (totalThousandths / 1000).toFixed(3);
       await manager.query(
         `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)
          values ($1, $2, $3)`,
-        [orderId, ingredientId, rounded.toFixed(3)],
+        [orderId, ingredientId, quantity],
       );
     }
   }
