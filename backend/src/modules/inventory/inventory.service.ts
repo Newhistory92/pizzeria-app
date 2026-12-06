@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
-import { EntityManager } from 'typeorm';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import { PricedItem } from '../pricing/pricing.service';
 
 /** Fila cruda de `product_ingredients` tal como la devuelve Postgres (`quantity` llega como string: ver el comentario de `freezeConsumption`). */
@@ -23,6 +24,8 @@ interface ProductIngredientRow {
  */
 @Injectable()
 export class InventoryService {
+  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+
   /**
    * Resuelve la receta de cada mitad de cada ítem contra `product_ingredients`
    * y agrupa por insumo, sumando TODOS los ítems del pedido (ítems distintos
@@ -199,5 +202,75 @@ export class InventoryService {
         [orderId, ingredientId, quantity],
       );
     }
+  }
+
+  /**
+   * Task 3: aplica, al aceptar el pedido, el consumo que `freezeConsumption`
+   * ya congeló en `order_ingredient_consumptions` — no vuelve a resolver la
+   * receta, sólo suma lo que Task 2 ya calculó. Por cada fila de ese
+   * consumo congelado, inserta un `stock_movements` de tipo `consumption`
+   * con `quantity` NEGATIVA (la columna es firmada: positiva suma stock,
+   * negativa lo descuenta) y descuenta `ingredients.stock_quantity` en esa
+   * misma cantidad.
+   *
+   * `created_by` no es un parámetro de este método: la firma
+   * (`orderId` solo) la fija el plan. Sale de `order_status_history`, la
+   * fila que `OrdersService.writeTransition` graba al transicionar a
+   * `accepted` — para cuando esta transacción arranca, `transition(...)` ya
+   * commiteó esa fila (ver `OrdersAdminController.accept`, que llama a este
+   * método recién DESPUÉS de que `transition` resolvió).
+   *
+   * Idempotente por sí misma, no heredada del 409 de la máquina de estados
+   * ante un segundo `accept` (que hoy ya hace este escenario casi
+   * imposible en la práctica): antes de escribir nada, dentro de la MISMA
+   * transacción, chequea si el pedido ya tiene un movimiento `consumption`
+   * — si ya hay uno, sale sin tocar `stock_quantity` ni insertar nada más.
+   *
+   * Sin chequeo de no-negatividad y sin abortar si el stock queda negativo:
+   * decisión deliberada de las Global Constraints del plan ("el stock nunca
+   * bloquea la operación del local").
+   */
+  async applyConsumption(orderId: string): Promise<void> {
+    await this.dataSource.transaction(async (manager) => {
+      const existing: unknown[] = await manager.query(
+        `select 1 from stock_movements where order_id = $1 and type = 'consumption' limit 1`,
+        [orderId],
+      );
+      if (existing.length > 0) {
+        return;
+      }
+
+      const consumptions: Array<{ ingredient_id: string; quantity: string }> =
+        await manager.query(
+          `select ingredient_id, quantity from order_ingredient_consumptions
+           where order_id = $1`,
+          [orderId],
+        );
+      if (consumptions.length === 0) {
+        return;
+      }
+
+      const [history]: Array<{ changed_by_user_id: string | null }> =
+        await manager.query(
+          `select changed_by_user_id from order_status_history
+           where order_id = $1 and status = 'accepted'
+           order by created_at desc
+           limit 1`,
+          [orderId],
+        );
+      const createdBy = history?.changed_by_user_id ?? null;
+
+      for (const { ingredient_id: ingredientId, quantity } of consumptions) {
+        await manager.query(
+          `insert into stock_movements (ingredient_id, type, quantity, order_id, created_by)
+           values ($1, 'consumption', $2, $3, $4)`,
+          [ingredientId, `-${quantity}`, orderId, createdBy],
+        );
+        await manager.query(
+          `update ingredients set stock_quantity = stock_quantity - $1 where id = $2`,
+          [quantity, ingredientId],
+        );
+      }
+    });
   }
 }

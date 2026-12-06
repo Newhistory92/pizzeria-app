@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   HttpCode,
+  Logger,
   Param,
   Post,
   Req,
@@ -12,6 +13,7 @@ import {
 import { Roles } from '../../common/roles.decorator';
 import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
+import { InventoryService } from '../inventory/inventory.service';
 import { PaymentStatus } from '../payments/entities/payment.entity';
 import { PaymentsService } from '../payments/payments.service';
 import { OrderStatus, PaymentMethod } from './entities/order.entity';
@@ -82,9 +84,12 @@ const REJECT_REFUND_REASON = 'Reembolso automático: pedido ya pago rechazado';
 @UseGuards(RolesGuard)
 @Roles(UserRole.ADMIN, UserRole.STAFF)
 export class OrdersAdminController {
+  private readonly logger = new Logger(OrdersAdminController.name);
+
   constructor(
     private readonly ordersService: OrdersService,
     private readonly paymentsService: PaymentsService,
+    private readonly inventoryService: InventoryService,
   ) {}
 
   @Get()
@@ -92,13 +97,33 @@ export class OrdersAdminController {
     return this.ordersService.findForKitchen();
   }
 
+  /**
+   * Aceptar (Task 6; Task 3 del plan de stock por receta agrega el
+   * descuento). Después de que `transition` resolvió —la transacción del
+   * cambio de estado ya commiteó—, `InventoryService.applyConsumption`
+   * suma el consumo que `freezeConsumption` congeló al crear el pedido
+   * (Task 2) y lo aplica como movimientos de stock negativos. Envuelto en
+   * try/catch que loguea y nunca propaga, mismo criterio que
+   * `OrderEventsService.emitStatusChanged`: el pedido ya está `accepted`, y
+   * un fallo al descontar stock no puede (ni debe) revertir esa transición
+   * ya consumada.
+   */
   @Post(':id/accept')
   @HttpCode(200)
   async accept(
     @Param('id') id: string,
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
-    return this.ordersService.transition(id, OrderStatus.ACCEPTED, request.user.sub);
+    const order = await this.ordersService.transition(id, OrderStatus.ACCEPTED, request.user.sub);
+    try {
+      await this.inventoryService.applyConsumption(id);
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo descontar el stock del pedido ${id} al aceptarlo: ${(error as Error).message}. ` +
+          `El pedido ya está "accepted"; un fallo al descontar stock no lo revierte.`,
+      );
+    }
+    return order;
   }
 
   /**

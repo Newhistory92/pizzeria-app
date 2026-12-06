@@ -14,6 +14,7 @@ import { loadEnv } from '../src/config/env';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { StoreHoursService } from '../src/modules/store/store-hours.service';
 import { StoreSettings } from '../src/modules/store/entities/store-settings.entity';
+import { InventoryService } from '../src/modules/inventory/inventory.service';
 
 /**
  * Cuadrado propio de este archivo (ver el mismo patrón, y la misma razón, en
@@ -69,6 +70,8 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
   let app: NestFastifyApplication;
   let server: ReturnType<NestFastifyApplication['getHttpServer']>;
   let env: ReturnType<typeof loadEnv>;
+  /** Capturado para que el describe anidado de Task 3 pueda sacar `InventoryService` del mismo `moduleFixture` (mismo singleton que usa el controller). */
+  let moduleFixture: TestingModule;
 
   let customerId: string;
   let customerToken: string;
@@ -178,7 +181,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
   beforeAll(async () => {
     env = loadEnv();
 
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     })
       .overrideProvider(StoreHoursService)
@@ -326,6 +329,16 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
       // `payments.order_id` no tiene `ON DELETE CASCADE`: hay que borrarlo a
       // mano antes de borrar `orders`. `order_ingredient_consumptions` SÍ
       // tiene cascade (ver su migración), así que se limpia sola.
+      //
+      // `stock_movements.order_id` (Task 3) tampoco tiene cascade — mismo
+      // motivo que `payments`: hay que borrarlo a mano antes de `orders`, o
+      // el `delete from orders` de abajo viola la FK para cualquier test que
+      // haya aceptado un pedido (que es exactamente lo que hace el describe
+      // de Task 3, más abajo en este archivo).
+      await dataSource.query(
+        `delete from stock_movements where order_id = any($1)`,
+        [createdOrderIds],
+      );
       await dataSource.query(`delete from payments where order_id = any($1)`, [
         createdOrderIds,
       ]);
@@ -531,6 +544,178 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
       [primero.body.id],
     );
     expect(filas).toHaveLength(2); // queso y tomate, una sola vez
+  });
+
+  /**
+   * Task 3 del plan de stock por receta: al aceptar el pedido,
+   * `InventoryService.applyConsumption` suma las filas YA congeladas por
+   * `freezeConsumption` (Task 2, arriba) y las aplica como movimientos de
+   * stock negativos — no vuelve a resolver la receta. Reusa el catálogo
+   * (`napolitana`, `queso`, `tomate`, `grande`, `sinReceta`) y al cliente
+   * (`customerToken`, `addressId`) del describe de afuera; agrega un staff
+   * propio (necesario para `/admin/orders/:id/accept`, que los tests de
+   * arriba no ejercitan) y resetea `queso.stock_quantity` a 10.000 antes de
+   * cada test, así cada uno arranca desde el mismo punto sin depender del
+   * orden de ejecución.
+   */
+  describe('Descontar stock al aceptar el pedido (Task 3)', () => {
+    let staffUserId: string;
+    let staffToken: string;
+    let inventoryService: InventoryService;
+    let staffEmail: string;
+
+    const whitelistStaff = async (email: string): Promise<void> => {
+      await dataSource.query(
+        `insert into staff_allowed_emails (email, role, active)
+         values ($1, 'staff', true)
+         on conflict (email) do update set role = excluded.role, active = true`,
+        [email],
+      );
+    };
+
+    /** Crea el pedido vía API y lo deja registrado para el `afterEach` de arriba. */
+    const pedidoPendiente = async (items: ItemSpec[]): Promise<string> => {
+      const { status, body } = await crearPedido(items);
+      expect(status).toBe(201);
+      createdOrderIds.push(body.id);
+      return body.id;
+    };
+
+    const aceptar = (orderId: string): Promise<request.Response> =>
+      request(server)
+        .post(`/admin/orders/${orderId}/accept`)
+        .set(auth(staffToken))
+        .expect(200);
+
+    const rechazar = (orderId: string): Promise<request.Response> =>
+      request(server)
+        .post(`/admin/orders/${orderId}/reject`)
+        .set(auth(staffToken))
+        .expect(200);
+
+    const stockDe = async (ingredientId: string): Promise<string> => {
+      const [row] = await dataSource.query(
+        `select stock_quantity from ingredients where id = $1`,
+        [ingredientId],
+      );
+      return row.stock_quantity;
+    };
+
+    beforeAll(async () => {
+      inventoryService = moduleFixture.get(InventoryService);
+      staffEmail = `staff-stock-${randomSuffix()}@pizzeria.com`;
+
+      const [staff] = await dataSource.query(
+        `insert into users (role, email, google_id, name)
+         values ('staff', $1, $2, 'Staff Test')
+         returning id`,
+        [staffEmail, `g-stock-staff-${randomSuffix()}`],
+      );
+      staffUserId = staff.id;
+      staffToken = signToken(staffUserId, UserRole.STAFF, staffEmail);
+      await whitelistStaff(staffEmail);
+    });
+
+    /** Cada test arranca con 10.000 de queso, sin importar lo que dejó el anterior. */
+    beforeEach(async () => {
+      await dataSource.query(
+        `update ingredients set stock_quantity = '10.000' where id = $1`,
+        [queso],
+      );
+    });
+
+    afterAll(async () => {
+      await dataSource.query(`delete from staff_allowed_emails where email = $1`, [
+        staffEmail,
+      ]);
+      await dataSource.query(`delete from users where id = $1`, [staffUserId]);
+    });
+
+    it('aceptar descuenta el stock y deja el movimiento registrado', async () => {
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await aceptar(orderId);
+      expect(await stockDe(queso)).toBe('9.700'); // 10.000 - 0.300
+      const [mov] = await dataSource.query(
+        `select type, quantity, order_id, created_by from stock_movements
+         where order_id = $1 and ingredient_id = $2`,
+        [orderId, queso],
+      );
+      expect(mov).toMatchObject({ type: 'consumption', quantity: '-0.300', order_id: orderId });
+      expect(mov.created_by).toBe(staffUserId);
+    });
+
+    // Review Focus 1
+    it('aplicar el consumo dos veces no descuenta dos veces', async () => {
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await aceptar(orderId);
+      await inventoryService.applyConsumption(orderId); // segunda vez, directo
+      expect(await stockDe(queso)).toBe('9.700');
+      const movs = await dataSource.query(
+        `select id from stock_movements where order_id = $1`,
+        [orderId],
+      );
+      expect(movs).toHaveLength(2); // queso y tomate, una vez cada uno
+    });
+
+    it('stock insuficiente no impide aceptar: queda en negativo', async () => {
+      await dataSource.query(
+        `update ingredients set stock_quantity = '0.100' where id = $1`,
+        [queso],
+      );
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await request(server)
+        .post(`/admin/orders/${orderId}/accept`)
+        .set(auth(staffToken))
+        .expect(200);
+      expect(await stockDe(queso)).toBe('-0.200');
+    });
+
+    it('un pedido sin consumo congelado se acepta sin tocar stock', async () => {
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: sinReceta, quantity: 1 },
+      ]);
+      await request(server)
+        .post(`/admin/orders/${orderId}/accept`)
+        .set(auth(staffToken))
+        .expect(200);
+      expect(
+        await dataSource.query(
+          `select id from stock_movements where order_id = $1`,
+          [orderId],
+        ),
+      ).toEqual([]);
+    });
+
+    it('un fallo al descontar no rompe el accept', async () => {
+      jest
+        .spyOn(inventoryService, 'applyConsumption')
+        .mockRejectedValueOnce(new Error('inventario roto'));
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await request(server)
+        .post(`/admin/orders/${orderId}/accept`)
+        .set(auth(staffToken))
+        .expect(200);
+      const [o] = await dataSource.query(`select status from orders where id = $1`, [
+        orderId,
+      ]);
+      expect(o.status).toBe('accepted');
+    });
+
+    it('rechazar un pedido no descuenta stock', async () => {
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await rechazar(orderId);
+      expect(await stockDe(queso)).toBe('10.000');
+    });
   });
 });
 
