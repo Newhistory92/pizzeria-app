@@ -15,6 +15,8 @@ import { UserRole } from '../src/modules/auth/entities/user.entity';
 import { StoreHoursService } from '../src/modules/store/store-hours.service';
 import { StoreSettings } from '../src/modules/store/entities/store-settings.entity';
 import { InventoryService } from '../src/modules/inventory/inventory.service';
+import { OrderStatus } from '../src/modules/orders/entities/order.entity';
+import { OrdersService } from '../src/modules/orders/orders.service';
 
 /**
  * Cuadrado propio de este archivo (ver el mismo patrón, y la misma razón, en
@@ -562,6 +564,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
     let staffUserId: string;
     let staffToken: string;
     let inventoryService: InventoryService;
+    let ordersService: OrdersService;
     let staffEmail: string;
 
     const whitelistStaff = async (email: string): Promise<void> => {
@@ -603,6 +606,7 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
 
     beforeAll(async () => {
       inventoryService = moduleFixture.get(InventoryService);
+      ordersService = moduleFixture.get(OrdersService);
       staffEmail = `staff-stock-${randomSuffix()}@pizzeria.com`;
 
       const [staff] = await dataSource.query(
@@ -659,6 +663,41 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
         [orderId],
       );
       expect(movs).toHaveLength(2); // queso y tomate, una vez cada uno
+    });
+
+    /**
+     * Fix round 1 (review, finding Important): el test de arriba prueba la
+     * idempotencia SECUENCIAL (una llamada espera a que la otra termine,
+     * así que la segunda siempre encuentra la fila que dejó la primera).
+     * Éste prueba la carrera real: dos invocaciones de `applyConsumption`
+     * para el MISMO pedido que arrancan SIN que ninguna haya insertado
+     * nada todavía (ninguna pasó por `accept` antes), disparadas a la vez
+     * con `Promise.all`. Por eso transiciona a `accepted` con
+     * `ordersService.transition` directo (nunca pasa por el controller, que
+     * es el único que llama a `applyConsumption` — así el pedido llega
+     * `accepted` sin que ninguna de las dos invocaciones concurrentes
+     * tenga ninguna ventaja de orden). Sin el lock de fila sobre `orders`
+     * que toma `applyConsumption` (ver su comentario), las dos pasarían el
+     * `select` de idempotencia antes de que cualquiera comiteara su
+     * `insert` bajo `READ COMMITTED`, y terminarían 4 filas en
+     * `stock_movements` (el doble descuento exacto que señaló el finding)
+     * en vez de 2.
+     */
+    it('dos llamadas concurrentes a applyConsumption sobre el mismo pedido no duplican el descuento', async () => {
+      const orderId = await pedidoPendiente([
+        { sizeId: grande, productId: napolitana, quantity: 1 },
+      ]);
+      await ordersService.transition(orderId, OrderStatus.ACCEPTED, staffUserId);
+      await Promise.all([
+        inventoryService.applyConsumption(orderId),
+        inventoryService.applyConsumption(orderId),
+      ]);
+      expect(await stockDe(queso)).toBe('9.700'); // no '9.400': sin doble descuento
+      const movs = await dataSource.query(
+        `select id from stock_movements where order_id = $1`,
+        [orderId],
+      );
+      expect(movs).toHaveLength(2); // queso y tomate, una vez cada uno — no 4
     });
 
     it('stock insuficiente no impide aceptar: queda en negativo', async () => {

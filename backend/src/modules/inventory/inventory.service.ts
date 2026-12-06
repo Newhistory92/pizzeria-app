@@ -226,12 +226,37 @@ export class InventoryService {
    * transacción, chequea si el pedido ya tiene un movimiento `consumption`
    * — si ya hay uno, sale sin tocar `stock_quantity` ni insertar nada más.
    *
+   * Fix round 1 (review): ese chequeo (`select` + decisión de insertar o
+   * no) no alcanza por sí solo bajo `READ COMMITTED` (el nivel de
+   * aislamiento default) si dos invocaciones de `applyConsumption` para el
+   * MISMO pedido corren en paralelo — no hay ningún lock de fila tomado
+   * hasta este punto, así que las dos transacciones pueden pasar el
+   * `select` (ninguna ve todavía el `insert` de la otra, que no
+   * commiteó) y las dos terminan insertando, duplicando el descuento. Para
+   * cerrar ese hueco, lo primero que hace la transacción es tomar el lock
+   * de fila de `orders` (`select ... for update`, mismo patrón que
+   * `OrdersService.lockForTransition`): la segunda invocación concurrente
+   * queda bloqueada ahí hasta que la primera hace commit, y cuando por fin
+   * toma el lock, su propio `select` de idempotencia (bajo `READ
+   * COMMITTED`, que relee tras obtener el lock) ya ve la fila que la
+   * primera insertó — y sale sin duplicar nada. Con este lock, la garantía
+   * de este método SÍ es propia: no depende de que el 409 de la máquina de
+   * estados haga improbable una segunda invocación real.
+   *
    * Sin chequeo de no-negatividad y sin abortar si el stock queda negativo:
    * decisión deliberada de las Global Constraints del plan ("el stock nunca
    * bloquea la operación del local").
    */
   async applyConsumption(orderId: string): Promise<void> {
     await this.dataSource.transaction(async (manager) => {
+      // Lock de fila sobre `orders`: serializa dos invocaciones concurrentes
+      // de `applyConsumption` para el mismo pedido (ver el comentario del
+      // método). No valida estado ni nada más —a diferencia de
+      // `lockForTransition`—, sólo necesita el lock.
+      await manager.query(`select 1 from orders where id = $1 for update`, [
+        orderId,
+      ]);
+
       const existing: unknown[] = await manager.query(
         `select 1 from stock_movements where order_id = $1 and type = 'consumption' limit 1`,
         [orderId],
