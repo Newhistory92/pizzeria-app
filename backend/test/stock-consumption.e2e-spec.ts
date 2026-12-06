@@ -700,6 +700,90 @@ describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
       expect(movs).toHaveLength(2); // queso y tomate, una vez cada uno — no 4
     });
 
+    /**
+     * Fix round 2 (final review, Important): deadlock entre dos
+     * `applyConsumption` de PEDIDOS DISTINTOS que comparten insumos. Antes
+     * del `order by ingredient_id` que se agregó a la consulta de
+     * `order_ingredient_consumptions` (ver el comentario del método), el
+     * orden en que cada invocación toma los locks de fila de `ingredients`
+     * seguía el orden de heap/inserción de esas filas — no determinístico
+     * entre pedidos. Si el pedido A las tiene en un orden y el pedido B en
+     * el orden INVERSO, y las dos aceptaciones corren a la vez, Postgres
+     * puede detectar un ciclo de locks y abortar una de las dos
+     * transacciones enteras — dejando ese pedido `accepted` con su stock
+     * SIN descontar, sin que nada lo reintente (ver el finding). Insertamos
+     * las filas de consumo A MANO (bypass de `freezeConsumption`, que acá
+     * no importa) usando `sinReceta` para no arrastrar ningún consumo
+     * automático, en orden de inserción explícitamente inverso entre los
+     * dos pedidos, y transicionamos a `accepted` directo con
+     * `ordersService.transition` (mismo patrón que el test de arriba) para
+     * que ninguna de las dos invocaciones concurrentes tenga ventaja de
+     * orden. Con el fix, las dos tienen que terminar bien (sin deadlock) y
+     * los dos descuentos tienen que quedar aplicados de verdad.
+     */
+    it('dos pedidos distintos que comparten insumos no deadlockean al aceptarse a la vez', async () => {
+      const orderAId = await pedidoPendiente([
+        { sizeId: grande, productId: sinReceta, quantity: 1 },
+      ]);
+      const orderBId = await pedidoPendiente([
+        { sizeId: grande, productId: sinReceta, quantity: 1 },
+      ]);
+
+      const quesoAntes = Number(await stockDe(queso));
+      const tomateAntes = Number(await stockDe(tomate));
+
+      // Pedido A: tomate insertado antes que queso.
+      await dataSource.query(
+        `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)
+         values ($1, $2, '1.000')`,
+        [orderAId, tomate],
+      );
+      await dataSource.query(
+        `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)
+         values ($1, $2, '1.000')`,
+        [orderAId, queso],
+      );
+      // Pedido B: queso insertado antes que tomate — orden inverso al de A.
+      await dataSource.query(
+        `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)
+         values ($1, $2, '1.000')`,
+        [orderBId, queso],
+      );
+      await dataSource.query(
+        `insert into order_ingredient_consumptions (order_id, ingredient_id, quantity)
+         values ($1, $2, '1.000')`,
+        [orderBId, tomate],
+      );
+
+      await Promise.all([
+        ordersService.transition(orderAId, OrderStatus.ACCEPTED, staffUserId),
+        ordersService.transition(orderBId, OrderStatus.ACCEPTED, staffUserId),
+      ]);
+
+      // No tiene que tirar (ni deadlock de Postgres ni ningún otro error).
+      await expect(
+        Promise.all([
+          inventoryService.applyConsumption(orderAId),
+          inventoryService.applyConsumption(orderBId),
+        ]),
+      ).resolves.toBeDefined();
+
+      // Los dos pedidos descontaron 1.000 cada uno de cada insumo (2.000 en total).
+      expect(await stockDe(queso)).toBe((quesoAntes - 2).toFixed(3));
+      expect(await stockDe(tomate)).toBe((tomateAntes - 2).toFixed(3));
+
+      const movsA = await dataSource.query(
+        `select id from stock_movements where order_id = $1`,
+        [orderAId],
+      );
+      const movsB = await dataSource.query(
+        `select id from stock_movements where order_id = $1`,
+        [orderBId],
+      );
+      expect(movsA).toHaveLength(2);
+      expect(movsB).toHaveLength(2);
+    });
+
     it('stock insuficiente no impide aceptar: queda en negativo', async () => {
       await dataSource.query(
         `update ingredients set stock_quantity = '0.100' where id = $1`,

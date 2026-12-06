@@ -1,7 +1,7 @@
 import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
-import { OrdersGateway } from '../realtime/orders.gateway';
+import { OrdersGateway, StockAlertPayload } from '../realtime/orders.gateway';
 import { PricedItem } from '../pricing/pricing.service';
 import { StockMovementType } from './entities/stock-movement.entity';
 
@@ -283,8 +283,32 @@ export class InventoryService {
    * Sin chequeo de no-negatividad y sin abortar si el stock queda negativo:
    * decisión deliberada de las Global Constraints del plan ("el stock nunca
    * bloquea la operación del local").
+   *
+   * Fix round 2 (final review, Important): el `select` de
+   * `order_ingredient_consumptions` lleva `order by ingredient_id` a
+   * propósito — sin eso, el orden en que llegan las filas sigue el orden de
+   * heap/inserción de `freezeConsumption` (no determinístico entre
+   * pedidos), y el bucle de abajo toma el lock de fila de `ingredients` de
+   * cada insumo EN ESE ORDEN. Si dos pedidos que comparten insumos se
+   * aceptan a la vez y sus consumos quedaron congelados en orden de insumo
+   * inverso entre sí (pedido A: queso, cebolla; pedido B: cebolla, queso),
+   * Postgres puede detectar un deadlock entre las dos transacciones (cada
+   * una espera el lock que tiene la otra) y abortar una de las dos — y
+   * como `accept` ya commiteó el cambio de estado ANTES de llamar a este
+   * método (ver más arriba), ese pedido queda `accepted` con su stock sin
+   * descontar, sin que nada lo reintente. El `order by` fija un orden
+   * GLOBAL de adquisición de locks (alfabético por `ingredient_id`), igual
+   * para cualquier invocación de `applyConsumption` sobre cualquier
+   * pedido: dos transacciones que toman los mismos locks en el mismo orden
+   * nunca pueden formar un ciclo.
    */
   async applyConsumption(orderId: string): Promise<void> {
+    // Fix round 2 (final review, Minor 2): juntado durante la transacción,
+    // emitido recién después de que confirme (ver el comentario de
+    // `buildCrossedMinimumAlert`) — así un rollback (el deadlock de arriba
+    // incluido) nunca deja una alerta "fantasma" para un descuento que en
+    // realidad no se aplicó.
+    const alerts: StockAlertPayload[] = [];
     await this.dataSource.transaction(async (manager) => {
       // Lock de fila sobre `orders`: serializa dos invocaciones concurrentes
       // de `applyConsumption` para el mismo pedido (ver el comentario del
@@ -302,10 +326,14 @@ export class InventoryService {
         return;
       }
 
+      // `order by ingredient_id`: ver el comentario del método (fix round 2,
+      // prevención de deadlock entre `applyConsumption` de distintos
+      // pedidos que comparten insumos).
       const consumptions: Array<{ ingredient_id: string; quantity: string }> =
         await manager.query(
           `select ingredient_id, quantity from order_ingredient_consumptions
-           where order_id = $1`,
+           where order_id = $1
+           order by ingredient_id`,
           [orderId],
         );
       if (consumptions.length === 0) {
@@ -332,7 +360,7 @@ export class InventoryService {
         // stock previo ANTES del descuento (`stock_quantity` dentro de
         // `RETURNING` ya es el valor POSTERIOR al update, así que sumarle de
         // vuelta `$1` reconstruye el valor anterior) sin una consulta extra
-        // — ver el comentario de `alertIfCrossedMinimum`.
+        // — ver el comentario de `buildCrossedMinimumAlert`.
         // TypeORM/pg (fix: la fila no llegaba): para una consulta que NO es
         // un `SELECT` (acá, un `UPDATE ... RETURNING`), `manager.query`
         // devuelve una tupla `[rows, rowCount]`, no directamente `rows` —
@@ -348,18 +376,43 @@ export class InventoryService {
            returning (stock_quantity + $1) as stock_before, stock_quantity as stock_after`,
           [quantity, ingredientId],
         );
-        await this.alertIfCrossedMinimum(manager, ingredientId, stockBefore, stockAfter);
+        const alert = await this.buildCrossedMinimumAlert(
+          manager,
+          ingredientId,
+          stockBefore,
+          stockAfter,
+        );
+        if (alert) {
+          alerts.push(alert);
+        }
       }
     });
+
+    // Recién DESPUÉS de que la transacción de arriba confirmó: ver el
+    // comentario de `buildCrossedMinimumAlert` sobre por qué la emisión no
+    // puede correr adentro de la transacción. Cada emisión va en su propio
+    // try/catch (mismo criterio de "logueá y no propagues" que antes).
+    for (const alert of alerts) {
+      try {
+        this.ordersGateway.emitStockAlert(alert);
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo emitir la alerta de stock mínimo del insumo ${alert.ingredientId}: ` +
+            `${(error as Error).message}. El descuento de stock ya confirmó y no se revierte por esto.`,
+        );
+      }
+    }
   }
 
   /**
-   * Alerta a la cocina (Task 4 del plan de stock por receta,
-   * `OrdersGateway.emitStockAlert`) cuando un insumo CRUZA su mínimo al
-   * descontarlo: tiene que haber quedado `<= min_stock` DESPUÉS del
-   * descuento, y estar por ENCIMA antes — un insumo que ya venía por debajo
-   * no vuelve a alertar en cada venta siguiente (si no, la cocina recibiría
-   * la misma alerta por cada pizza vendida y dejaría de mirarlas).
+   * Calcula si un insumo CRUZÓ su mínimo al descontarlo/ajustarlo (Task 4
+   * del plan de stock por receta) y devuelve el payload listo para
+   * `OrdersGateway.emitStockAlert` — o `null` si no cruzó. Ya NO emite nada
+   * él mismo (fix round 2, final review, Minor 2: ver más abajo); cruzar
+   * significa haber quedado `<= min_stock` DESPUÉS del descuento, y estar
+   * por ENCIMA antes — un insumo que ya venía por debajo no vuelve a
+   * alertar en cada venta siguiente (si no, la cocina recibiría la misma
+   * alerta por cada pizza vendida y dejaría de mirarlas).
    *
    * Comparación como `number` (`Number(...)`), no en milésimas enteras como
    * `freezeConsumption`: esto es un chequeo de umbral puntual, no una
@@ -374,52 +427,49 @@ export class InventoryService {
    * que esos dos datos no salen del `update` con `RETURNING` de
    * `applyConsumption` (que ya evita una consulta aparte para
    * `stockBefore`/`stockAfter`). Compartido: además de `applyConsumption`
-   * (Task 3, acá), Task 5 lo va a llamar también desde `registerMovement`,
-   * así la regla del cruce vive en un solo lugar para venta y ajuste manual.
+   * (Task 3), Task 5 también lo llama desde `registerMovement`, así la
+   * regla del cruce vive en un solo lugar para venta y ajuste manual.
    *
-   * La emisión en sí va envuelta en su propio try/catch, que loguea y nunca
-   * propaga (mismo criterio que `OrderEventsService.emitStatusChanged` y el
-   * try/catch de `OrdersAdminController.accept` alrededor de
-   * `applyConsumption`): un socket roto no puede (ni debe) revertir el
-   * descuento de stock que ya corre dentro de esta misma transacción. El
-   * resto del método (sus propias consultas) no está cubierto por ese
-   * try/catch — sólo la emisión es tolerante a fallos.
+   * Fix round 2 (final review, Minor 2): antes, este método emitía
+   * `stock:low` él mismo, DESDE ADENTRO de la misma transacción que
+   * `applyConsumption`/`registerMovement` todavía tenían abierta. Si algo
+   * más adelante en esa transacción fallaba y hacía rollback (el deadlock
+   * de `applyConsumption`, por ejemplo, antes de su propio fix — o
+   * cualquier otro motivo futuro), la cocina ya había recibido una alerta
+   * de un descuento que en los hechos nunca se aplicó. Ahora este método
+   * sólo calcula y devuelve el payload (o `null`): quien lo llama junta los
+   * payloads durante la transacción y los emite recién DESPUÉS de que
+   * `this.dataSource.transaction(...)` resolvió con éxito, afuera del
+   * callback — la emisión (try/catch, logueá y no propagues, igual que
+   * antes) vive ahora en cada caller, no acá.
    */
-  private async alertIfCrossedMinimum(
+  private async buildCrossedMinimumAlert(
     manager: EntityManager,
     ingredientId: string,
     stockBefore: string,
     stockAfter: string,
-  ): Promise<void> {
+  ): Promise<StockAlertPayload | null> {
     const [ingredient]: Array<{ name: string; min_stock: string }> =
       await manager.query(`select name, min_stock from ingredients where id = $1`, [
         ingredientId,
       ]);
     if (!ingredient) {
-      return;
+      return null;
     }
 
     const minStock = ingredient.min_stock;
     const wasAboveMinimum = Number(stockBefore) > Number(minStock);
     const isAtOrBelowMinimum = Number(stockAfter) <= Number(minStock);
     if (!(wasAboveMinimum && isAtOrBelowMinimum)) {
-      return;
+      return null;
     }
 
-    try {
-      this.ordersGateway.emitStockAlert({
-        ingredientId,
-        name: ingredient.name,
-        stockQuantity: stockAfter,
-        minStock,
-      });
-    } catch (error) {
-      this.logger.warn(
-        `No se pudo emitir la alerta de stock mínimo del insumo ${ingredientId}: ` +
-          `${(error as Error).message}. El descuento de stock ya corre dentro de la ` +
-          `misma transacción y no se revierte por esto.`,
-      );
-    }
+    return {
+      ingredientId,
+      name: ingredient.name,
+      stockQuantity: stockAfter,
+      minStock,
+    };
   }
 
   /**
@@ -440,15 +490,22 @@ export class InventoryService {
    * Misma estructura transaccional que `applyConsumption` (lock → insert en
    * `stock_movements` → `update ... returning`, mismo patrón de
    * tupla-no-select) para poder pasarle un `manager` a
-   * `alertIfCrossedMinimum`: a diferencia de `applyConsumption` (que loquea
-   * la fila de `orders` para serializarse contra sí mismo para el MISMO
-   * pedido), acá el lock es sobre la fila de `ingredients` que se está
+   * `buildCrossedMinimumAlert`: a diferencia de `applyConsumption` (que
+   * loquea la fila de `orders` para serializarse contra sí mismo para el
+   * MISMO pedido), acá el lock es sobre la fila de `ingredients` que se está
    * ajustando — no hay ningún "pedido" del que depender, sólo hace falta
    * que dos ajustes concurrentes sobre el MISMO insumo serialicen, para que
-   * el `stock_before`/`stock_after` que ve `alertIfCrossedMinimum` sea
+   * el `stock_before`/`stock_after` que ve `buildCrossedMinimumAlert` sea
    * siempre el correcto. El mismo `select ... for update` también resuelve
    * el 404 de "insumo que no existe": si no hay fila, no hay nada que
    * loquear.
+   *
+   * Fix round 2 (final review, Minor 2): el payload de alerta (si lo hay)
+   * se calcula DENTRO de la transacción (necesita el `manager`), pero se
+   * emite recién DESPUÉS de que `this.dataSource.transaction(...)` resolvió
+   * con éxito — mismo motivo que en `applyConsumption` (ver el comentario
+   * de `buildCrossedMinimumAlert`): un rollback no puede dejar una alerta
+   * fantasma para un ajuste que en los hechos nunca se aplicó.
    */
   async registerMovement(
     input: RegisterMovementInput,
@@ -462,7 +519,8 @@ export class InventoryService {
           : input.quantity;
     const quantityParam = signedQuantity.toFixed(3);
 
-    return this.dataSource.transaction(async (manager) => {
+    let alert: StockAlertPayload | null = null;
+    const stockAfter = await this.dataSource.transaction(async (manager) => {
       const locked: unknown[] = await manager.query(
         `select 1 from ingredients where id = $1 for update`,
         [input.ingredientId],
@@ -491,10 +549,31 @@ export class InventoryService {
         [quantityParam, input.ingredientId],
       );
 
-      await this.alertIfCrossedMinimum(manager, input.ingredientId, stockBefore, stockAfter);
+      alert = await this.buildCrossedMinimumAlert(
+        manager,
+        input.ingredientId,
+        stockBefore,
+        stockAfter,
+      );
 
       return stockAfter;
     });
+
+    // Recién DESPUÉS de que la transacción de arriba confirmó (ver el
+    // comentario del método). Mismo criterio "logueá y no propagues" que
+    // antes.
+    if (alert) {
+      try {
+        this.ordersGateway.emitStockAlert(alert);
+      } catch (error) {
+        this.logger.warn(
+          `No se pudo emitir la alerta de stock mínimo del insumo ${input.ingredientId}: ` +
+            `${(error as Error).message}. El ajuste de stock ya confirmó y no se revierte por esto.`,
+        );
+      }
+    }
+
+    return stockAfter;
   }
 
   /**
@@ -502,7 +581,7 @@ export class InventoryService {
    * /admin/inventory/stock` — nunca incluye `cost_per_unit_cents` (Global
    * Constraints del plan: ver también `registerMovement`/`listMovements`,
    * que tampoco lo exponen). `belowMinimum` usa el mismo criterio
-   * (`<=`) que `alertIfCrossedMinimum` para "por debajo del mínimo".
+   * (`<=`) que `buildCrossedMinimumAlert` para "por debajo del mínimo".
    */
   async listStock(): Promise<StockRowDto[]> {
     const rows: Array<{
@@ -529,6 +608,14 @@ export class InventoryService {
    * más nuevo primero. `ingredientId` filtra opcionalmente por insumo;
    * `limit` acota la cantidad de filas (default 50, ya validado como entero
    * positivo por el controller).
+   *
+   * Fix round 2 (final review, Minor 3): `order by created_at desc, id
+   * desc` — todas las filas que `applyConsumption` escribe en una sola
+   * llamada comparten el mismo `created_at` exacto (`now()`, evaluado una
+   * sola vez por transacción), así que sin un desempate determinístico el
+   * orden entre esas filas (y en qué lado de un `limit` caen) podía variar
+   * entre llamadas. `id` no tiene ningún significado (son UUIDs al azar,
+   * no secuenciales) — es sólo para que el orden sea estable.
    */
   async listMovements(filter: {
     ingredientId?: string;
@@ -555,7 +642,7 @@ export class InventoryService {
       `select id, ingredient_id, type, quantity, reason, order_id, created_by, created_at
        from stock_movements
        ${where}
-       order by created_at desc
+       order by created_at desc, id desc
        limit $${params.length}`,
       params,
     );
