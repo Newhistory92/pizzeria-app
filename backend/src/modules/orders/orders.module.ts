@@ -1,6 +1,7 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { DeliveryModule } from '../delivery/delivery.module';
+import { InventoryModule } from '../inventory/inventory.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
@@ -53,6 +54,11 @@ import { RiderOrdersController } from './rider-orders.controller';
  * `@Cron` que lleva adentro depende de `ScheduleModule.forRoot()`, que vive
  * en `AppModule` (una sola vez para toda la app, no por módulo).
  *
+ * `InventoryModule` (Task 2) da `InventoryService.freezeConsumption`, que
+ * `createOrder` llama dentro de su propia transacción, justo después de
+ * insertar los ítems del pedido, para congelar cuánto va a consumir de cada
+ * insumo según la receta vigente en ese momento.
+ *
  * No se declara `TypeOrmModule.forFeature([StoreSettings])` acá: `StoreModule`
  * ya re-exporta su propio `TypeOrmModule` (que registró `StoreSettings` y
  * `BusinessHours`), así que `OrdersService` puede inyectar
@@ -65,6 +71,7 @@ import { RiderOrdersController } from './rider-orders.controller';
   imports: [
     AuthModule,
     DeliveryModule,
+    InventoryModule,
     PricingModule,
     StoreModule,
     MercadoPagoModule,

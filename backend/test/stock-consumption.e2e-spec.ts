@@ -1,0 +1,450 @@
+import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import { Test, TestingModule } from '@nestjs/testing';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
+import request from 'supertest';
+import jwt from 'jsonwebtoken';
+import { getRepositoryToken } from '@nestjs/typeorm';
+import { AppModule } from '../src/app.module';
+import { dataSource } from '../src/database/data-source';
+import { loadEnv } from '../src/config/env';
+import { UserRole } from '../src/modules/auth/entities/user.entity';
+import { StoreHoursService } from '../src/modules/store/store-hours.service';
+import { StoreSettings } from '../src/modules/store/entities/store-settings.entity';
+
+/**
+ * Cuadrado propio de este archivo (ver el mismo patrón, y la misma razón, en
+ * `orders-create.e2e-spec.ts`): Jest corre los specs e2e en workers separados
+ * contra la misma base, y `ZoneResolverService.resolveZoneForPoint` desempata
+ * entre todas las zonas activas que cubren un punto, así que un cuadrado que
+ * se superponga con el de otro archivo podría resolver a la zona de ese otro
+ * archivo. Este rango (lng [-68.930,-68.920], lat [-31.930,-31.920]) no se
+ * superpone con ninguno de los usados por esos archivos.
+ */
+const SQUARE_STOCK =
+  'POLYGON((-68.930 -31.930, -68.930 -31.920, -68.920 -31.920, -68.920 -31.930, -68.930 -31.930))';
+const TEST_POINT = { lat: -31.925, lng: -68.925 };
+const ZONE_FEE_CENTS = 150000;
+
+interface ItemSpec {
+  sizeId: string;
+  quantity: number;
+  /** Pizza entera (una sola mitad). Alternativa a `halves`. */
+  productId?: string;
+  /** Mitad y mitad: dos productIds, izquierda y derecha. Alternativa a `productId`. */
+  halves?: string[];
+  /** Sólo con `productId`: ingredientes quitados de esa (única) mitad. */
+  removedIngredientIds?: string[];
+  /** Sólo con `halves`: ingredientes quitados de la mitad izquierda únicamente. */
+  removedFromLeft?: string[];
+}
+
+/**
+ * Congela el consumo de insumos al crear el pedido (Task 2 del plan de stock
+ * por receta). `createOrder` resuelve la receta de cada mitad contra
+ * `product_ingredients` en el momento de crear el pedido (con los ids que
+ * sólo `PricingService` tiene) y la persiste en `order_ingredient_consumptions`
+ * — Task 3 (no de este archivo) la va a sumar y aplicar recién al aceptar el
+ * pedido, sin volver a resolver la receta.
+ *
+ * Catálogo propio de este archivo: un solo tamaño (`grande`) y una sola masa
+ * (`comun`), tres productos (`napolitana`, `fugazzeta`, `sinReceta`) y tres
+ * insumos (`queso`, `tomate`, `cebolla`). La receta de `napolitana` tiene a
+ * propósito una fila de `queso` para `size_id = null` (0.200) Y otra para
+ * `size_id = grande` (0.300) — la específica tiene que ganar entera, no
+ * promediarse ni sumarse con la general (Review Focus 1). La de `fugazzeta`
+ * lleva `queso` (0.400) y `cebolla` (0.100, removible) — usada para los
+ * casos de mitad y mitad y de ingredientes quitados (Review Focus 2 y 3).
+ * `sinReceta` no tiene ninguna fila en `product_ingredients`.
+ */
+describe('Congelar el consumo de insumos al crear el pedido (e2e)', () => {
+  let app: NestFastifyApplication;
+  let server: ReturnType<NestFastifyApplication['getHttpServer']>;
+  let env: ReturnType<typeof loadEnv>;
+
+  let customerId: string;
+  let customerToken: string;
+  let zoneId: string;
+  let addressId: string;
+
+  let categoryId: string;
+  let grande: string;
+  let comun: string;
+  let napolitana: string;
+  let fugazzeta: string;
+  let sinReceta: string;
+  let queso: string;
+  let tomate: string;
+  let cebolla: string;
+
+  const productIds: string[] = [];
+  const ingredientIds: string[] = [];
+
+  /** Pedidos creados por los tests, borrados scoped por id en `afterEach`. */
+  const createdOrderIds: string[] = [];
+
+  const auth = (token: string): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
+  });
+
+  const signToken = (userId: string, role: UserRole, email: string): string =>
+    jwt.sign({ sub: userId, email, role }, env.JWT_SECRET, {
+      expiresIn: '1h',
+    });
+
+  const seedUser = async (email: string, googleId: string): Promise<string> => {
+    const rows = await dataSource.query(
+      `insert into users (role, email, google_id, name)
+       values ('customer', $1, $2, 'Test')
+       returning id`,
+      [email, googleId],
+    );
+    return rows[0].id;
+  };
+
+  const toApiItem = (spec: ItemSpec): Record<string, unknown> => {
+    const halves = spec.halves
+      ? spec.halves.map((productId, index) => ({
+          productId,
+          ...(index === 0 && spec.removedFromLeft
+            ? { removedIngredientIds: spec.removedFromLeft }
+            : {}),
+        }))
+      : [
+          {
+            productId: spec.productId!,
+            ...(spec.removedIngredientIds
+              ? { removedIngredientIds: spec.removedIngredientIds }
+              : {}),
+          },
+        ];
+    return { sizeId: spec.sizeId, crustId: comun, quantity: spec.quantity, halves };
+  };
+
+  const crearPedidoConKey = (
+    idempotencyKey: string,
+    items: ItemSpec[],
+  ): Promise<request.Response> =>
+    request(server)
+      .post('/orders')
+      .set(auth(customerToken))
+      .send({
+        idempotencyKey,
+        addressId,
+        paymentMethod: 'cash',
+        items: items.map(toApiItem),
+      });
+
+  const crearPedido = (items: ItemSpec[]): Promise<request.Response> =>
+    crearPedidoConKey(randomUUID(), items);
+
+  /** Todas las filas de consumo del pedido, ordenadas por `ingredient_id` (los ids son aleatorios, así que el orden de inserción no es determinístico). */
+  const consumoDe = async (
+    orderId: string,
+  ): Promise<Array<{ ingredient_id: string; quantity: string }>> => {
+    const rows: Array<{ ingredient_id: string; quantity: string }> =
+      await dataSource.query(
+        `select ingredient_id, quantity from order_ingredient_consumptions where order_id = $1`,
+        [orderId],
+      );
+    return rows.sort((a, b) => a.ingredient_id.localeCompare(b.ingredient_id));
+  };
+
+  const cantidadDe = async (
+    orderId: string,
+    ingredientId: string,
+  ): Promise<string | undefined> => {
+    const [row]: Array<{ quantity: string }> = await dataSource.query(
+      `select quantity from order_ingredient_consumptions where order_id = $1 and ingredient_id = $2`,
+      [orderId, ingredientId],
+    );
+    return row?.quantity;
+  };
+
+  beforeAll(async () => {
+    env = loadEnv();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    })
+      .overrideProvider(StoreHoursService)
+      .useValue({ isOpenAt: async () => true })
+      .overrideProvider(getRepositoryToken(StoreSettings))
+      .useValue({
+        findOneBy: async () => ({
+          id: 1,
+          acceptingOrders: true,
+          minOrderAmountCents: 0,
+          reportDayCutoffHour: 6,
+          timezone: 'America/Argentina/Buenos_Aires',
+        }),
+      })
+      .compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    server = app.getHttpServer();
+
+    await dataSource.initialize();
+
+    const s = randomSuffix();
+
+    const [category] = await dataSource.query(
+      `insert into categories (name) values ($1) returning id`,
+      [`Categoria stock ${s}`],
+    );
+    categoryId = category.id;
+
+    const [size] = await dataSource.query(
+      `insert into sizes (name) values ($1) returning id`,
+      [`Grande stock ${s}`],
+    );
+    grande = size.id;
+
+    const [crust] = await dataSource.query(
+      `insert into crusts (name) values ($1) returning id`,
+      [`Comun stock ${s}`],
+    );
+    comun = crust.id;
+    await dataSource.query(
+      `insert into crust_prices (crust_id, size_id, extra_price_cents) values ($1, $2, 0)`,
+      [comun, grande],
+    );
+
+    const insertProduct = async (name: string): Promise<string> => {
+      const [row] = await dataSource.query(
+        `insert into products (category_id, name, allows_halves, active, deleted_at)
+         values ($1, $2, true, true, null)
+         returning id`,
+        [categoryId, name],
+      );
+      productIds.push(row.id);
+      await dataSource.query(
+        `insert into product_sizes (product_id, size_id, base_price_cents, active)
+         values ($1, $2, 500000, true)`,
+        [row.id, grande],
+      );
+      return row.id;
+    };
+    napolitana = await insertProduct(`Napolitana stock ${s}`);
+    fugazzeta = await insertProduct(`Fugazzeta stock ${s}`);
+    sinReceta = await insertProduct(`SinReceta stock ${s}`);
+
+    const insertIngredient = async (name: string): Promise<string> => {
+      const [row] = await dataSource.query(
+        `insert into ingredients (name, unit, cost_per_unit_cents)
+         values ($1, 'kg', 0)
+         returning id`,
+        [name],
+      );
+      ingredientIds.push(row.id);
+      return row.id;
+    };
+    queso = await insertIngredient(`Queso stock ${s}`);
+    tomate = await insertIngredient(`Tomate stock ${s}`);
+    cebolla = await insertIngredient(`Cebolla stock ${s}`);
+
+    const insertProductIngredient = async (
+      productId: string,
+      sizeId: string | null,
+      ingredientId: string,
+      quantity: string,
+      removable: boolean,
+    ): Promise<void> => {
+      await dataSource.query(
+        `insert into product_ingredients (product_id, size_id, ingredient_id, quantity, removable)
+         values ($1, $2, $3, $4, $5)`,
+        [productId, sizeId, ingredientId, quantity, removable],
+      );
+    };
+    // Napolitana: `queso` general (0.200) Y específica de `grande` (0.300) —
+    // la específica tiene que ganar entera (Review Focus 1). `tomate` sólo
+    // tiene fila general (0.200).
+    await insertProductIngredient(napolitana, null, queso, '0.200', false);
+    await insertProductIngredient(napolitana, grande, queso, '0.300', false);
+    await insertProductIngredient(napolitana, null, tomate, '0.200', false);
+    // Fugazzeta: `queso` (0.400) y `cebolla` removible (0.100).
+    await insertProductIngredient(fugazzeta, null, queso, '0.400', false);
+    await insertProductIngredient(fugazzeta, null, cebolla, '0.100', true);
+    // `sinReceta`: a propósito, sin ninguna fila en `product_ingredients`.
+
+    customerId = await seedUser('cliente-stock@gmail.com', 'g-stock-1');
+    customerToken = signToken(customerId, UserRole.CUSTOMER, 'cliente-stock@gmail.com');
+
+    const [zone] = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro stock', ST_SetSRID(ST_GeomFromText($1), 4326), $2, 30, 45, true)
+       returning id`,
+      [SQUARE_STOCK, ZONE_FEE_CENTS],
+    );
+    zoneId = zone.id;
+
+    const [address] = await dataSource.query(
+      `insert into addresses (user_id, label, lat, lng, formatted_address, delivery_zone_id)
+       values ($1, 'Casa', $2, $3, 'Av. Stock 123', $4)
+       returning id`,
+      [customerId, TEST_POINT.lat, TEST_POINT.lng, zoneId],
+    );
+    addressId = address.id;
+  });
+
+  afterEach(async () => {
+    if (createdOrderIds.length > 0) {
+      // `payments.order_id` no tiene `ON DELETE CASCADE`: hay que borrarlo a
+      // mano antes de borrar `orders`. `order_ingredient_consumptions` SÍ
+      // tiene cascade (ver su migración), así que se limpia sola.
+      await dataSource.query(`delete from payments where order_id = any($1)`, [
+        createdOrderIds,
+      ]);
+      await dataSource.query(`delete from orders where id = any($1)`, [
+        createdOrderIds,
+      ]);
+      createdOrderIds.length = 0;
+    }
+  });
+
+  afterAll(async () => {
+    await dataSource.query(`delete from addresses where id = $1`, [addressId]);
+    await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
+    await dataSource.query(`delete from users where id = $1`, [customerId]);
+    await dataSource.query(
+      `delete from product_ingredients where product_id = any($1)`,
+      [productIds],
+    );
+    await dataSource.query(`delete from ingredients where id = any($1)`, [
+      ingredientIds,
+    ]);
+    await dataSource.query(
+      `delete from product_sizes where product_id = any($1)`,
+      [productIds],
+    );
+    await dataSource.query(`delete from crust_prices where crust_id = $1`, [
+      comun,
+    ]);
+    await dataSource.query(`delete from products where id = any($1)`, [
+      productIds,
+    ]);
+    await dataSource.query(`delete from sizes where id = $1`, [grande]);
+    await dataSource.query(`delete from crusts where id = $1`, [comun]);
+    await dataSource.query(`delete from categories where id = $1`, [categoryId]);
+    await dataSource.destroy();
+    await app.close();
+  });
+
+  it('una pizza entera congela la receta de su tamaño', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+
+    const filas = await consumoDe(body.id);
+    // receta de napolitana en grande: 0.300 de queso, 0.200 de tomate
+    expect(filas).toEqual(
+      [
+        { ingredient_id: queso, quantity: '0.300' },
+        { ingredient_id: tomate, quantity: '0.200' },
+      ].sort((a, b) => a.ingredient_id.localeCompare(b.ingredient_id)),
+    );
+  });
+
+  it('una fila con size_id puntual sobreescribe a la de todos los tamaños', async () => {
+    // queso: 0.200 para size_id null, 0.300 para grande — tiene que ganar la específica.
+    const { status, body } = await crearPedido([
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, queso)).toBe('0.300');
+  });
+
+  it('mitad y mitad congela media receta de cada producto', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, halves: [napolitana, fugazzeta], quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    // napolitana: 0.300 queso; fugazzeta: 0.400 queso + 0.100 cebolla
+    expect(await cantidadDe(body.id, queso)).toBe('0.350'); // 0.150 + 0.200
+    expect(await cantidadDe(body.id, cebolla)).toBe('0.050'); // 0.100 / 2
+  });
+
+  it('un "sin cebolla" no congela cebolla', async () => {
+    const { status, body } = await crearPedido([
+      {
+        sizeId: grande,
+        productId: fugazzeta,
+        quantity: 1,
+        removedIngredientIds: [cebolla],
+      },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, cebolla)).toBeUndefined();
+    expect(await cantidadDe(body.id, queso)).toBe('0.400');
+  });
+
+  it('quitar un ingrediente de una sola mitad no afecta a la otra', async () => {
+    const { status, body } = await crearPedido([
+      {
+        sizeId: grande,
+        halves: [fugazzeta, fugazzeta],
+        quantity: 1,
+        removedFromLeft: [cebolla],
+      },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, cebolla)).toBe('0.050'); // sólo la derecha
+  });
+
+  it('la cantidad del ítem multiplica el consumo', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, productId: napolitana, quantity: 3 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await cantidadDe(body.id, queso)).toBe('0.900');
+  });
+
+  it('un producto sin receta cargada no congela nada y el pedido se crea igual', async () => {
+    const { status, body } = await crearPedido([
+      { sizeId: grande, productId: sinReceta, quantity: 1 },
+    ]);
+    expect(status).toBe(201);
+    createdOrderIds.push(body.id);
+    expect(await consumoDe(body.id)).toEqual([]);
+  });
+
+  it('si el pedido falla, no queda consumo colgado', async () => {
+    // misma idempotency_key dos veces: la segunda no crea un pedido nuevo
+    const key = randomUUID();
+    const primero = await crearPedidoConKey(key, [
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+    ]);
+    expect(primero.status).toBe(201);
+    createdOrderIds.push(primero.body.id);
+
+    const segundo = await crearPedidoConKey(key, [
+      { sizeId: grande, productId: napolitana, quantity: 1 },
+    ]);
+    expect(segundo.status).toBe(201);
+    expect(segundo.body.id).toBe(primero.body.id);
+
+    const filas = await dataSource.query(
+      `select order_id from order_ingredient_consumptions where order_id = $1`,
+      [primero.body.id],
+    );
+    expect(filas).toHaveLength(2); // queso y tomate, una sola vez
+  });
+});
+
+const randomSuffix = (): string => Math.random().toString(36).slice(2, 10);
