@@ -473,4 +473,184 @@ describe('Alerta de stock mínimo al cruzar el mínimo (e2e)', () => {
     await aceptar(orderId);
     expect(await stockDe(queso)).toBe('0.100');
   });
+
+  /**
+   * Task 5 del plan de stock por receta: movimientos manuales de stock
+   * (compra/desperdicio/ajuste) y existencias, vía `InventoryAdminController`.
+   * Insumo propio de este bloque (`tomate`), aparte de `queso` (ya seedeado
+   * en el `beforeAll` de arriba): necesario para el test de
+   * `GET /admin/inventory/stock`, que verifica que un insumo POR ENCIMA de
+   * su mínimo sale con `belowMinimum: false` junto al que está por debajo.
+   *
+   * `riderToken` no necesita ninguna fila en `users`: `RolesGuard` chequea
+   * el rol contra `@Roles(UserRole.ADMIN, UserRole.STAFF)` ANTES de
+   * revalidar contra `staff_allowed_emails` (ver `RolesGuard.canActivate`),
+   * así que un rol fuera de esa lista ya cae en 403 sin llegar a esa
+   * segunda consulta.
+   *
+   * `beforeEach` deja a `queso` en un stock conocido (10.000, sin mínimo)
+   * y borra cualquier movimiento manual (`order_id is null`) que haya
+   * quedado de un test anterior de este mismo bloque — necesario porque
+   * varios tests de abajo verifican el valor ABSOLUTO del stock o la lista
+   * completa de movimientos, no un delta.
+   */
+  describe('Movimientos manuales de stock y existencias (Task 5)', () => {
+    let riderToken: string;
+    let tomate: string;
+
+    const registrar = (body: Record<string, unknown>): Promise<request.Response> =>
+      request(server)
+        .post('/admin/inventory/movements')
+        .set(auth(staffToken))
+        .send(body);
+
+    beforeAll(async () => {
+      const s = Math.random().toString(36).slice(2, 10);
+      const [ingredient] = await dataSource.query(
+        `insert into ingredients (name, unit, cost_per_unit_cents, stock_quantity, min_stock)
+         values ($1, 'kg', 999, 5.000, 1.000)
+         returning id`,
+        [`Tomate movements ${s}`],
+      );
+      tomate = ingredient.id;
+
+      riderToken = signToken(
+        randomUUID(),
+        UserRole.RIDER,
+        `rider-movements-${s}@pizzeria.com`,
+      );
+    });
+
+    beforeEach(async () => {
+      await dataSource.query(
+        `update ingredients set stock_quantity = 10.000, min_stock = 0.000 where id = $1`,
+        [queso],
+      );
+      await dataSource.query(
+        `delete from stock_movements where order_id is null and ingredient_id = any($1)`,
+        [[queso, tomate]],
+      );
+    });
+
+    afterAll(async () => {
+      await dataSource.query(
+        `delete from stock_movements where order_id is null and ingredient_id = any($1)`,
+        [[queso, tomate]],
+      );
+      await dataSource.query(`delete from ingredients where id = $1`, [tomate]);
+    });
+
+    it('una compra suma stock y queda registrada', async () => {
+      const res = await registrar({
+        ingredientId: queso,
+        type: 'purchase',
+        quantity: 5,
+        reason: 'Proveedor',
+      });
+      expect(res.status).toBe(201);
+      expect(res.body.stockQuantity).toBe('15.000');
+      const [mov] = await dataSource.query(
+        `select type, quantity, created_by, order_id from stock_movements where ingredient_id = $1`,
+        [queso],
+      );
+      expect(mov).toMatchObject({
+        type: 'purchase',
+        quantity: '5.000',
+        created_by: staffUserId,
+        order_id: null,
+      });
+    });
+
+    it('un desperdicio resta aunque la cantidad venga positiva', async () => {
+      await registrar({ ingredientId: queso, type: 'waste', quantity: 2, reason: 'Se cayó' });
+      expect(await stockDe(queso)).toBe('8.000');
+    });
+
+    it('un ajuste respeta el signo que viene', async () => {
+      await registrar({ ingredientId: queso, type: 'adjustment', quantity: -1.5, reason: 'Recuento' });
+      expect(await stockDe(queso)).toBe('8.500');
+    });
+
+    it.each([
+      ['cero', 0],
+      ['no numérica', 'abc'],
+      ['con más de 3 decimales', 0.0001],
+      ['infinita', Number.POSITIVE_INFINITY],
+    ])('rechaza una cantidad %s sin escribir nada', async (_caso, quantity) => {
+      const res = await registrar({ ingredientId: queso, type: 'purchase', quantity });
+      expect(res.status).toBe(400);
+      expect(await stockDe(queso)).toBe('10.000');
+      expect(
+        await dataSource.query(
+          `select id from stock_movements where ingredient_id = $1`,
+          [queso],
+        ),
+      ).toEqual([]);
+    });
+
+    it('no se puede registrar un consumo a mano', async () => {
+      const res = await registrar({ ingredientId: queso, type: 'consumption', quantity: 1 });
+      expect(res.status).toBe(400);
+    });
+
+    it.each(['waste', 'adjustment'])('%s exige un motivo', async (type) => {
+      const res = await registrar({ ingredientId: queso, type, quantity: 1 });
+      expect(res.status).toBe(400);
+    });
+
+    it('un insumo que no existe da 404', async () => {
+      const res = await registrar({ ingredientId: randomUUID(), type: 'purchase', quantity: 1 });
+      expect(res.status).toBe(404);
+    });
+
+    it('un ajuste hacia abajo que cruza el mínimo también alerta', async () => {
+      await dataSource.query(
+        `update ingredients set stock_quantity = 0.400, min_stock = 0.200 where id = $1`,
+        [queso],
+      );
+      const cocina = await connectAndSubscribeKitchen(staffToken);
+      await expect(
+        nextEvent(cocina, 'stock:low', () => {
+          void registrar({ ingredientId: queso, type: 'waste', quantity: 0.3, reason: 'x' }).catch(
+            () => undefined,
+          );
+        }),
+      ).resolves.toMatchObject({ ingredientId: queso });
+    });
+
+    it('GET /admin/inventory/stock marca los que están bajo el mínimo y no expone el costo', async () => {
+      await dataSource.query(
+        `update ingredients set stock_quantity = 0.100, min_stock = 0.200 where id = $1`,
+        [queso],
+      );
+      const res = await request(server).get('/admin/inventory/stock').set(auth(staffToken));
+      expect(res.status).toBe(200);
+      const fila = res.body.find((r: { ingredientId: string }) => r.ingredientId === queso);
+      expect(fila).toMatchObject({ belowMinimum: true, stockQuantity: '0.100' });
+      expect(fila).not.toHaveProperty('costPerUnitCents');
+      const filaTomate = res.body.find((r: { ingredientId: string }) => r.ingredientId === tomate);
+      expect(filaTomate).toMatchObject({ belowMinimum: false });
+    });
+
+    it('GET /admin/inventory/movements devuelve el log, más nuevo primero', async () => {
+      await registrar({ ingredientId: queso, type: 'purchase', quantity: 1 });
+      await registrar({ ingredientId: queso, type: 'purchase', quantity: 2 });
+      const res = await request(server)
+        .get(`/admin/inventory/movements?ingredientId=${queso}`)
+        .set(auth(staffToken));
+      expect(res.body.map((m: { quantity: string }) => m.quantity)).toEqual(['2.000', '1.000']);
+    });
+
+    it.each([
+      ['customer', () => customerToken],
+      ['rider', () => riderToken],
+    ])('%s no entra a /admin/inventory', async (_rol, token) => {
+      await request(server).get('/admin/inventory/stock').set(auth(token())).expect(403);
+      await request(server)
+        .post('/admin/inventory/movements')
+        .set(auth(token()))
+        .send({ ingredientId: queso, type: 'purchase', quantity: 1 })
+        .expect(403);
+    });
+  });
 });

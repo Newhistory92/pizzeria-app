@@ -1,8 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { OrdersGateway } from '../realtime/orders.gateway';
 import { PricedItem } from '../pricing/pricing.service';
+import { StockMovementType } from './entities/stock-movement.entity';
 
 /** Fila cruda de `product_ingredients` tal como la devuelve Postgres (`quantity` llega como string: ver el comentario de `freezeConsumption`). */
 interface ProductIngredientRow {
@@ -10,6 +11,36 @@ interface ProductIngredientRow {
   size_id: string | null;
   ingredient_id: string;
   quantity: string;
+}
+
+/** Entrada de `InventoryService.registerMovement` (Task 5) — ya validada a mano por `InventoryAdminController` (número finito, distinto de cero, hasta 3 decimales; `reason` resuelto a `null`/string según el tipo) antes de llegar acá. */
+export interface RegisterMovementInput {
+  ingredientId: string;
+  type: StockMovementType;
+  quantity: number;
+  reason: string | null;
+}
+
+/** Fila de `InventoryService.listStock` (Task 5) — nunca incluye `costPerUnitCents` (Global Constraints del plan). */
+export interface StockRowDto {
+  ingredientId: string;
+  name: string;
+  unit: string;
+  stockQuantity: string;
+  minStock: string;
+  belowMinimum: boolean;
+}
+
+/** Fila de `InventoryService.listMovements` (Task 5), más nueva primero. */
+export interface MovementDto {
+  id: string;
+  ingredientId: string;
+  type: StockMovementType;
+  quantity: string;
+  reason: string | null;
+  orderId: string | null;
+  createdBy: string | null;
+  createdAt: Date;
 }
 
 /**
@@ -389,5 +420,154 @@ export class InventoryService {
           `misma transacción y no se revierte por esto.`,
       );
     }
+  }
+
+  /**
+   * Task 5: movimiento manual de stock (compra/desperdicio/ajuste), único
+   * punto de entrada para esos tres tipos — `consumption` sólo lo escribe
+   * `applyConsumption` (con su propio `order_id`); `InventoryAdminController`
+   * ya rechaza con 400 un `type: 'consumption'` antes de llamar acá, así que
+   * este método ni siquiera necesita validarlo de nuevo.
+   *
+   * El signo lo fija el TIPO, no el valor crudo de `quantity` que manda el
+   * cliente (ya validado por el controller como número finito, distinto de
+   * cero, con hasta 3 decimales, ANTES de llegar acá — ver su comentario):
+   * `purchase` siempre suma (`Math.abs`), `waste` siempre resta
+   * (`-Math.abs`), y `adjustment` respeta el signo que venga sin tocarlo —
+   * es la válvula para corregir hacia arriba o hacia abajo (brief, "Reglas
+   * del movimiento manual").
+   *
+   * Misma estructura transaccional que `applyConsumption` (lock → insert en
+   * `stock_movements` → `update ... returning`, mismo patrón de
+   * tupla-no-select) para poder pasarle un `manager` a
+   * `alertIfCrossedMinimum`: a diferencia de `applyConsumption` (que loquea
+   * la fila de `orders` para serializarse contra sí mismo para el MISMO
+   * pedido), acá el lock es sobre la fila de `ingredients` que se está
+   * ajustando — no hay ningún "pedido" del que depender, sólo hace falta
+   * que dos ajustes concurrentes sobre el MISMO insumo serialicen, para que
+   * el `stock_before`/`stock_after` que ve `alertIfCrossedMinimum` sea
+   * siempre el correcto. El mismo `select ... for update` también resuelve
+   * el 404 de "insumo que no existe": si no hay fila, no hay nada que
+   * loquear.
+   */
+  async registerMovement(
+    input: RegisterMovementInput,
+    createdBy: string | null,
+  ): Promise<string> {
+    const signedQuantity =
+      input.type === StockMovementType.WASTE
+        ? -Math.abs(input.quantity)
+        : input.type === StockMovementType.PURCHASE
+          ? Math.abs(input.quantity)
+          : input.quantity;
+    const quantityParam = signedQuantity.toFixed(3);
+
+    return this.dataSource.transaction(async (manager) => {
+      const locked: unknown[] = await manager.query(
+        `select 1 from ingredients where id = $1 for update`,
+        [input.ingredientId],
+      );
+      if (locked.length === 0) {
+        throw new NotFoundException(`Ingrediente ${input.ingredientId} no encontrado`);
+      }
+
+      await manager.query(
+        `insert into stock_movements (ingredient_id, type, quantity, reason, created_by)
+         values ($1, $2, $3, $4, $5)`,
+        [input.ingredientId, input.type, quantityParam, input.reason, createdBy],
+      );
+
+      // Mismo patrón de tupla-no-select que `applyConsumption` (ver su
+      // comentario): `quantity` ya viene firmada (positiva o negativa), así
+      // que el `update` siempre SUMA (`+ $1`) — a diferencia del `- $1` de
+      // `applyConsumption`, donde `quantity` siempre llega positiva y el
+      // signo del descuento lo fija el propio `update`.
+      const [[{ stock_before: stockBefore, stock_after: stockAfter }]]: [
+        Array<{ stock_before: string; stock_after: string }>,
+        number,
+      ] = await manager.query(
+        `update ingredients set stock_quantity = stock_quantity + $1 where id = $2
+         returning (stock_quantity - $1) as stock_before, stock_quantity as stock_after`,
+        [quantityParam, input.ingredientId],
+      );
+
+      await this.alertIfCrossedMinimum(manager, input.ingredientId, stockBefore, stockAfter);
+
+      return stockAfter;
+    });
+  }
+
+  /**
+   * Task 5: existencias de todos los insumos para `GET
+   * /admin/inventory/stock` — nunca incluye `cost_per_unit_cents` (Global
+   * Constraints del plan: ver también `registerMovement`/`listMovements`,
+   * que tampoco lo exponen). `belowMinimum` usa el mismo criterio
+   * (`<=`) que `alertIfCrossedMinimum` para "por debajo del mínimo".
+   */
+  async listStock(): Promise<StockRowDto[]> {
+    const rows: Array<{
+      id: string;
+      name: string;
+      unit: string;
+      stock_quantity: string;
+      min_stock: string;
+    }> = await this.dataSource.query(
+      `select id, name, unit, stock_quantity, min_stock from ingredients order by name`,
+    );
+    return rows.map((row) => ({
+      ingredientId: row.id,
+      name: row.name,
+      unit: row.unit,
+      stockQuantity: row.stock_quantity,
+      minStock: row.min_stock,
+      belowMinimum: Number(row.stock_quantity) <= Number(row.min_stock),
+    }));
+  }
+
+  /**
+   * Task 5: log de `stock_movements` para `GET /admin/inventory/movements`,
+   * más nuevo primero. `ingredientId` filtra opcionalmente por insumo;
+   * `limit` acota la cantidad de filas (default 50, ya validado como entero
+   * positivo por el controller).
+   */
+  async listMovements(filter: {
+    ingredientId?: string;
+    limit?: number;
+  }): Promise<MovementDto[]> {
+    const params: unknown[] = [];
+    let where = '';
+    if (filter.ingredientId) {
+      params.push(filter.ingredientId);
+      where = `where ingredient_id = $${params.length}`;
+    }
+    params.push(filter.limit ?? 50);
+
+    const rows: Array<{
+      id: string;
+      ingredient_id: string;
+      type: StockMovementType;
+      quantity: string;
+      reason: string | null;
+      order_id: string | null;
+      created_by: string | null;
+      created_at: Date;
+    }> = await this.dataSource.query(
+      `select id, ingredient_id, type, quantity, reason, order_id, created_by, created_at
+       from stock_movements
+       ${where}
+       order by created_at desc
+       limit $${params.length}`,
+      params,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      ingredientId: row.ingredient_id,
+      type: row.type,
+      quantity: row.quantity,
+      reason: row.reason,
+      orderId: row.order_id,
+      createdBy: row.created_by,
+      createdAt: row.created_at,
+    }));
   }
 }

@@ -1,7 +1,9 @@
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
+import { AuthModule } from '../auth/auth.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { OrderIngredientConsumption } from './entities/order-ingredient-consumption.entity';
+import { InventoryAdminController } from './inventory-admin.controller';
 import { InventoryService } from './inventory.service';
 
 /**
@@ -14,12 +16,20 @@ import { InventoryService } from './inventory.service';
  * llama al cruzar el mínimo de un insumo. `RealtimeModule` nunca importa de
  * vuelta a `InventoryModule` (ver el comentario de `RealtimeModule`), así que
  * esto es una dependencia en un solo sentido, sin `forwardRef`.
+ *
+ * `AuthModule` (Task 5) da `RolesGuard`, que `InventoryAdminController`
+ * aplica vía `@UseGuards(RolesGuard)` — mismo motivo por el que
+ * `OrdersModule` importa `AuthModule` para `OrdersAdminController`.
+ * `AuthModule` nunca importa de vuelta a `InventoryModule`, así que esto
+ * tampoco necesita `forwardRef`.
  */
 @Module({
   imports: [
     TypeOrmModule.forFeature([OrderIngredientConsumption]),
     RealtimeModule,
+    AuthModule,
   ],
+  controllers: [InventoryAdminController],
   providers: [InventoryService],
   exports: [InventoryService],
 })
