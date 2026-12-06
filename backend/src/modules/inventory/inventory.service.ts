@@ -1,6 +1,7 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
+import { OrdersGateway } from '../realtime/orders.gateway';
 import { PricedItem } from '../pricing/pricing.service';
 
 /** Fila cruda de `product_ingredients` tal como la devuelve Postgres (`quantity` llega como string: ver el comentario de `freezeConsumption`). */
@@ -24,7 +25,12 @@ interface ProductIngredientRow {
  */
 @Injectable()
 export class InventoryService {
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  private readonly logger = new Logger(InventoryService.name);
+
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly ordersGateway: OrdersGateway,
+  ) {}
 
   /**
    * Resuelve la receta de cada mitad de cada ítem contra `product_ingredients`
@@ -291,11 +297,97 @@ export class InventoryService {
            values ($1, 'consumption', $2, $3, $4)`,
           [ingredientId, `-${quantity}`, orderId, createdBy],
         );
-        await manager.query(
-          `update ingredients set stock_quantity = stock_quantity - $1 where id = $2`,
+        // `RETURNING` (Task 4 del plan de stock por receta): recupera el
+        // stock previo ANTES del descuento (`stock_quantity` dentro de
+        // `RETURNING` ya es el valor POSTERIOR al update, así que sumarle de
+        // vuelta `$1` reconstruye el valor anterior) sin una consulta extra
+        // — ver el comentario de `alertIfCrossedMinimum`.
+        // TypeORM/pg (fix: la fila no llegaba): para una consulta que NO es
+        // un `SELECT` (acá, un `UPDATE ... RETURNING`), `manager.query`
+        // devuelve una tupla `[rows, rowCount]`, no directamente `rows` —
+        // a diferencia de los `select` de este mismo archivo, que sí
+        // devuelven el array de filas pelado. Sin desempacar la tupla
+        // primero, destructurar directo daba `undefined` en silencio (el
+        // primer elemento de la tupla es el array de filas, no una fila).
+        const [[{ stock_before: stockBefore, stock_after: stockAfter }]]: [
+          Array<{ stock_before: string; stock_after: string }>,
+          number,
+        ] = await manager.query(
+          `update ingredients set stock_quantity = stock_quantity - $1 where id = $2
+           returning (stock_quantity + $1) as stock_before, stock_quantity as stock_after`,
           [quantity, ingredientId],
         );
+        await this.alertIfCrossedMinimum(manager, ingredientId, stockBefore, stockAfter);
       }
     });
+  }
+
+  /**
+   * Alerta a la cocina (Task 4 del plan de stock por receta,
+   * `OrdersGateway.emitStockAlert`) cuando un insumo CRUZA su mínimo al
+   * descontarlo: tiene que haber quedado `<= min_stock` DESPUÉS del
+   * descuento, y estar por ENCIMA antes — un insumo que ya venía por debajo
+   * no vuelve a alertar en cada venta siguiente (si no, la cocina recibiría
+   * la misma alerta por cada pizza vendida y dejaría de mirarlas).
+   *
+   * Comparación como `number` (`Number(...)`), no en milésimas enteras como
+   * `freezeConsumption`: esto es un chequeo de umbral puntual, no una
+   * acumulación con riesgo de error de redondeo entre pasos — el error de
+   * representación de punto flotante de un `numeric(10,3)` parseado una sola
+   * vez es muchísimo menor que lo que haría falta para cruzar el umbral por
+   * error.
+   *
+   * Firma fija por el plan (`manager`, `ingredientId`, `stockBefore`,
+   * `stockAfter`): no recibe `minStock`/`name`, así que los resuelve con su
+   * propia consulta — una sola fila por `id`, el costo mínimo posible dado
+   * que esos dos datos no salen del `update` con `RETURNING` de
+   * `applyConsumption` (que ya evita una consulta aparte para
+   * `stockBefore`/`stockAfter`). Compartido: además de `applyConsumption`
+   * (Task 3, acá), Task 5 lo va a llamar también desde `registerMovement`,
+   * así la regla del cruce vive en un solo lugar para venta y ajuste manual.
+   *
+   * La emisión en sí va envuelta en su propio try/catch, que loguea y nunca
+   * propaga (mismo criterio que `OrderEventsService.emitStatusChanged` y el
+   * try/catch de `OrdersAdminController.accept` alrededor de
+   * `applyConsumption`): un socket roto no puede (ni debe) revertir el
+   * descuento de stock que ya corre dentro de esta misma transacción. El
+   * resto del método (sus propias consultas) no está cubierto por ese
+   * try/catch — sólo la emisión es tolerante a fallos.
+   */
+  private async alertIfCrossedMinimum(
+    manager: EntityManager,
+    ingredientId: string,
+    stockBefore: string,
+    stockAfter: string,
+  ): Promise<void> {
+    const [ingredient]: Array<{ name: string; min_stock: string }> =
+      await manager.query(`select name, min_stock from ingredients where id = $1`, [
+        ingredientId,
+      ]);
+    if (!ingredient) {
+      return;
+    }
+
+    const minStock = ingredient.min_stock;
+    const wasAboveMinimum = Number(stockBefore) > Number(minStock);
+    const isAtOrBelowMinimum = Number(stockAfter) <= Number(minStock);
+    if (!(wasAboveMinimum && isAtOrBelowMinimum)) {
+      return;
+    }
+
+    try {
+      this.ordersGateway.emitStockAlert({
+        ingredientId,
+        name: ingredient.name,
+        stockQuantity: stockAfter,
+        minStock,
+      });
+    } catch (error) {
+      this.logger.warn(
+        `No se pudo emitir la alerta de stock mínimo del insumo ${ingredientId}: ` +
+          `${(error as Error).message}. El descuento de stock ya corre dentro de la ` +
+          `misma transacción y no se revierte por esto.`,
+      );
+    }
   }
 }
