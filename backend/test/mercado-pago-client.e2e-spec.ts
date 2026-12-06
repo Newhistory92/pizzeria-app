@@ -93,4 +93,26 @@ describe('MercadoPagoHttpClient (sin red)', () => {
 
     expect(result).toEqual({ id: '456', status: 'unknown' });
   });
+
+  it('la comisión es la suma de todos los fee_details, en centavos', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      id: 1, status: 'approved', external_reference: 'order-1', transaction_amount: 8700,
+      fee_details: [{ type: 'mercadopago_fee', amount: 540.55 }, { type: 'financing_fee', amount: 10.2 }],
+      transaction_details: { net_received_amount: 8149.25 },
+    }));
+    const pago = await new MercadoPagoHttpClient().getPayment('1');
+    expect(pago).toMatchObject({ amountCents: 870000, feeCents: 55075, netReceivedCents: 814925 });
+  });
+
+  it.each([
+    ['ausente', {}],
+    ['vacío', { fee_details: [] }],
+  ])('fee_details %s da null, nunca cero', async (_caso, extra) => {
+    fetchMock.mockResolvedValue(jsonResponse({
+      id: 1, status: 'approved', external_reference: 'order-1', transaction_amount: 8700, ...extra,
+    }));
+    const pago = await new MercadoPagoHttpClient().getPayment('1');
+    expect(pago.feeCents).toBeNull();
+    expect(pago.netReceivedCents).toBeNull();
+  });
 });

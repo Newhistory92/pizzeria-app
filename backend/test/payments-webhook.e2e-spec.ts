@@ -603,4 +603,110 @@ describe('Webhook y confirmación de pago (e2e)', () => {
     );
     expect(p).toMatchObject({ status: 'approved', mp_payment_id: 'mp-pay-12-approved' });
   });
+
+  // --- Task 2: comisión real de Mercado Pago ------------------------------
+
+  it('un pago aprobado con comisión conocida deja fee_cents/net_received_cents escritos', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-13');
+    orderId = seeded.orderId;
+
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-13',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+      feeCents: 55075,
+      netReceivedCents: 814925,
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-13'))
+      .send({ type: 'payment', data: { id: 'mp-pay-13' } })
+      .expect(200);
+
+    const [p] = await dataSource.query(
+      `select status, fee_cents, net_received_cents from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(p).toMatchObject({
+      status: 'approved',
+      fee_cents: 55075,
+      net_received_cents: 814925,
+    });
+  });
+
+  it('un pago aprobado sin comisión todavía cargada deja fee_cents/net_received_cents en null', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-14');
+    orderId = seeded.orderId;
+
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-14',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+      feeCents: null,
+      netReceivedCents: null,
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-14'))
+      .send({ type: 'payment', data: { id: 'mp-pay-14' } })
+      .expect(200);
+
+    const [p] = await dataSource.query(
+      `select status, fee_cents, net_received_cents from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(p.status).toBe('approved');
+    expect(p.fee_cents).toBeNull();
+    expect(p.net_received_cents).toBeNull();
+  });
+
+  it('una reentrega posterior con otra comisión no reescribe la fila ya approved', async () => {
+    const seeded = await seedPendingPaymentOrder(customerId, 'wh-15');
+    orderId = seeded.orderId;
+
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-15',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+      feeCents: 55075,
+      netReceivedCents: 814925,
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-15'))
+      .send({ type: 'payment', data: { id: 'mp-pay-15' } })
+      .expect(200);
+
+    // Reentrega tardía del mismo pago, ahora con otra comisión.
+    getPayment.mockResolvedValue({
+      id: 'mp-pay-15',
+      status: 'approved',
+      externalReference: orderId,
+      amountCents: TOTAL_CENTS,
+      feeCents: 99999,
+      netReceivedCents: 1,
+    });
+
+    await request(server)
+      .post('/payments/mercadopago/webhook')
+      .set(firmaValida('mp-pay-15'))
+      .send({ type: 'payment', data: { id: 'mp-pay-15' } })
+      .expect(200);
+
+    const [p] = await dataSource.query(
+      `select status, fee_cents, net_received_cents from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(p).toMatchObject({
+      status: 'approved',
+      fee_cents: 55075,
+      net_received_cents: 814925,
+    });
+  });
 });

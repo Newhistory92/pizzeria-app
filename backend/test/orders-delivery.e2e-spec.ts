@@ -305,6 +305,16 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
     expect(p.status).toBe('approved');
   });
 
+  it('un pedido en efectivo queda con comisión cero, no desconocida', async () => {
+    await request(server).post(`/admin/orders/${orderId}/cash-collected`).set(auth(staffToken)).expect(200);
+    const [pago] = await dataSource.query(
+      `select status, fee_cents, net_received_cents, amount_cents from payments where order_id = $1`,
+      [orderId],
+    );
+    expect(pago).toMatchObject({ status: 'approved', fee_cents: 0 });
+    expect(pago.net_received_cents).toBe(pago.amount_cents);
+  });
+
   it('no se puede marcar cobrado un pedido de Mercado Pago', async () => {
     const res = await request(server).post(`/admin/orders/${orderMpId}/cash-collected`).set(auth(staffToken));
     expect(res.status).toBe(400);

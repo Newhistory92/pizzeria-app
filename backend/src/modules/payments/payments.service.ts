@@ -589,11 +589,16 @@ export class PaymentsService {
         return { paymentStatus: row.status };
       }
 
-      await manager.query(`update payments set status = $1, mp_payment_id = $2 where id = $3`, [
-        newStatus,
-        providerPayment.id,
-        row.id,
-      ]);
+      await manager.query(
+        `update payments set status = $1, mp_payment_id = $2, fee_cents = $3, net_received_cents = $4 where id = $5`,
+        [
+          newStatus,
+          providerPayment.id,
+          providerPayment.feeCents,
+          providerPayment.netReceivedCents,
+          row.id,
+        ],
+      );
       await markEventProcessed();
 
       return { paymentStatus: newStatus };

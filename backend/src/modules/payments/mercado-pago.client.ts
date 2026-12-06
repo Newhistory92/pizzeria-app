@@ -59,6 +59,17 @@ export interface MercadoPagoPayment {
     | 'charged_back';
   externalReference: string;
   amountCents: number;
+  /**
+   * Comisión que Mercado Pago efectivamente cobró (suma de `fee_details`,
+   * redondeada una sola vez sobre el total) y lo que efectivamente se
+   * recibió (`transaction_details.net_received_amount`), ambos en
+   * centavos. `null` — nunca `0` — cuando Mercado Pago todavía no cargó
+   * esa información en la respuesta (ver el comentario en
+   * `toMercadoPagoPayment`): son dos cosas distintas, y `payments.status`
+   * sólo se escribe una vez por fila.
+   */
+  feeCents: number | null;
+  netReceivedCents: number | null;
 }
 
 /**
@@ -129,6 +140,8 @@ interface MercadoPagoPaymentResponse {
   status: MercadoPagoPayment['status'];
   external_reference: string;
   transaction_amount: number;
+  fee_details?: Array<{ type: string; amount: number }>;
+  transaction_details?: { net_received_amount?: number };
 }
 
 interface MercadoPagoPaymentSearchResponse {
@@ -243,11 +256,41 @@ export class MercadoPagoHttpClient implements MercadoPagoClient {
   private toMercadoPagoPayment(
     data: MercadoPagoPaymentResponse,
   ): MercadoPagoPayment {
+    /**
+     * `fee_details` ausente o vacío da `feeCents: null`, nunca `0`, y lo
+     * mismo para `netReceivedCents` cuando falta
+     * `transaction_details.net_received_amount`: Mercado Pago a veces
+     * todavía no cargó esa información cuando responde (por ejemplo justo
+     * al aprobarse el pago), y `PaymentsService.reconcile` escribe
+     * `payments.status`/estas columnas una sola vez, en la transición real
+     * a `approved` — nunca vuelve a reescribir una fila ya `approved`. Si
+     * acá se devolviera `0` para "todavía no sé", esa fila quedaría con una
+     * comisión de `0` para siempre, de forma silenciosa, y el reporte
+     * financiero la contaría como "sabemos que no hay comisión" en vez de
+     * "no sabemos". `0` sólo es correcto cuando es un hecho conocido (el
+     * camino del efectivo, en `OrdersService.markCashCollected`).
+     */
+    const feeDetails = data.fee_details;
+    const feeCents =
+      feeDetails && feeDetails.length > 0
+        ? Math.round(
+            feeDetails.reduce((total, detail) => total + detail.amount, 0) * 100,
+          )
+        : null;
+
+    const netReceivedAmount = data.transaction_details?.net_received_amount;
+    const netReceivedCents =
+      typeof netReceivedAmount === 'number'
+        ? Math.round(netReceivedAmount * 100)
+        : null;
+
     return {
       id: String(data.id),
       status: data.status,
       externalReference: data.external_reference,
       amountCents: Math.round(data.transaction_amount * 100),
+      feeCents,
+      netReceivedCents,
     };
   }
 
