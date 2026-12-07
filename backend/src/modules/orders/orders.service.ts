@@ -120,17 +120,30 @@ interface PricingResolution {
   items: PricedItem[]; // con el precio de combo ya aplicado
   comboNames: Array<string | null>; // alineado con items
   rewardLineIndex: number | null;
+  /** `name` del premio, para el `labelSnapshot` del descuento `loyalty_reward`; null si no hay premio. */
+  rewardLabelSnapshot: string | null;
   subtotalCents: number;
   nonComboSubtotalCents: number;
   deliveryFeeCents: number;
   competitive: EvaluatedDiscount | null;
-  rewardDiscountCents: number; // 0 si no hay premio (Task 4 sólo lee la fila del premio; Task 6 implementa el canje y ese monto)
+  /**
+   * Monto exacto de la línea del premio (su `lineTotalCents` a precio de
+   * lista) — el diseño (sección "Los sellos") es explícito: el premio entra
+   * como una línea normal a precio de lista y el orquestador registra un
+   * descuento de ESE monto con origen `loyalty_reward`, para que el ítem
+   * termine neto $0 sin que `PricingService` necesite saber que la
+   * fidelidad existe. 0 si no hay premio. El canje de verdad (chequear
+   * saldo, descontar sellos, registrar el redemption) sigue siendo Task 6;
+   * esto es sólo plata, no escritura.
+   */
+  rewardDiscountCents: number;
   couponRejectionReason: CouponRejectionReason | null;
 }
 
 /** Fila cruda de `loyalty_rewards`, leída inline (Task 6 la reemplaza por `LoyaltyService.findRedeemableReward`). */
 interface LoyaltyRewardRow {
   id: string;
+  name: string;
   active: boolean;
   product_id: string | null;
   size_id: string | null;
@@ -521,6 +534,16 @@ export class OrdersService {
         amountCents: resolution.competitive.amountCents,
       });
     }
+    // El premio no compite por el cupo único de descuento (ese cupo es
+    // entre promo y cupón, ver el comentario de la clase): se SUMA, nunca
+    // reemplaza al competitivo.
+    if (resolution.rewardLineIndex !== null) {
+      discounts.push({
+        origin: DiscountOrigin.LOYALTY_REWARD,
+        labelSnapshot: resolution.rewardLabelSnapshot ?? '',
+        amountCents: resolution.rewardDiscountCents,
+      });
+    }
 
     const discountTotalCents =
       (resolution.competitive?.amountCents ?? 0) +
@@ -596,9 +619,10 @@ export class OrdersService {
     const expanded = await this.combosService.expandCombos(comboIds);
 
     let rewardLine: PriceItemInput | null = null;
+    let rewardLabelSnapshot: string | null = null;
     if (input.loyaltyRewardId) {
       const [rewardRow]: LoyaltyRewardRow[] = await runner.query(
-        `select id, active, product_id, size_id, crust_id
+        `select id, name, active, product_id, size_id, crust_id
            from loyalty_rewards
           where id = $1`,
         [input.loyaltyRewardId],
@@ -620,6 +644,7 @@ export class OrdersService {
         quantity: 1,
         halves: [{ productId: rewardRow.product_id }],
       };
+      rewardLabelSnapshot = rewardRow.name;
     }
 
     const clientItemCount = input.items.length;
@@ -673,10 +698,14 @@ export class OrdersService {
       .slice(0, clientItemCount)
       .reduce((sum, item) => sum + item.lineTotalCents, 0);
 
-    // Task 4 sólo lee la fila del premio y la suma al subtotal a precio de
-    // lista (ver el comentario de la clase arriba): el descuento que lo hace
-    // gratis es el canje real, Task 6.
-    const rewardDiscountCents = 0;
+    // El premio entra como una línea normal a precio de lista (arriba) y
+    // ACÁ se registra el descuento de exactamente ese monto (ver el
+    // comentario de `PricingResolution.rewardDiscountCents`): nunca más,
+    // nunca menos, para que el ítem termine neto $0. El canje de VERDAD
+    // (chequear saldo, descontar sellos, registrar el redemption) sigue
+    // siendo Task 6 — esto es sólo la plata de la cotización.
+    const rewardDiscountCents =
+      rewardLineIndex !== null ? items[rewardLineIndex].lineTotalCents : 0;
 
     const evaluation = await this.discountEvaluator.evaluate({
       userId,
@@ -692,6 +721,7 @@ export class OrdersService {
       items,
       comboNames,
       rewardLineIndex,
+      rewardLabelSnapshot,
       subtotalCents,
       nonComboSubtotalCents,
       deliveryFeeCents,

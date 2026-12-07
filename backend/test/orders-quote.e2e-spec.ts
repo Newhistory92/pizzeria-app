@@ -500,7 +500,7 @@ describe('Cotización de pedido (e2e)', () => {
       expect(res.status).toBe(404);
     });
 
-    it('un premio canjeable se agrega al subtotal como una línea más', async () => {
+    it('un premio canjeable se agrega al subtotal a precio de lista y se descuenta neto $0 en el total', async () => {
       const [reward] = await dataSource.query(
         `insert into loyalty_rewards (name, stamps_required, description, product_id, size_id, crust_id, active)
          values ('TEST-QUOTE-reward', 5, 'una pizza gratis', $1, $2, $3, true)
@@ -514,10 +514,25 @@ describe('Cotización de pedido (e2e)', () => {
         .send(minimalCart({ loyaltyRewardId: reward.id }));
 
       expect(res.status).toBe(200);
-      // El ítem propio (720000) + la línea del premio al mismo precio de
-      // lista (720000): Task 4 sólo agrega la línea, el descuento que la
-      // hace gratis es el canje real (Task 6).
+      // El ítem propio (720000) + la línea del premio a precio de lista
+      // (720000): el premio entra como una línea normal (design doc,
+      // sección "Los sellos" → "Cómo entra el ítem gratis, en plata").
       expect(res.body.subtotalCents).toBe(1440000);
+      // ... pero el orquestador registra un descuento de EXACTAMENTE ese
+      // monto con origen `loyalty_reward`, que se SUMA al competitivo (no
+      // compite por su cupo único) — el ítem del premio termina neto $0.
+      expect(res.body.discounts).toContainEqual({
+        origin: 'loyalty_reward',
+        labelSnapshot: 'TEST-QUOTE-reward',
+        amountCents: 720000,
+      });
+      expect(res.body.discountTotalCents).toBe(720000);
+      expect(res.body.totalCents).toBe(
+        res.body.subtotalCents + res.body.deliveryFeeCents - res.body.discountTotalCents,
+      );
+      // Equivalente a "el cliente paga como si sólo hubiera pedido su
+      // propio ítem": subtotal del cliente (720000) + envío, sin el premio.
+      expect(res.body.totalCents).toBe(720000 + ZONE_FEE_CENTS);
 
       await dataSource.query(`delete from loyalty_rewards where id = $1`, [
         reward.id,
