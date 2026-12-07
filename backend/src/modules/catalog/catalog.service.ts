@@ -27,8 +27,23 @@ export interface PublicCatalogCategoryDto {
   products: PublicCatalogProductDto[];
 }
 
+export interface PublicComboItemDto {
+  productName: string;
+  sizeName: string;
+  crustName: string;
+  quantity: number;
+}
+
+export interface PublicComboDto {
+  id: string;
+  name: string;
+  priceCents: number;
+  items: PublicComboItemDto[];
+}
+
 export interface PublicCatalogDto {
   categories: PublicCatalogCategoryDto[];
+  combos: PublicComboDto[];
 }
 
 export interface ProductCustomizationSizeDto {
@@ -295,7 +310,78 @@ export class CatalogService {
       });
     }
 
-    return { categories: Array.from(categoriesById.values()) };
+    const combos = await this.getPublicCombos();
+
+    return { categories: Array.from(categoriesById.values()), combos };
+  }
+
+  /**
+   * Combos activos con todos sus ítems resolubles (ningún producto borrado
+   * o inactivo). A diferencia del `join` de categorías/productos de arriba
+   * (que puede listar un producto con menos tamaños si alguno no está
+   * activo), un combo con UN SOLO producto no disponible se excluye
+   * COMPLETO: no tiene sentido ofrecer "2 pizzas + bebida" sin la bebida.
+   * Por eso se compara la cantidad de ítems que sobrevivieron el `join`
+   * contra el total real de `combo_items` de ese combo, en vez de confiar en
+   * que el `join` ya filtró "lo que corresponde".
+   */
+  private async getPublicCombos(): Promise<PublicComboDto[]> {
+    const totalRows: Array<{ combo_id: string; total: string }> =
+      await this.dataSource.query(
+        `select combo_id, count(*) as total from combo_items group by combo_id`,
+      );
+    const totalItemsByCombo = new Map(
+      totalRows.map((row) => [row.combo_id, Number(row.total)]),
+    );
+
+    const rows: Array<{
+      combo_id: string;
+      combo_name: string;
+      price_cents: number;
+      product_name: string;
+      size_name: string;
+      crust_name: string;
+      quantity: number;
+    }> = await this.dataSource.query(`
+      select
+        c.id as combo_id, c.name as combo_name, c.price_cents,
+        p.name as product_name, s.name as size_name, cr.name as crust_name,
+        ci.quantity
+      from combos c
+      join combo_items ci on ci.combo_id = c.id
+      join products p
+        on p.id = ci.product_id
+        and p.deleted_at is null
+        and p.active = true
+      join sizes s on s.id = ci.size_id
+      join crusts cr on cr.id = ci.crust_id
+      where c.active = true
+      order by c.name asc, p.name asc, s.name asc
+    `);
+
+    const combosById = new Map<string, PublicComboDto>();
+    for (const row of rows) {
+      let combo = combosById.get(row.combo_id);
+      if (!combo) {
+        combo = {
+          id: row.combo_id,
+          name: row.combo_name,
+          priceCents: Number(row.price_cents),
+          items: [],
+        };
+        combosById.set(row.combo_id, combo);
+      }
+      combo.items.push({
+        productName: row.product_name,
+        sizeName: row.size_name,
+        crustName: row.crust_name,
+        quantity: Number(row.quantity),
+      });
+    }
+
+    return Array.from(combosById.values()).filter(
+      (combo) => combo.items.length === (totalItemsByCombo.get(combo.id) ?? 0),
+    );
   }
 
   async getProductForCustomization(

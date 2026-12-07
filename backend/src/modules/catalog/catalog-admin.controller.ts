@@ -3,7 +3,9 @@ import {
   Body,
   Controller,
   Delete,
+  Get,
   HttpCode,
+  NotFoundException,
   Param,
   PayloadTooLargeException,
   Patch,
@@ -12,6 +14,8 @@ import {
   Req,
   UseGuards,
 } from '@nestjs/common';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource, EntityManager } from 'typeorm';
 import type { FastifyRequest } from 'fastify';
 import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
@@ -51,6 +55,57 @@ interface SetPriceRequest {
   priceCents?: number;
 }
 
+// --- Combos (Task 3) ----------------------------------------------------
+
+interface ComboItemRequest {
+  productId?: unknown;
+  sizeId?: unknown;
+  crustId?: unknown;
+  quantity?: unknown;
+}
+
+interface CreateComboRequest {
+  name?: unknown;
+  priceCents?: unknown;
+  items?: unknown;
+}
+
+interface UpdateComboRequest {
+  name?: unknown;
+  priceCents?: unknown;
+  active?: unknown;
+  items?: unknown;
+}
+
+interface ParsedComboItem {
+  productId: string;
+  sizeId: string;
+  crustId: string;
+  quantity: number;
+}
+
+export interface AdminComboItemDto {
+  productId: string;
+  sizeId: string;
+  crustId: string;
+  quantity: number;
+}
+
+export interface AdminComboDto {
+  id: string;
+  name: string;
+  priceCents: number;
+  active: boolean;
+  items: AdminComboItemDto[];
+}
+
+interface ComboRow {
+  id: string;
+  name: string;
+  price_cents: number;
+  active: boolean;
+}
+
 /**
  * ABM de catálogo para el mostrador/back-office. A diferencia de
  * `CatalogController` (lectura pública, sin JWT), todo acá exige `RolesGuard`
@@ -69,6 +124,11 @@ export class CatalogAdminController {
   constructor(
     private readonly catalogService: CatalogService,
     private readonly productImageService: ProductImageService,
+    // Combos (Task 3) no pasan por `CatalogService`: siguen el mismo patrón
+    // que `ZonesAdminController` (SQL crudo propio del controller, sin una
+    // capa de servicio intermedia) porque toda su lógica es ABM + validación,
+    // sin nada que otro módulo necesite reutilizar.
+    @InjectDataSource() private readonly dataSource: DataSource,
   ) {}
 
   // --- Products ------------------------------------------------------
@@ -329,5 +389,274 @@ export class CatalogAdminController {
   ): Promise<{ ok: true }> {
     await this.catalogService.deleteModifierOptionPrice(id, sizeId);
     return { ok: true };
+  }
+
+  // --- Combos (Task 3) ------------------------------------------------
+  //
+  // Sin `DELETE` físico: un combo se desactiva con `PATCH .../:id` +
+  // `{ active: false }`, igual que `setProductAvailability` para productos.
+  // La validación de "incotizable" (ningún precio de masa/tamaño, ningún
+  // grupo de modificadores obligatorio) corre ANTES de escribir nada, mismo
+  // criterio que `assertSizesCents` en `CatalogService.createProduct`: un
+  // combo a medio insertar que falla en el segundo ítem es peor que
+  // rechazarlo entero de entrada.
+
+  @Post('combos')
+  async createCombo(@Body() body: CreateComboRequest): Promise<AdminComboDto> {
+    const name = this.assertComboName(body?.name);
+    const priceCents = this.assertComboPriceCents(body?.priceCents);
+    const items = this.assertComboItems(body?.items);
+    await this.assertItemsPriceable(items);
+
+    return this.dataSource.transaction(async (manager) => {
+      const [combo]: ComboRow[] = await manager.query(
+        `insert into combos (name, price_cents, active) values ($1, $2, true)
+         returning id, name, price_cents, active`,
+        [name, priceCents],
+      );
+      await this.insertComboItems(manager, combo.id, items);
+      return this.toAdminComboDto(combo, items);
+    });
+  }
+
+  @Get('combos')
+  async listCombos(): Promise<AdminComboDto[]> {
+    const combos: ComboRow[] = await this.dataSource.query(
+      `select id, name, price_cents, active from combos order by name asc`,
+    );
+    if (combos.length === 0) {
+      return [];
+    }
+    const itemsByCombo = await this.loadComboItems(combos.map((c) => c.id));
+    return combos.map((combo) =>
+      this.toAdminComboDto(combo, itemsByCombo.get(combo.id) ?? []),
+    );
+  }
+
+  @Patch('combos/:id')
+  async updateCombo(
+    @Param('id') id: string,
+    @Body() body: UpdateComboRequest,
+  ): Promise<AdminComboDto> {
+    const current = await this.findComboOrFail(id);
+
+    const name =
+      body?.name !== undefined ? this.assertComboName(body.name) : current.name;
+    const priceCents =
+      body?.priceCents !== undefined
+        ? this.assertComboPriceCents(body.priceCents)
+        : current.priceCents;
+    if (body?.active !== undefined && typeof body.active !== 'boolean') {
+      throw new BadRequestException('active debe ser boolean');
+    }
+    const active =
+      body?.active !== undefined ? (body.active as boolean) : current.active;
+
+    let items: ParsedComboItem[] | undefined;
+    if (body?.items !== undefined) {
+      items = this.assertComboItems(body.items);
+      await this.assertItemsPriceable(items);
+    }
+
+    await this.dataSource.transaction(async (manager) => {
+      await manager.query(
+        `update combos set name = $1, price_cents = $2, active = $3 where id = $4`,
+        [name, priceCents, active, id],
+      );
+      if (items !== undefined) {
+        // Reemplazo completo: se borran los ítems viejos y se insertan los
+        // nuevos, en vez de intentar un diff — mismo enfoque que
+        // `ZonesAdminController` no necesita acá por no tener sub-filas,
+        // pero es el que ya usa `upsertModifierGroup`-style ABM de este
+        // mismo controller para colecciones completas.
+        await manager.query(`delete from combo_items where combo_id = $1`, [
+          id,
+        ]);
+        await this.insertComboItems(manager, id, items);
+      }
+    });
+
+    return this.findComboOrFail(id);
+  }
+
+  private async insertComboItems(
+    manager: EntityManager,
+    comboId: string,
+    items: ParsedComboItem[],
+  ): Promise<void> {
+    for (const item of items) {
+      await manager.query(
+        `insert into combo_items (combo_id, product_id, size_id, crust_id, quantity)
+         values ($1, $2, $3, $4, $5)`,
+        [comboId, item.productId, item.sizeId, item.crustId, item.quantity],
+      );
+    }
+  }
+
+  private async loadComboItems(
+    comboIds: string[],
+  ): Promise<Map<string, AdminComboItemDto[]>> {
+    const rows: Array<{
+      combo_id: string;
+      product_id: string;
+      size_id: string;
+      crust_id: string;
+      quantity: number;
+    }> = await this.dataSource.query(
+      `select combo_id, product_id, size_id, crust_id, quantity
+       from combo_items where combo_id = any($1)`,
+      [comboIds],
+    );
+    const itemsByCombo = new Map<string, AdminComboItemDto[]>();
+    for (const row of rows) {
+      const list = itemsByCombo.get(row.combo_id) ?? [];
+      list.push({
+        productId: row.product_id,
+        sizeId: row.size_id,
+        crustId: row.crust_id,
+        quantity: Number(row.quantity),
+      });
+      itemsByCombo.set(row.combo_id, list);
+    }
+    return itemsByCombo;
+  }
+
+  private toAdminComboDto(
+    combo: ComboRow,
+    items: AdminComboItemDto[] | ParsedComboItem[],
+  ): AdminComboDto {
+    return {
+      id: combo.id,
+      name: combo.name,
+      priceCents: Number(combo.price_cents),
+      active: combo.active,
+      items: items.map((item) => ({
+        productId: item.productId,
+        sizeId: item.sizeId,
+        crustId: item.crustId,
+        quantity: item.quantity,
+      })),
+    };
+  }
+
+  private async findComboOrFail(id: string): Promise<AdminComboDto> {
+    const [row]: ComboRow[] = await this.dataSource.query(
+      `select id, name, price_cents, active from combos where id = $1`,
+      [id],
+    );
+    if (!row) {
+      throw new NotFoundException(`Combo ${id} no encontrado`);
+    }
+    const itemsByCombo = await this.loadComboItems([id]);
+    return this.toAdminComboDto(row, itemsByCombo.get(id) ?? []);
+  }
+
+  private assertComboName(raw: unknown): string {
+    if (typeof raw !== 'string' || raw.trim().length === 0) {
+      throw new BadRequestException('name es requerido');
+    }
+    return raw;
+  }
+
+  private assertComboPriceCents(raw: unknown): number {
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw <= 0) {
+      throw new BadRequestException(
+        'priceCents debe ser un entero mayor a cero',
+      );
+    }
+    return raw;
+  }
+
+  private assertComboItems(raw: unknown): ParsedComboItem[] {
+    if (!Array.isArray(raw) || raw.length === 0) {
+      throw new BadRequestException('items debe ser un array no vacío');
+    }
+    return raw.map((rawItem, index) => {
+      const item = (rawItem ?? {}) as ComboItemRequest;
+      if (typeof item.productId !== 'string' || item.productId.length === 0) {
+        throw new BadRequestException(`items[${index}].productId es requerido`);
+      }
+      if (typeof item.sizeId !== 'string' || item.sizeId.length === 0) {
+        throw new BadRequestException(`items[${index}].sizeId es requerido`);
+      }
+      if (typeof item.crustId !== 'string' || item.crustId.length === 0) {
+        throw new BadRequestException(`items[${index}].crustId es requerido`);
+      }
+      if (
+        typeof item.quantity !== 'number' ||
+        !Number.isInteger(item.quantity) ||
+        item.quantity <= 0
+      ) {
+        throw new BadRequestException(
+          `items[${index}].quantity debe ser un entero mayor a cero`,
+        );
+      }
+      return {
+        productId: item.productId,
+        sizeId: item.sizeId,
+        crustId: item.crustId,
+        quantity: item.quantity,
+      };
+    });
+  }
+
+  /**
+   * Valida que cada ítem sea cotizable por `PricingService` antes de
+   * guardarlo: existe fila en `crust_prices` para (crustId, sizeId) —
+   * `pricing.service.ts:254-265` tira `BadRequestException` si no, al
+   * cotizar el pedido real — y ningún producto del combo tiene un grupo de
+   * modificadores obligatorio (`min_select > 0`, propio o global vía
+   * `product_id is null`): un ítem de combo nunca elige modificadores (ver
+   * `CombosService.expandCombos`, que expande cada ítem con `addedOptionIds`
+   * vacío), así que un grupo obligatorio deja a ese producto imposible de
+   * cotizar dentro de un combo.
+   */
+  private async assertItemsPriceable(items: ParsedComboItem[]): Promise<void> {
+    const crustIds = [...new Set(items.map((item) => item.crustId))];
+    const sizeIds = [...new Set(items.map((item) => item.sizeId))];
+    const priceRows: Array<{ crust_id: string; size_id: string }> =
+      await this.dataSource.query(
+        `select crust_id, size_id from crust_prices
+         where crust_id = any($1) and size_id = any($2)`,
+        [crustIds, sizeIds],
+      );
+    const priceable = new Set(
+      priceRows.map((row) => `${row.crust_id}:${row.size_id}`),
+    );
+    for (const item of items) {
+      if (!priceable.has(`${item.crustId}:${item.sizeId}`)) {
+        throw new BadRequestException(
+          `No hay precio de la masa elegida para el tamaño del ítem (producto ${item.productId})`,
+        );
+      }
+    }
+
+    const productIds = [...new Set(items.map((item) => item.productId))];
+    const groupRows: Array<{ product_id: string | null }> =
+      await this.dataSource.query(
+        `select product_id from modifier_groups
+         where (product_id = any($1) or product_id is null) and min_select > 0`,
+        [productIds],
+      );
+    if (groupRows.length > 0) {
+      const hasGlobalMandatoryGroup = groupRows.some(
+        (row) => row.product_id === null,
+      );
+      const productIdsWithMandatoryGroup = new Set(
+        groupRows
+          .filter((row) => row.product_id !== null)
+          .map((row) => row.product_id as string),
+      );
+      const offending = items.find(
+        (item) =>
+          hasGlobalMandatoryGroup ||
+          productIdsWithMandatoryGroup.has(item.productId),
+      );
+      if (offending) {
+        throw new BadRequestException(
+          `El producto ${offending.productId} tiene modificadores obligatorios y no puede incluirse en un combo`,
+        );
+      }
+    }
   }
 }

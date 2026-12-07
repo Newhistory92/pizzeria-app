@@ -73,9 +73,18 @@ interface CrustSeed {
   name: string;
 }
 
+/**
+ * "Sin masa" (Task 3, plan de marketing) es la masa que usan los ítems de
+ * combo — y, en general, cualquier línea de pedido — de un producto sin
+ * masa real (bebidas, postres): `PricingService` exige una fila en
+ * `crust_prices` para TODO `(crustId, sizeId)`, incluso para un producto que
+ * conceptualmente no tiene masa, así que sin esta fila ningún combo que
+ * incluya una bebida sería cotizable.
+ */
 const CRUSTS: CrustSeed[] = [
   { name: 'Tradicional' },
   { name: 'Rellena de muzzarella' },
+  { name: 'Sin masa' },
 ];
 
 interface CrustPriceSeed {
@@ -84,7 +93,11 @@ interface CrustPriceSeed {
   extraPriceCents: number;
 }
 
-/** Solo tiene sentido para los tamaños de pizza; "Única" no lleva masa. */
+/**
+ * Las masas reales (`Tradicional`/`Rellena de muzzarella`) solo tienen
+ * sentido para los tamaños de pizza. "Sin masa" es la excepción: solo tiene
+ * sentido para "Única" (bebidas/postres) — ver el comentario de `CRUSTS`.
+ */
 const CRUST_PRICES: CrustPriceSeed[] = [
   { crust: 'Tradicional', size: 'Individual', extraPriceCents: 0 },
   { crust: 'Tradicional', size: 'Mediana', extraPriceCents: 0 },
@@ -92,6 +105,7 @@ const CRUST_PRICES: CrustPriceSeed[] = [
   { crust: 'Rellena de muzzarella', size: 'Individual', extraPriceCents: 120000 },
   { crust: 'Rellena de muzzarella', size: 'Mediana', extraPriceCents: 150000 },
   { crust: 'Rellena de muzzarella', size: 'Familiar', extraPriceCents: 180000 },
+  { crust: 'Sin masa', size: 'Única', extraPriceCents: 0 },
 ];
 
 interface IngredientSeed {
@@ -268,6 +282,41 @@ const PRODUCTS: ProductSeed[] = [
   },
 ];
 
+interface ComboItemSeed {
+  product: string;
+  size: string;
+  /** Omitido = "Sin masa" (bebidas/postres); una pizza siempre lo especifica. */
+  crust?: string;
+  quantity: number;
+}
+
+interface ComboSeed {
+  name: string;
+  priceCents: number;
+  items: ComboItemSeed[];
+}
+
+/**
+ * Un solo combo de ejemplo (Task 3): una Familiar Muzzarella + dos
+ * Coca-Colas, a un precio fijo menor que la suma de lista (800000 + 2 ×
+ * 150000 = 1100000) — igual que cualquier combo real.
+ */
+const COMBOS: ComboSeed[] = [
+  {
+    name: 'Combo Familiar Muzzarella + 2 Coca-Cola',
+    priceCents: 980000,
+    items: [
+      {
+        product: 'Muzzarella',
+        size: 'Familiar',
+        crust: 'Tradicional',
+        quantity: 1,
+      },
+      { product: 'Coca-Cola 500ml', size: 'Única', quantity: 2 },
+    ],
+  },
+];
+
 interface ZoneSeed {
   name: string;
   /** WKT, mismo formato/convención (`lng lat`, anillo cerrado) que Task 11. */
@@ -340,6 +389,7 @@ export const DEV_SEED_NAMES = {
   crusts: CRUSTS.map((c) => c.name),
   ingredients: INGREDIENTS.map((i) => i.name),
   zones: ZONES.map((z) => z.name),
+  combos: COMBOS.map((c) => c.name),
 };
 
 // --- Upserts por clave natural --------------------------------------------
@@ -574,6 +624,61 @@ async function upsertModifierOptionPrice(
 }
 
 /**
+ * Combo + sus ítems, por nombre del combo. A diferencia de los `upsert*` de
+ * arriba (que actualizan columna por columna), acá se reemplazan los ítems
+ * enteros en cada corrida — mismo enfoque que `CatalogAdminController.updateCombo`
+ * (Task 3): más simple que diffear, y correcto porque `COMBOS` es la única
+ * fuente de verdad de este combo (no hay ABM de por medio tocándolo).
+ */
+async function upsertCombo(
+  combo: ComboSeed,
+  productIdByName: Map<string, string>,
+  sizeIdByName: Map<string, string>,
+  crustIdByName: Map<string, string>,
+): Promise<string> {
+  const [existing] = await dataSource.query(
+    `select id from combos where name = $1`,
+    [combo.name],
+  );
+  let comboId: string;
+  if (existing) {
+    comboId = existing.id;
+    await dataSource.query(
+      `update combos set price_cents = $2, active = true where id = $1`,
+      [comboId, combo.priceCents],
+    );
+    await dataSource.query(`delete from combo_items where combo_id = $1`, [
+      comboId,
+    ]);
+  } else {
+    const [row] = await dataSource.query(
+      `insert into combos (name, price_cents, active) values ($1, $2, true)
+       returning id`,
+      [combo.name, combo.priceCents],
+    );
+    comboId = row.id;
+  }
+
+  for (const item of combo.items) {
+    const productId = productIdByName.get(item.product);
+    const sizeId = sizeIdByName.get(item.size);
+    const crustId = crustIdByName.get(item.crust ?? 'Sin masa');
+    if (!productId || !sizeId || !crustId) {
+      throw new Error(
+        `Combo "${combo.name}": producto/tamaño/masa desconocido en ítem ${JSON.stringify(item)}`,
+      );
+    }
+    await dataSource.query(
+      `insert into combo_items (combo_id, product_id, size_id, crust_id, quantity)
+       values ($1, $2, $3, $4, $5)`,
+      [comboId, productId, sizeId, crustId, item.quantity],
+    );
+  }
+
+  return comboId;
+}
+
+/**
  * Misma validación que `ZonesAdminController.assertValidPolygon` (Task 11):
  * `ST_GeomFromText` rechaza un anillo que no cierra con un error de
  * Postgres, y `ST_IsValid` cubre el resto (ej. autointersecciones) sobre
@@ -685,6 +790,7 @@ export interface DevSeedResult {
   ingredientIds: string[];
   zoneIds: string[];
   businessHourIds: string[];
+  comboIds: string[];
 }
 
 /**
@@ -735,6 +841,7 @@ export async function runDevSeed(
   }
 
   const productIds: string[] = [];
+  const productIdByName = new Map<string, string>();
   for (const product of PRODUCTS) {
     const categoryId = categoryIdByName.get(product.category);
     if (!categoryId) {
@@ -744,6 +851,7 @@ export async function runDevSeed(
     }
     const productId = await upsertProduct(product, categoryId);
     productIds.push(productId);
+    productIdByName.set(product.name, productId);
 
     for (const sizeSpec of product.sizes) {
       const sizeId = sizeIdByName.get(sizeSpec.size);
@@ -791,6 +899,13 @@ export async function runDevSeed(
     }
   }
 
+  const comboIds: string[] = [];
+  for (const combo of COMBOS) {
+    comboIds.push(
+      await upsertCombo(combo, productIdByName, sizeIdByName, crustIdByName),
+    );
+  }
+
   const zoneIds: string[] = [];
   for (const zone of ZONES) {
     zoneIds.push(await upsertZone(zone));
@@ -811,6 +926,7 @@ export async function runDevSeed(
     ingredientIds: Array.from(ingredientIdByName.values()),
     zoneIds,
     businessHourIds,
+    comboIds,
   };
 }
 

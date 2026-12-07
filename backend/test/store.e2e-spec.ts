@@ -379,6 +379,12 @@ describe('Semilla de desarrollo (e2e)', () => {
   const seededIngredientIds = new Set<string>();
   const seededZoneIds = new Set<string>();
   const seededBusinessHourIds = new Set<string>();
+  // Task 3 (marketing): la semilla ahora también siembra un combo. Sus
+  // `combo_items` referencian productos/masas con `ON DELETE NO ACTION`
+  // (no `CASCADE`) — hay que borrar el combo ANTES que esos productos/masas
+  // en `cleanUpSeededIds`, o el `delete from products`/`delete from crusts`
+  // de abajo viola esa FK.
+  const seededComboIds = new Set<string>();
 
   /**
    * Acumula los ids que `runDevSeed` devuelve. Nunca se buscan ids por
@@ -406,9 +412,20 @@ describe('Semilla de desarrollo (e2e)', () => {
     result.ingredientIds.forEach((id) => seededIngredientIds.add(id));
     result.zoneIds.forEach((id) => seededZoneIds.add(id));
     result.businessHourIds.forEach((id) => seededBusinessHourIds.add(id));
+    result.comboIds.forEach((id) => seededComboIds.add(id));
   };
 
   const cleanUpSeededIds = async (): Promise<void> => {
+    if (seededComboIds.size > 0) {
+      // Primero: `combo_items` tiene `ON DELETE CASCADE` hacia `combos`
+      // (`combo_id`), así que esto se lleva los ítems solo. Tiene que correr
+      // ANTES de borrar productos/masas más abajo, por la razón del
+      // comentario de `seededComboIds`.
+      await dataSource.query(`delete from combos where id = any($1)`, [
+        Array.from(seededComboIds),
+      ]);
+      seededComboIds.clear();
+    }
     if (seededProductIds.size > 0) {
       // Cascada: `product_sizes`, `product_ingredients`, `modifier_groups`
       // (y desde ahí `modifier_options`/`modifier_option_prices`) tienen
