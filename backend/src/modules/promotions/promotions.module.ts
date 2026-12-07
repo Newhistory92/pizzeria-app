@@ -1,20 +1,25 @@
 import { Module } from '@nestjs/common';
 import { DiscountEvaluatorService } from './discount-evaluator.service';
+import { OrderDiscountsService } from './order-discounts.service';
 import { QuoteTokenService } from './quote-token.service';
 
 /**
- * El evaluador (Task 2) y el token de cotización (Task 4) del plan de
- * marketing. Sin `TypeOrmModule.forFeature`: `DiscountEvaluatorService` usa
- * SQL crudo vía `@InjectDataSource()`, igual que `PricingModule`/
- * `FinanceModule` — no inyecta ningún `Repository<...>`; `QuoteTokenService`
- * no toca la base para nada (sólo criptografía y comparación de carritos en
- * memoria). Ambos se exportan porque `OrdersModule` (Task 4) los necesita
- * para `POST /orders/quote`: el evaluador para decidir el descuento
- * competitivo, el token para firmarlo junto con la huella del carrito. Va a
- * crecer en tareas posteriores (ABM de promociones/cupones, listado admin).
+ * El evaluador (Task 2), el token de cotización (Task 4) y el escritor de
+ * `order_discounts` (Task 5) del plan de marketing. Sin
+ * `TypeOrmModule.forFeature`: `DiscountEvaluatorService`/`OrderDiscountsService`
+ * usan SQL crudo vía `@InjectDataSource()`/el `manager` de la transacción
+ * del caller, igual que `PricingModule`/`FinanceModule` — ninguno inyecta un
+ * `Repository<...>`; `QuoteTokenService` no toca la base para nada (sólo
+ * criptografía y comparación de carritos en memoria). Los tres se exportan
+ * porque `OrdersModule` los necesita para `POST /orders` y
+ * `POST /orders/quote`: el evaluador para decidir el descuento competitivo,
+ * el token para firmarlo junto con la huella del carrito, y
+ * `OrderDiscountsService` para registrar lo que `createOrder` terminó
+ * aplicando. Va a crecer en tareas posteriores (ABM de promociones/cupones,
+ * listado admin).
  */
 @Module({
-  providers: [DiscountEvaluatorService, QuoteTokenService],
-  exports: [DiscountEvaluatorService, QuoteTokenService],
+  providers: [DiscountEvaluatorService, OrderDiscountsService, QuoteTokenService],
+  exports: [DiscountEvaluatorService, OrderDiscountsService, QuoteTokenService],
 })
 export class PromotionsModule {}

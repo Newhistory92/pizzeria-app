@@ -40,6 +40,10 @@ interface CreateOrderRequestBody {
   cashChangeForCents?: unknown;
   quotedDeliveryFeeCents?: unknown;
   items?: unknown;
+  comboIds?: unknown;
+  couponCode?: unknown;
+  loyaltyRewardId?: unknown;
+  quoteToken?: unknown;
 }
 
 interface QuoteOrderRequestBody {
@@ -176,6 +180,23 @@ export class OrdersController {
             'quotedDeliveryFeeCents',
           );
 
+    // Task 5: los cuatro campos nuevos de descuentos/combos/premio/cotización
+    // — todos opcionales, mismo patrón de validación que
+    // `parseQuoteOrderInput` (más abajo) para los mismos campos.
+    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    const couponCode =
+      body.couponCode === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.couponCode, 'couponCode');
+    const loyaltyRewardId =
+      body.loyaltyRewardId === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.loyaltyRewardId, 'loyaltyRewardId');
+    const quoteToken =
+      body.quoteToken === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.quoteToken, 'quoteToken');
+
     return {
       idempotencyKey,
       addressId,
@@ -183,6 +204,10 @@ export class OrdersController {
       cashChangeForCents,
       quotedDeliveryFeeCents,
       items,
+      comboIds,
+      couponCode,
+      loyaltyRewardId,
+      quoteToken,
     };
   }
 
