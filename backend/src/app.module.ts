@@ -12,6 +12,7 @@ import { NotificationsModule } from './modules/notifications/notifications.modul
 import { OrdersModule } from './modules/orders/orders.module';
 import { PaymentsModule } from './modules/payments/payments.module';
 import { PricingModule } from './modules/pricing/pricing.module';
+import { PromotionsModule } from './modules/promotions/promotions.module';
 import { RealtimeModule } from './modules/realtime/realtime.module';
 import { StoreModule } from './modules/store/store.module';
 
@@ -36,6 +37,7 @@ import { StoreModule } from './modules/store/store.module';
     OrdersModule,
     PaymentsModule,
     PricingModule,
+    PromotionsModule,
     RealtimeModule,
     StoreModule,
   ],
