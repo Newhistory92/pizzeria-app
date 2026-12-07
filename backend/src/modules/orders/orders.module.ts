@@ -1,10 +1,12 @@
 import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { CatalogModule } from '../catalog/catalog.module';
 import { DeliveryModule } from '../delivery/delivery.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
 import { PricingModule } from '../pricing/pricing.module';
+import { PromotionsModule } from '../promotions/promotions.module';
 import { RealtimeModule } from '../realtime/realtime.module';
 import { StoreModule } from '../store/store.module';
 import { OrderExpiryService } from './order-expiry.service';
@@ -66,13 +68,24 @@ import { RiderOrdersController } from './rider-orders.controller';
  * una segunda registración del mismo entity en dos módulos distintos — ver
  * el comentario de `OrdersService` sobre por qué esa lectura no usa SQL
  * crudo.
+ *
+ * `CatalogModule` y `PromotionsModule` (Task 4, cotización firmada): dan
+ * `CombosService` (expandir combos a líneas reales antes de cotizar) y
+ * `DiscountEvaluatorService`/`QuoteTokenService` (decidir el descuento
+ * competitivo y firmar la cotización) respectivamente, que
+ * `OrdersService.resolvePricing`/`quoteOrder` necesitan. Ningún import
+ * necesita `forwardRef`, a diferencia de `PaymentsModule` arriba: ni
+ * `CatalogModule` ni `PromotionsModule` importan `OrdersModule` de vuelta —
+ * no hay ciclo real que resolver entre esos módulos y éste.
  */
 @Module({
   imports: [
     AuthModule,
+    CatalogModule,
     DeliveryModule,
     InventoryModule,
     PricingModule,
+    PromotionsModule,
     StoreModule,
     MercadoPagoModule,
     RealtimeModule,

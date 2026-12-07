@@ -12,7 +12,13 @@ import {
 import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { PriceHalfInput, PriceItemInput } from '../pricing/pricing.service';
 import { PaymentMethod } from './entities/order.entity';
-import { CreateOrderInput, OrderDto, OrdersService } from './orders.service';
+import {
+  CreateOrderInput,
+  OrderDto,
+  OrderQuoteDto,
+  OrdersService,
+  QuoteOrderInput,
+} from './orders.service';
 
 interface CreateOrderRequestHalf {
   productId?: unknown;
@@ -34,6 +40,15 @@ interface CreateOrderRequestBody {
   cashChangeForCents?: unknown;
   quotedDeliveryFeeCents?: unknown;
   items?: unknown;
+}
+
+interface QuoteOrderRequestBody {
+  addressId?: unknown;
+  items?: unknown;
+  comboIds?: unknown;
+  couponCode?: unknown;
+  loyaltyRewardId?: unknown;
+  quotedDeliveryFeeCents?: unknown;
 }
 
 interface RateOrderRequestBody {
@@ -67,6 +82,21 @@ export class OrdersController {
   ): Promise<OrderDto> {
     const input = this.parseCreateOrderInput(body);
     return this.ordersService.createOrder(request.user.sub, input);
+  }
+
+  /**
+   * Cotización firmada (Task 4): sólo lectura, nunca escribe nada. Cualquier
+   * usuario autenticado puede cotizar (sin `@Roles(...)`), mismo patrón que
+   * `create`: `userId` sale siempre de `request.user.sub`, nunca del body.
+   */
+  @Post('quote')
+  @HttpCode(200)
+  async quote(
+    @Body() body: QuoteOrderRequestBody,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<OrderQuoteDto> {
+    const input = this.parseQuoteOrderInput(body);
+    return this.ordersService.quoteOrder(request.user.sub, input);
   }
 
   /**
@@ -156,6 +186,36 @@ export class OrdersController {
     };
   }
 
+  private parseQuoteOrderInput(body: QuoteOrderRequestBody): QuoteOrderInput {
+    const addressId = this.assertNonEmptyString(body.addressId, 'addressId');
+    const items = this.parseItemsArray(body.items);
+    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    const couponCode =
+      body.couponCode === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.couponCode, 'couponCode');
+    const loyaltyRewardId =
+      body.loyaltyRewardId === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.loyaltyRewardId, 'loyaltyRewardId');
+    const quotedDeliveryFeeCents =
+      body.quotedDeliveryFeeCents === undefined
+        ? undefined
+        : this.assertCents(
+            body.quotedDeliveryFeeCents,
+            'quotedDeliveryFeeCents',
+          );
+
+    return {
+      addressId,
+      items,
+      comboIds,
+      couponCode,
+      loyaltyRewardId,
+      quotedDeliveryFeeCents,
+    };
+  }
+
   private assertPaymentMethod(value: unknown): PaymentMethod {
     if (value !== PaymentMethod.CASH && value !== PaymentMethod.MERCADOPAGO) {
       throw new BadRequestException(
@@ -165,9 +225,23 @@ export class OrdersController {
     return value;
   }
 
+  /**
+   * `create` exige al menos un ítem (no se puede pedir un carrito vacío);
+   * `quote` (Task 4) reusa el parseo de cada ítem vía `parseItemsArray`
+   * pero permite un array vacío (un carrito "sólo combo" o "sólo premio",
+   * sin ítems propios, es una cotización válida).
+   */
   private assertItems(value: unknown): PriceItemInput[] {
-    if (!Array.isArray(value) || value.length === 0) {
+    const items = this.parseItemsArray(value);
+    if (items.length === 0) {
       throw new BadRequestException('items debe ser un array no vacío');
+    }
+    return items;
+  }
+
+  private parseItemsArray(value: unknown): PriceItemInput[] {
+    if (!Array.isArray(value)) {
+      throw new BadRequestException('items debe ser un array');
     }
     return value.map((item, idx) => this.assertItem(item, idx));
   }

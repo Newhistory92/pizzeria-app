@@ -25,6 +25,9 @@ const envSchema = z.object({
   APP_DEEP_LINK_BASE: z
     .string({ required_error: 'APP_DEEP_LINK_BASE es obligatoria' })
     .min(1, 'APP_DEEP_LINK_BASE no puede estar vacía'),
+  QUOTE_TOKEN_SECRET: z
+    .string({ required_error: 'QUOTE_TOKEN_SECRET es obligatoria' })
+    .min(32, 'QUOTE_TOKEN_SECRET debe tener al menos 32 caracteres'),
   // `.optional()` solo no alcanza: dotenv parsea `EXPO_ACCESS_TOKEN=` (línea
   // vacía en `.env.example`/`.env`) como `''`, no `undefined`, y `.min(1)`
   // rechazaría ese `''` igual aunque esté encadenado con `.optional()` (que
@@ -50,6 +53,8 @@ export type Env = {
   MP_WEBHOOK_SECRET: string;
   /** Base del deep link de la app, usada para construir los `back_urls` de la preferencia. */
   APP_DEEP_LINK_BASE: string;
+  /** Secreto usado para firmar/verificar el token HMAC de cotización (Task 4). */
+  QUOTE_TOKEN_SECRET: string;
   /**
    * Access token opcional de Expo, sólo necesario si en el dashboard de
    * Expo se activó la seguridad reforzada de la API de push (Task 5).
@@ -85,6 +90,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     MP_ACCESS_TOKEN: parsed.MP_ACCESS_TOKEN,
     MP_WEBHOOK_SECRET: parsed.MP_WEBHOOK_SECRET,
     APP_DEEP_LINK_BASE: parsed.APP_DEEP_LINK_BASE,
+    QUOTE_TOKEN_SECRET: parsed.QUOTE_TOKEN_SECRET,
     EXPO_ACCESS_TOKEN: parsed.EXPO_ACCESS_TOKEN,
   };
 }
