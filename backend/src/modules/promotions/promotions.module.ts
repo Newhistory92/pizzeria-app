@@ -3,7 +3,11 @@ import { AuthModule } from '../auth/auth.module';
 import { DiscountEvaluatorService } from './discount-evaluator.service';
 import { LoyaltyService } from './loyalty.service';
 import { OrderDiscountsService } from './order-discounts.service';
-import { PromotionsController } from './promotions.controller';
+import { PromotionsAdminController } from './promotions-admin.controller';
+import {
+  ActivePromotionsController,
+  PromotionsController,
+} from './promotions.controller';
 import { QuoteTokenService } from './quote-token.service';
 
 /**
@@ -22,12 +26,21 @@ import { QuoteTokenService } from './quote-token.service';
  * candado de `users` y el canje/otorgamiento de sellos.
  *
  * `AuthModule` provee `RolesGuard` (y la `StaffWhitelistService` de la que
- * depende), que `PromotionsController` (`GET /loyalty/me`) consume — mismo
- * patrón que `CatalogModule`/`OrdersModule`.
+ * depende), que `PromotionsController` (`GET /loyalty/me`),
+ * `ActivePromotionsController` (`GET /promotions/active`) y
+ * `PromotionsAdminController` (Task 8, ABM admin-only) consumen — mismo
+ * patrón que `CatalogModule`/`OrdersModule`. `PromotionsAdminController` no
+ * necesita ningún provider nuevo: como los combos de `CatalogAdminController`,
+ * hace SQL crudo propio vía `@InjectDataSource()`, sin capa de servicio
+ * intermedia.
  */
 @Module({
   imports: [AuthModule],
-  controllers: [PromotionsController],
+  controllers: [
+    PromotionsController,
+    ActivePromotionsController,
+    PromotionsAdminController,
+  ],
   providers: [
     DiscountEvaluatorService,
     LoyaltyService,
