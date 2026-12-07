@@ -41,6 +41,20 @@ const DELIVERY_FEE_CENTS = 150000;
 const TOTAL_CENTS = BASE_PRICE_CENTS + DELIVERY_FEE_CENTS;
 
 /**
+ * Día comercial lejos de cualquier "hoy" real y de cualquier fecha que ya
+ * use otro spec e2e (ver `business-day.e2e-spec.ts`, `finance-expenses.e2e-spec.ts`
+ * y las fechas forzadas de este mismo archivo) — usado por cada test de
+ * abajo que hace una aserción EXACTA (conteo o total) sobre TODA la base,
+ * para que pedidos/movimientos/gastos que otros specs e2e creen en paralelo
+ * (jest corre los workers sin `runInBand`) no se cuelen en la ventana.
+ */
+const FUTURE_DAY = '2031-06-10';
+
+/** Mismo motivo que `FUTURE_DAY`, para el test del corte de las 06:00: dos días comerciales consecutivos lejos de cualquier fecha en uso. */
+const FUTURE_CUTOFF_DAY = '2031-07-14';
+const FUTURE_CUTOFF_PREV_DAY = '2031-07-13';
+
+/**
  * Task 6 del plan de reportes financieros: `FinanceService.report` y
  * `GET /admin/finance/report`, la agregación final que junta pedidos
  * (ventas), pagos (comisión), `stock_movements` (consumo/merma/compras) y
@@ -48,11 +62,15 @@ const TOTAL_CENTS = BASE_PRICE_CENTS + DELIVERY_FEE_CENTS;
  * propios (0.300 de queso por pizza, a 1000 c/u ⇒ 300 centavos de consumo),
  * mismo armado que `stock-movements.e2e-spec.ts`.
  *
- * `hoyComercial`/`diaDelPedido` son el MISMO valor en todos los tests que no
- * fuerzan `created_at` a mano (ver el comentario de cada variable): se
- * calculan una sola vez en el `beforeAll`, con el mismo helper de Task 4 que
- * usa el service, para que ningún test se contradiga con el día que el
- * service realmente va a resolver.
+ * `hoyComercial` se calcula una sola vez en el `beforeAll`, con el mismo
+ * helper de Task 4 que usa el service — sólo lo usa el test que verifica que
+ * omitir `date` cae en el día comercial en curso. Todo test que haga una
+ * aserción EXACTA (conteo o total) sobre datos de toda la base fuerza su
+ * propio `created_at` a `FUTURE_DAY`/`FUTURE_CUTOFF_DAY` (ver el comentario
+ * de esas constantes) en vez de usar `hoyComercial`: bajo `npm test` (jest
+ * en paralelo, sin `runInBand`), otros specs e2e crean pedidos/movimientos
+ * "ahora" con `new Date()`, y esas filas se cuelan en la ventana del día
+ * comercial real.
  *
  * Aislamiento entre tests: cada pedido/movimiento/gasto que un test crea
  * queda registrado en `createdOrderIds`/`createdMovementIds`/
@@ -87,8 +105,6 @@ describe('Reporte financiero por período (e2e)', () => {
 
   /** Día comercial "hoy", resuelto una sola vez (ver el comentario de la clase). */
   let hoyComercial: string;
-  /** El día comercial de los pedidos que los tests de abajo crean sin forzar `created_at`: siempre igual a `hoyComercial`. */
-  let diaDelPedido: string;
 
   const createdOrderIds: string[] = [];
   const createdMovementIds: string[] = [];
@@ -259,7 +275,6 @@ describe('Reporte financiero por período (e2e)', () => {
     );
 
     hoyComercial = currentBusinessDate(new Date(), TZ, CUTOFF_HOUR);
-    diaDelPedido = hoyComercial;
 
     const s = Math.random().toString(36).slice(2, 10);
 
@@ -439,14 +454,21 @@ describe('Reporte financiero por período (e2e)', () => {
 
   it('la venta, la comisión y el costo del mismo pedido caen en el mismo día', async () => {
     // pedido aceptado con receta de 0.300 de queso a 1000 c/u y comisión de 55075
+    // Forzado a FUTURE_DAY (ver su comentario): esta aserción es EXACTA
+    // sobre pedidos/totalCents/margenCents, así que no puede compartir el
+    // día comercial real ("hoy") con pedidos-venta de otros specs e2e.
     const orderId = await pedidoPendiente();
     await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
     await dataSource.query(
       `update payments set status = 'approved', fee_cents = 55075 where order_id = $1`,
       [orderId],
     );
 
-    const res = await reporte('daily', diaDelPedido);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.ventas).toMatchObject({ totalCents: TOTAL_CENTS, pedidos: 1 });
     expect(res.body.comisionCents).toBe(55075);
     expect(res.body.costoInsumosCents).toBe(300);
@@ -482,17 +504,27 @@ describe('Reporte financiero por período (e2e)', () => {
 
   it('un pedido cancelado después de aceptado no es venta pero su costo cuenta', async () => {
     // aceptar (corre applyConsumption) y después cancelar
+    // Forzado a FUTURE_DAY: `pedidos` se compara EXACTO contra 0, y no
+    // puede serlo en el día real si otro spec e2e crea un pedido-venta en
+    // paralelo durante el mismo día comercial.
     const orderId = await pedidoPendiente();
     await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
     await cancelar(orderId, 'El cliente se arrepintió');
 
-    const res = await reporte('daily', diaDelPedido);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.ventas.pedidos).toBe(0);
     expect(res.body.costoInsumosCents).toBeGreaterThan(0);
   });
 
   it('el reembolso no resta del margen, y se informa aparte', async () => {
     // pedido pago y reembolsado: refundOrder lo deja cancelled en la misma transacción
+    // Forzado a FUTURE_DAY (pedido Y reembolso — `reembolsosLine` filtra por
+    // el propio `created_at` de `refunds`, no por el del pedido): la
+    // aserción de `costoInsumosCents` es EXACTA.
     const idempotencyKey = `finance-refund-${randomUUID()}`;
     const [order] = await dataSource.query(
       `insert into orders (
@@ -523,6 +555,10 @@ describe('Reporte financiero por período (e2e)', () => {
     );
     const orderId = order.id;
     createdOrderIds.push(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
     await dataSource.query(
       `insert into order_status_history (order_id, status, changed_by_user_id)
        values ($1, $2, null)`,
@@ -558,8 +594,15 @@ describe('Reporte financiero por período (e2e)', () => {
 
     refund.mockResolvedValue({ id: 'mp-ref-finance-1', status: 'approved' });
     await cancelar(orderId, 'Cliente canceló, se reembolsa');
+    // `reembolsosLine` cuenta por el propio `created_at` de `refunds`, no
+    // por el del pedido — hay que forzarlo también para que caiga en la
+    // misma ventana de FUTURE_DAY que se consulta abajo.
+    await dataSource.query(
+      `update refunds set created_at = $1 where payment_id in (select id from payments where order_id = $2)`,
+      [`${FUTURE_DAY}T15:00:00Z`, orderId],
+    );
 
-    const res = await reporte('daily', diaDelPedido);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.reembolsosCents).toBeGreaterThan(0);
     expect(res.body.costoInsumosCents).toBe(300);
     expect(res.body.margenCents).toBe(-res.body.costoInsumosCents);
@@ -568,7 +611,12 @@ describe('Reporte financiero por período (e2e)', () => {
   // Review Focus 3
   it('suma los costos conocidos y cuenta los nulos sin colapsar la línea', async () => {
     // dos movimientos de merma del mismo día: uno con unit_cost_cents 500, el otro forzado a null por SQL
-    await registrarMovimiento({
+    // Forzados a FUTURE_DAY por su propio `created_at` (`mermaCompraLine`
+    // filtra por el `created_at` del propio movimiento, no por ningún
+    // pedido): la aserción es EXACTA, así que no puede compartir fecha con
+    // mermas que otros specs e2e (p. ej. `stock-movements.e2e-spec.ts`)
+    // creen en paralelo "hoy".
+    const movimientoConCosto = await registrarMovimiento({
       ingredientId: queso,
       type: 'waste',
       quantity: 1,
@@ -583,30 +631,42 @@ describe('Reporte financiero por período (e2e)', () => {
       unitCostCents: 999,
     });
     await dataSource.query(
+      `update stock_movements set created_at = $1 where id = any($2)`,
+      [`${FUTURE_DAY}T15:00:00Z`, [movimientoConCosto, movimientoSinDato]],
+    );
+    await dataSource.query(
       `update stock_movements set unit_cost_cents = null where id = $1`,
       [movimientoSinDato],
     );
 
-    const res = await reporte('daily', hoyComercial);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.mermaCents).toBe(500);
     expect(res.body.costoInsumosSinDato).toBe(1);
   });
 
   it('un pago aprobado sin comisión se cuenta, no se suma como cero', async () => {
+    // Forzado a FUTURE_DAY: `comisionSinDato` es EXACTO (reviewer :603-606
+    // de la versión original de este test).
     const orderId = await pedidoPendiente();
     await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
     await dataSource.query(
       `update payments set status = 'approved' where order_id = $1`,
       [orderId],
     );
 
-    const res = await reporte('daily', diaDelPedido);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.comisionCents).toBe(0);
     expect(res.body.comisionSinDato).toBe(1);
   });
 
   it('una compra no entra al margen, solo a su propia línea', async () => {
-    await registrarMovimiento({
+    // Forzados a FUTURE_DAY por su propio `created_at` (mismo motivo que el
+    // test de arriba sobre `mermaCompraLine`): `mermaCents` es EXACTO.
+    const compraId = await registrarMovimiento({
       ingredientId: queso,
       type: 'purchase',
       quantity: 5,
@@ -617,33 +677,44 @@ describe('Reporte financiero por período (e2e)', () => {
     // res.body.gastosCents` daría `-0`, que `toBe` (igualdad estricta de
     // `Object.is`) distingue de `0` — la aserción de abajo tiene que
     // comparar un negativo real, no ese caso borde.
-    await registrarMovimiento({
+    const mermaId = await registrarMovimiento({
       ingredientId: queso,
       type: 'waste',
       quantity: 1,
       reason: 'Se cayó',
       unitCostCents: 200,
     });
+    await dataSource.query(
+      `update stock_movements set created_at = $1 where id = any($2)`,
+      [`${FUTURE_DAY}T15:00:00Z`, [compraId, mermaId]],
+    );
 
-    const res = await reporte('daily', hoyComercial);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.comprasCents).toBeGreaterThan(0);
     expect(res.body.mermaCents).toBe(200);
     expect(res.body.margenCents).toBe(-res.body.mermaCents - res.body.gastosCents);
   });
 
   it('un ajuste no aparece en ninguna línea de costo', async () => {
-    const antes = (await reporte('daily', hoyComercial)).body;
+    // Ventana forzada a FUTURE_DAY: esta comparación "antes"/"después"
+    // necesita que nada más escriba en el medio — en el día real ("hoy"),
+    // un pedido o movimiento de OTRO spec e2e corriendo en paralelo podría
+    // colarse entre las dos llamadas y romper la igualdad sin que el ajuste
+    // tenga nada que ver.
+    const antes = (await reporte('daily', FUTURE_DAY)).body;
     await registrarAjuste({ quantity: -5, reason: 'Recuento' });
-    const despues = (await reporte('daily', hoyComercial)).body;
+    const despues = (await reporte('daily', FUTURE_DAY)).body;
     expect(despues.mermaCents).toBe(antes.mermaCents);
     expect(despues.comprasCents).toBe(antes.comprasCents);
     expect(despues.margenCents).toBe(antes.margenCents);
   });
 
   it('los gastos entran al margen y se desglosan por categoría', async () => {
-    await crearGasto({ category: 'repartidores', amountCents: 450000, date: hoyComercial });
-    await crearGasto({ category: 'alquiler', amountCents: 200000, date: hoyComercial });
-    const res = await reporte('daily', hoyComercial);
+    // Forzado a FUTURE_DAY (la columna `date` de `expenses` es un día
+    // calendario puro, ver `gastosLine`): la suma es EXACTA.
+    await crearGasto({ category: 'repartidores', amountCents: 450000, date: FUTURE_DAY });
+    await crearGasto({ category: 'alquiler', amountCents: 200000, date: FUTURE_DAY });
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.gastosCents).toBe(650000);
     expect(res.body.gastosPorCategoria).toEqual(expect.arrayContaining([
       { category: 'repartidores', amountCents: 450000 },
@@ -653,13 +724,19 @@ describe('Reporte financiero por período (e2e)', () => {
 
   it('un pedido aceptado sin movimiento de consumo se cuenta en pedidosSinConsumo', async () => {
     // aceptar con applyConsumption stubeado para que falle: `accept` se come el fallo
+    // Forzado a FUTURE_DAY: `pedidosSinConsumo` es EXACTO (reviewer :663-664
+    // de la versión original de este test).
     const orderId = await pedidoPendiente();
     jest
       .spyOn(inventoryService, 'applyConsumption')
       .mockRejectedValueOnce(new Error('stub: el descuento de stock falla a propósito'));
     await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
 
-    const res = await reporte('daily', diaDelPedido);
+    const res = await reporte('daily', FUTURE_DAY);
     expect(res.body.pedidosSinConsumo).toBe(1);
     expect(res.body.costoInsumosCents).toBe(0);
   });
@@ -667,22 +744,26 @@ describe('Reporte financiero por período (e2e)', () => {
   // Review Focus 4, end-to-end
   it('el corte de las 06:00 separa dos pedidos de la misma fecha de calendario', async () => {
     // dos pedidos con created_at forzado por SQL a 05:59 y 06:01 locales del mismo día
+    // Forzado a FUTURE_CUTOFF_DAY, no a 2026-12-06 (la fecha de calendario
+    // real el día en que se escribió este plan — exactamente el peor caso,
+    // porque "hoy" es el día en que muchos OTROS specs e2e crean pedidos
+    // con `new Date()` por default).
     const antesDelCorte = await pedidoPendiente();
     await aceptar(antesDelCorte);
     await dataSource.query(`update orders set created_at = $1 where id = $2`, [
-      '2026-12-06T08:59:00Z',
+      `${FUTURE_CUTOFF_DAY}T08:59:00Z`,
       antesDelCorte,
     ]);
 
     const despuesDelCorte = await pedidoPendiente();
     await aceptar(despuesDelCorte);
     await dataSource.query(`update orders set created_at = $1 where id = $2`, [
-      '2026-12-06T09:01:00Z',
+      `${FUTURE_CUTOFF_DAY}T09:01:00Z`,
       despuesDelCorte,
     ]);
 
-    expect((await reporte('daily', '2026-12-05')).body.ventas.pedidos).toBe(1);
-    expect((await reporte('daily', '2026-12-06')).body.ventas.pedidos).toBe(1);
+    expect((await reporte('daily', FUTURE_CUTOFF_PREV_DAY)).body.ventas.pedidos).toBe(1);
+    expect((await reporte('daily', FUTURE_CUTOFF_DAY)).body.ventas.pedidos).toBe(1);
   });
 
   it('period y previous son las ventanas que corresponden', async () => {

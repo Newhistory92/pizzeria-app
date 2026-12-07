@@ -29,10 +29,17 @@ describe('Migración de columnas de reportes financieros (e2e)', () => {
     expect(row).toMatchObject({ data_type: 'integer', is_nullable: 'YES' });
   });
 
-  it('las filas que ya existían quedan en null, no en cero', async () => {
-    const [row] = await dataSource.query(
-      `select count(*)::int as con_cero from stock_movements where unit_cost_cents = 0`,
+  it('las columnas nuevas no tienen default ni backfill, solo null', async () => {
+    const rows = await dataSource.query(
+      `select table_name, column_name, column_default, is_nullable from information_schema.columns
+       where (table_name = 'payments' and column_name in ('fee_cents','net_received_cents'))
+          or (table_name = 'stock_movements' and column_name = 'unit_cost_cents')`,
     );
-    expect(row.con_cero).toBe(0);
+    expect(rows).toEqual(expect.arrayContaining([
+      expect.objectContaining({ table_name: 'payments', column_name: 'fee_cents', column_default: null, is_nullable: 'YES' }),
+      expect.objectContaining({ table_name: 'payments', column_name: 'net_received_cents', column_default: null, is_nullable: 'YES' }),
+      expect.objectContaining({ table_name: 'stock_movements', column_name: 'unit_cost_cents', column_default: null, is_nullable: 'YES' }),
+    ]));
+    expect(rows).toHaveLength(3);
   });
 });
