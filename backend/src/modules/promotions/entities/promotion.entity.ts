@@ -1,9 +1,10 @@
 import { Column, Entity, PrimaryGeneratedColumn } from 'typeorm';
 
-/** Tipo de descuento: porcentaje sobre el subtotal, o monto fijo. */
+/** Tipo de descuento: porcentaje sobre el subtotal, monto fijo, o envío gratis. */
 export enum DiscountType {
   PERCENT = 'percent',
   FIXED = 'fixed',
+  FREE_DELIVERY = 'free_delivery',
 }
 
 /** Nombre del tipo enum de Postgres para `promotions.discount_type`. */
