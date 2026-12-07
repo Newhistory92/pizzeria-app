@@ -321,6 +321,18 @@ describe('Creación de pedido con descuentos (e2e)', () => {
 
   afterEach(async () => {
     if (createdOrderIds.length > 0) {
+      // Task 6: `loyalty_redemptions`/`loyalty_stamp_events` tienen FK
+      // `on delete no action` hacia `orders` — tienen que borrarse ANTES de
+      // los pedidos, o el `delete from orders` de más abajo viola la
+      // constraint.
+      await dataSource.query(
+        `delete from loyalty_redemptions where order_id = any($1)`,
+        [createdOrderIds],
+      );
+      await dataSource.query(
+        `delete from loyalty_stamp_events where order_id = any($1)`,
+        [createdOrderIds],
+      );
       await dataSource.query(`delete from payments where order_id = any($1)`, [
         createdOrderIds,
       ]);
@@ -342,6 +354,17 @@ describe('Creación de pedido con descuentos (e2e)', () => {
     );
     await dataSource.query(
       `delete from loyalty_rewards where name like 'TEST-DISC-%'`,
+    );
+    // Task 6: sellos sembrados manualmente (sin pedido, `order_id` null) en
+    // los dos tests de "premio" de este archivo — mismo motivo de FK que
+    // arriba, tiene que correr antes de que `afterAll` borre `customerId`.
+    await dataSource.query(
+      `delete from loyalty_redemptions where user_id = $1`,
+      [customerId],
+    );
+    await dataSource.query(
+      `delete from loyalty_stamp_events where user_id = $1`,
+      [customerId],
     );
     if (extraAddressIds.length > 0) {
       await dataSource.query(`delete from addresses where id = any($1)`, [
@@ -414,6 +437,13 @@ describe('Creación de pedido con descuentos (e2e)', () => {
          values ($1, 5, 'premio', $2, $3, $4, true)
          returning id`,
         [`TEST-DISC-reward-${randomKey()}`, muzzarella, grande, comun],
+      );
+      // Task 6: el canje ahora exige saldo real (`LoyaltyService.redeem`) —
+      // sin este sello sembrado, el pedido rechaza con 409 antes de llegar a
+      // la aserción que este test quiere ejercitar.
+      await dataSource.query(
+        `insert into loyalty_stamp_events (user_id, delta) values ($1, 5)`,
+        [customerId],
       );
 
       const res = await createOrder(
@@ -664,6 +694,12 @@ describe('Creación de pedido con descuentos (e2e)', () => {
          values ($1, 5, 'premio', $2, $3, $4, true)
          returning id`,
         [`TEST-DISC-reward-honor-${randomKey()}`, muzzarella, grande, comun],
+      );
+      // Task 6: mismo motivo que en "la suma de los descuentos..." — el
+      // canje ahora exige saldo real.
+      await dataSource.query(
+        `insert into loyalty_stamp_events (user_id, delta) values ($1, 5)`,
+        [customerId],
       );
 
       const body = orderBody({ loyaltyRewardId: reward.id });

@@ -43,6 +43,7 @@ import {
   AppliedDiscount,
   OrderDiscountsService,
 } from '../promotions/order-discounts.service';
+import { LoyaltyService, RewardLineRow } from '../promotions/loyalty.service';
 
 /**
  * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
@@ -149,16 +150,13 @@ interface PricingResolution {
    */
   rewardDiscountCents: number;
   couponRejectionReason: CouponRejectionReason | null;
-}
-
-/** Fila cruda de `loyalty_rewards`, leída inline (Task 6 la reemplaza por `LoyaltyService.findRedeemableReward`). */
-interface LoyaltyRewardRow {
-  id: string;
-  name: string;
-  active: boolean;
-  product_id: string | null;
-  size_id: string | null;
-  crust_id: string | null;
+  /**
+   * Fila validada del premio (Task 6, vía `LoyaltyService.findRedeemableReward`)
+   * — null si no vino `loyaltyRewardId`. `createOrder` la reusa para el canje
+   * real (`LoyaltyService.redeem`), después de `insertItems`, sin volver a
+   * leer `loyalty_rewards` una segunda vez.
+   */
+  reward: RewardLineRow | null;
 }
 
 /** Fila de `orders` que lee `loadOrderDtos` (columnas snake_case). */
@@ -276,6 +274,7 @@ export class OrdersService {
     private readonly discountEvaluator: DiscountEvaluatorService,
     private readonly quoteTokenService: QuoteTokenService,
     private readonly orderDiscountsService: OrderDiscountsService,
+    private readonly loyaltyService: LoyaltyService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -485,6 +484,27 @@ export class OrdersService {
           resolution.items,
           resolution.comboNames,
         );
+
+        // Task 6: el canje del premio de fidelidad, sólo si se pidió uno
+        // (`resolution.rewardLineIndex !== null` ⇔ vino `loyaltyRewardId` y
+        // `resolvePricing` ya lo validó vía `LoyaltyService.findRedeemableReward`).
+        // Va DESPUÉS de `insertItems` porque `redeem` necesita `orderRow.id`
+        // para `loyalty_redemptions.order_id` — nunca antes. El candado de
+        // `users` (`lockUserForStamps`) se toma recién ACÁ, inmediatamente
+        // antes del chequeo de saldo, nunca arriba junto al de `coupons`:
+        // el orden fijo del plan es `coupons` primero, `users` después (ya
+        // garantizado porque el lock de `coupons`, si corresponde, se tomó
+        // mucho más arriba), y tomarlo más tarde que eso minimiza cuánto
+        // tiempo esta transacción sostiene la fila de `users` lockeada.
+        if (resolution.rewardLineIndex !== null) {
+          await this.loyaltyService.lockUserForStamps(manager, userId);
+          await this.loyaltyService.redeem(
+            manager,
+            userId,
+            orderRow.id,
+            resolution.reward!,
+          );
+        }
 
         // Task 2 (stock por receta): se congela el consumo de insumos AHORA,
         // dentro de la misma transacción, con los ids que `resolution.items`
@@ -725,31 +745,22 @@ export class OrdersService {
 
     let rewardLine: PriceItemInput | null = null;
     let rewardLabelSnapshot: string | null = null;
+    let reward: RewardLineRow | null = null;
     if (input.loyaltyRewardId) {
-      const [rewardRow]: LoyaltyRewardRow[] = await runner.query(
-        `select id, name, active, product_id, size_id, crust_id
-           from loyalty_rewards
-          where id = $1`,
-        [input.loyaltyRewardId],
+      // Task 6: la validación (activo, producto/tamaño/masa completos) vive
+      // ahora sólo en `LoyaltyService.findRedeemableReward` — ya no hay una
+      // segunda copia inline acá.
+      reward = await this.loyaltyService.findRedeemableReward(
+        input.loyaltyRewardId,
+        manager,
       );
-      if (
-        !rewardRow ||
-        !rewardRow.active ||
-        rewardRow.product_id === null ||
-        rewardRow.size_id === null ||
-        rewardRow.crust_id === null
-      ) {
-        throw new NotFoundException(
-          `Premio ${input.loyaltyRewardId} no encontrado o no canjeable`,
-        );
-      }
       rewardLine = {
-        sizeId: rewardRow.size_id,
-        crustId: rewardRow.crust_id,
+        sizeId: reward.sizeId,
+        crustId: reward.crustId,
         quantity: 1,
-        halves: [{ productId: rewardRow.product_id }],
+        halves: [{ productId: reward.productId }],
       };
-      rewardLabelSnapshot = rewardRow.name;
+      rewardLabelSnapshot = reward.name;
     }
 
     const clientItemCount = input.items.length;
@@ -833,6 +844,7 @@ export class OrdersService {
       competitive: evaluation.winner,
       rewardDiscountCents,
       couponRejectionReason: evaluation.couponRejectionReason,
+      reward,
     };
   }
 
@@ -1151,6 +1163,21 @@ export class OrdersService {
        values ($1, $2, $3)`,
       [orderId, to, changedBy],
     );
+
+    // Task 6: otorga el sello (+1) cuando el pedido llega a `delivered`, en
+    // la MISMA transacción, con la fila de `orders` ya lockeada por
+    // `lockForTransition` — `delivered` no tiene transiciones de salida (ver
+    // `ORDER_STATUS_TRANSITIONS`), así que un pedido nunca vuelve a pasar
+    // por acá y no puede duplicar el sello. `user_id` no es parámetro de
+    // este método: se lee acá con un `select` propio dentro del mismo
+    // `manager`.
+    if (to === OrderStatus.DELIVERED) {
+      const [row]: Array<{ user_id: string }> = await manager.query(
+        `select user_id from orders where id = $1`,
+        [orderId],
+      );
+      await this.loyaltyService.grantForDelivered(manager, orderId, row.user_id);
+    }
   }
 
   /**
