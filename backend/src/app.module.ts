@@ -6,6 +6,7 @@ import { HealthController } from './health/health.controller';
 import { AuthModule } from './modules/auth/auth.module';
 import { CatalogModule } from './modules/catalog/catalog.module';
 import { DeliveryModule } from './modules/delivery/delivery.module';
+import { FinanceModule } from './modules/finance/finance.module';
 import { InventoryModule } from './modules/inventory/inventory.module';
 import { NotificationsModule } from './modules/notifications/notifications.module';
 import { OrdersModule } from './modules/orders/orders.module';
@@ -29,6 +30,7 @@ import { StoreModule } from './modules/store/store.module';
     AuthModule,
     CatalogModule,
     DeliveryModule,
+    FinanceModule,
     InventoryModule,
     NotificationsModule,
     OrdersModule,

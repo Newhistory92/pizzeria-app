@@ -348,7 +348,9 @@ git commit -m "feat(inventory): congelar el costo unitario en cada movimiento de
 
 **Files:**
 - Create: `src/modules/finance/business-day.ts`
-- Test: `test/business-day.spec.ts`
+- Test: `test/business-day.e2e-spec.ts`
+
+El sufijo `.e2e-spec.ts` es obligatorio aunque este sea un test unitario puro: el `testRegex` del proyecto es `(\.|/)e2e-spec\.ts$`, así que un `.spec.ts` no se ejecutaría nunca. Hay precedente — `mercado-pago-client.e2e-spec.ts` también es un test unitario con `fetch` mockeado.
 
 **Interfaces:**
 - Consumes: nada. Módulo puro, sin base y sin Nest.
@@ -366,7 +368,7 @@ export function isIsoDate(raw: string): boolean;  // 'YYYY-MM-DD' estricto y exi
 
 `isIsoDate` valida la forma, no el significado: lo usan tanto el `date` del reporte (que es una fecha comercial) como el `date` de un gasto (que es una fecha de calendario). Son el mismo formato y la misma validación.
 
-- [ ] **Step 1: Write the failing tests** en `test/business-day.spec.ts` (sin `dataSource`, sin app Nest)
+- [ ] **Step 1: Write the failing tests** en `test/business-day.e2e-spec.ts` (sin `dataSource`, sin app Nest)
 
 ```ts
 const TZ = 'America/Argentina/Buenos_Aires';
@@ -419,7 +421,7 @@ it('isIsoDate acepta una fecha válida', () =>
 
 - [ ] **Step 2: Run to verify it fails**
 
-Run: `npx jest test/business-day.spec.ts`
+Run: `npx jest test/business-day.e2e-spec.ts`
 Expected: FAIL — el módulo no existe.
 
 - [ ] **Step 3: Implement the four functions**
@@ -428,13 +430,13 @@ Expected: FAIL — el módulo no existe.
 
 - [ ] **Step 4: Run to verify it passes**
 
-Run: `npx jest test/business-day.spec.ts`
+Run: `npx jest test/business-day.e2e-spec.ts`
 Expected: PASS
 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add src/modules/finance/business-day.ts test/business-day.spec.ts
+git add src/modules/finance/business-day.ts test/business-day.e2e-spec.ts
 git commit -m "feat(finance): día comercial con corte configurable y ventanas de período"
 ```
 

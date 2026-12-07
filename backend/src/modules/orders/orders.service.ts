@@ -797,10 +797,14 @@ export class OrdersService {
         );
       }
 
-      await manager.query(`update payments set status = $1 where id = $2`, [
-        PaymentStatus.APPROVED,
-        payment.id,
-      ]);
+      // Efectivo: la comisión es un hecho conocido (cero), no una incógnita
+      // —`fee_cents = 0` acá es correcto, a diferencia de un `0` por
+      // default en el camino de Mercado Pago (ver el comentario en
+      // `MercadoPagoHttpClient.toMercadoPagoPayment`).
+      await manager.query(
+        `update payments set status = $1, fee_cents = 0, net_received_cents = amount_cents where id = $2`,
+        [PaymentStatus.APPROVED, payment.id],
+      );
     });
   }
 

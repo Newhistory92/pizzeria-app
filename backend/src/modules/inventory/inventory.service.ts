@@ -13,12 +13,22 @@ interface ProductIngredientRow {
   quantity: string;
 }
 
-/** Entrada de `InventoryService.registerMovement` (Task 5) — ya validada a mano por `InventoryAdminController` (número finito, distinto de cero, hasta 3 decimales; `reason` resuelto a `null`/string según el tipo) antes de llegar acá. */
+/**
+ * Entrada de `InventoryService.registerMovement` (Task 5) — ya validada a
+ * mano por `InventoryAdminController` (número finito, distinto de cero,
+ * hasta 3 decimales; `reason` resuelto a `null`/string según el tipo) antes
+ * de llegar acá. `unitCostCents` (Task 3 del plan de reportes financieros):
+ * `null` cuando el body no lo mandó — `registerMovement` cae en ese caso al
+ * costo del insumo (`cost_per_unit_cents`), nunca a `0` (un `0` explícito en
+ * el body SÍ es un costo válido: insumo regalado o muestra, un hecho, no un
+ * dato faltante).
+ */
 export interface RegisterMovementInput {
   ingredientId: string;
   type: StockMovementType;
   quantity: number;
   reason: string | null;
+  unitCostCents: number | null;
 }
 
 /** Fila de `InventoryService.listStock` (Task 5) — nunca incluye `costPerUnitCents` (Global Constraints del plan). */
@@ -351,16 +361,29 @@ export class InventoryService {
       const createdBy = history?.changed_by_user_id ?? null;
 
       for (const { ingredient_id: ingredientId, quantity } of consumptions) {
-        await manager.query(
-          `insert into stock_movements (ingredient_id, type, quantity, order_id, created_by)
-           values ($1, 'consumption', $2, $3, $4)`,
-          [ingredientId, `-${quantity}`, orderId, createdBy],
-        );
+        // Task 3 del plan de reportes financieros: el `update` va ANTES del
+        // `insert` (invertido respecto del orden original de este bucle) a
+        // propósito, para poder congelar en `unit_cost_cents` el costo que
+        // estaba vigente bajo el LOCK DE FILA que este mismo `update` toma
+        // sobre `ingredients` — leer `cost_per_unit_cents` antes de tomar
+        // ese lock (como hacía el `insert` cuando corría primero) deja una
+        // ventana donde un cambio de costo concurrente podría colarse entre
+        // la lectura y el `insert`, y el movimiento congelaría un costo que
+        // ya no es el que estaba vigente al momento de aplicar el consumo.
+        // Esto NO toca el orden global de locks que previene el deadlock
+        // documentado arriba (fix round 2): ese orden lo fija el `order by
+        // ingredient_id` del `select` de consumos, que sigue intacto — este
+        // cambio sólo reordena, DENTRO de una misma iteración, dos
+        // sentencias que ya tocaban la misma fila de `ingredients` (antes
+        // `insert` después `update`, ahora `update` después `insert`), sin
+        // alterar en qué insumo entra el bucle primero.
+        //
         // `RETURNING` (Task 4 del plan de stock por receta): recupera el
         // stock previo ANTES del descuento (`stock_quantity` dentro de
         // `RETURNING` ya es el valor POSTERIOR al update, así que sumarle de
         // vuelta `$1` reconstruye el valor anterior) sin una consulta extra
-        // — ver el comentario de `buildCrossedMinimumAlert`.
+        // — ver el comentario de `buildCrossedMinimumAlert`. Ahora también
+        // trae `cost_per_unit_cents`, leído bajo el mismo lock de fila.
         // TypeORM/pg (fix: la fila no llegaba): para una consulta que NO es
         // un `SELECT` (acá, un `UPDATE ... RETURNING`), `manager.query`
         // devuelve una tupla `[rows, rowCount]`, no directamente `rows` —
@@ -368,13 +391,18 @@ export class InventoryService {
         // devuelven el array de filas pelado. Sin desempacar la tupla
         // primero, destructurar directo daba `undefined` en silencio (el
         // primer elemento de la tupla es el array de filas, no una fila).
-        const [[{ stock_before: stockBefore, stock_after: stockAfter }]]: [
-          Array<{ stock_before: string; stock_after: string }>,
+        const [[{ stock_before: stockBefore, stock_after: stockAfter, cost_per_unit_cents: unitCostCents }]]: [
+          Array<{ stock_before: string; stock_after: string; cost_per_unit_cents: number }>,
           number,
         ] = await manager.query(
           `update ingredients set stock_quantity = stock_quantity - $1 where id = $2
-           returning (stock_quantity + $1) as stock_before, stock_quantity as stock_after`,
+           returning (stock_quantity + $1) as stock_before, stock_quantity as stock_after, cost_per_unit_cents`,
           [quantity, ingredientId],
+        );
+        await manager.query(
+          `insert into stock_movements (ingredient_id, type, quantity, order_id, created_by, unit_cost_cents)
+           values ($1, 'consumption', $2, $3, $4, $5)`,
+          [ingredientId, `-${quantity}`, orderId, createdBy, unitCostCents],
         );
         const alert = await this.buildCrossedMinimumAlert(
           manager,
@@ -521,18 +549,35 @@ export class InventoryService {
 
     let alert: StockAlertPayload | null = null;
     const stockAfter = await this.dataSource.transaction(async (manager) => {
-      const locked: unknown[] = await manager.query(
-        `select 1 from ingredients where id = $1 for update`,
+      // Trae también `cost_per_unit_cents`, bajo el mismo lock de fila: es
+      // el fallback cuando el body no mandó `unitCostCents` (ver más abajo).
+      const locked: Array<{ cost_per_unit_cents: number }> = await manager.query(
+        `select cost_per_unit_cents from ingredients where id = $1 for update`,
         [input.ingredientId],
       );
       if (locked.length === 0) {
         throw new NotFoundException(`Ingrediente ${input.ingredientId} no encontrado`);
       }
+      const [{ cost_per_unit_cents: costPerUnitCents }] = locked;
+
+      // Task 3 del plan de reportes financieros: `??`, no `||` — un
+      // `unitCostCents` de `0` (insumo regalado/muestra, costo real) NO
+      // tiene que caer al costo del insumo; sólo `null`/`undefined` (el
+      // body no lo mandó) cae.
+      //
+      // Deliberadamente NO se actualiza `ingredients.cost_per_unit_cents`
+      // acá: cargar una compra/desperdicio/ajuste congela el costo PAGADO
+      // en este movimiento puntual, pero no puede cambiar en silencio el
+      // costo de catálogo que usará TODO lo que venga después (consumos
+      // futuros vía `applyConsumption`, u otra compra sin `unitCostCents`
+      // que caiga a este mismo fallback) — eso es responsabilidad del ABM
+      // de insumos, fuera de alcance de este método.
+      const unitCostCents = input.unitCostCents ?? costPerUnitCents;
 
       await manager.query(
-        `insert into stock_movements (ingredient_id, type, quantity, reason, created_by)
-         values ($1, $2, $3, $4, $5)`,
-        [input.ingredientId, input.type, quantityParam, input.reason, createdBy],
+        `insert into stock_movements (ingredient_id, type, quantity, reason, created_by, unit_cost_cents)
+         values ($1, $2, $3, $4, $5, $6)`,
+        [input.ingredientId, input.type, quantityParam, input.reason, createdBy, unitCostCents],
       );
 
       // Mismo patrón de tupla-no-select que `applyConsumption` (ver su

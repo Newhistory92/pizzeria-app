@@ -24,6 +24,7 @@ interface RegisterMovementRequestBody {
   type?: unknown;
   quantity?: unknown;
   reason?: unknown;
+  unitCostCents?: unknown;
 }
 
 /** Los únicos tres tipos que este endpoint acepta a mano — `consumption` sólo lo escribe `applyConsumption` (Task 3), nunca este controller. */
@@ -75,9 +76,10 @@ export class InventoryAdminController {
     const type = this.parseType(body.type);
     const quantity = this.parseQuantity(body.quantity);
     const reason = this.parseReason(body.reason, type);
+    const unitCostCents = this.parseUnitCostCents(body.unitCostCents);
 
     const stockQuantity = await this.inventoryService.registerMovement(
-      { ingredientId, type, quantity, reason },
+      { ingredientId, type, quantity, reason, unitCostCents },
       request.user.sub,
     );
     return { ok: true, stockQuantity };
@@ -134,6 +136,27 @@ export class InventoryAdminController {
     }
     if (Math.round(raw * 1000) / 1000 !== raw) {
       throw new BadRequestException('quantity admite hasta 3 decimales como máximo');
+    }
+    return raw;
+  }
+
+  /**
+   * Task 3 del plan de reportes financieros: `undefined`/`null` ⇒ `null`
+   * ("no vino, que el service caiga al costo del insumo" — ver
+   * `InventoryService.registerMovement`). Si viene, tiene que ser un entero
+   * `>= 0`: `0` es un costo válido (un insumo regalado o una muestra
+   * realmente cuesta cero, eso es un hecho, no un dato faltante), así que el
+   * chequeo es `>= 0`, nunca `if (!raw)` ni ninguna otra forma que trate
+   * `0` como "no vino".
+   */
+  private parseUnitCostCents(raw: unknown): number | null {
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    if (typeof raw !== 'number' || !Number.isInteger(raw) || raw < 0) {
+      throw new BadRequestException(
+        'unitCostCents debe ser un entero mayor o igual a cero',
+      );
     }
     return raw;
   }
