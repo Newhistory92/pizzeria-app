@@ -14,7 +14,7 @@ import {
 import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
-import { isIsoDate } from './business-day';
+import { isIsoDate, ReportPeriod } from './business-day';
 import { EXPENSE_CATEGORIES, ExpenseCategory } from './expense-categories';
 import {
   CreateExpenseInput,
@@ -22,6 +22,7 @@ import {
   ExpensesService,
   UpdateExpenseInput,
 } from './expenses.service';
+import { FinanceReport, FinanceService } from './finance.service';
 
 interface ExpenseRequestBody {
   category?: unknown;
@@ -32,6 +33,9 @@ interface ExpenseRequestBody {
 
 /** Campos que `PATCH` reconoce — usado tanto para construir el `UpdateExpenseInput` como para rechazar un body que no traiga ninguno. */
 const UPDATE_FIELDS = ['category', 'amountCents', 'description', 'date'] as const;
+
+/** Catálogo cerrado de `period` para `GET report` (Task 6), igual que `ReportPeriod` de `business-day.ts`. */
+const REPORT_PERIODS: readonly ReportPeriod[] = ['daily', 'weekly', 'monthly'];
 
 /**
  * Task 5 del plan de reportes financieros: ABM de gastos. A diferencia de
@@ -49,7 +53,29 @@ const UPDATE_FIELDS = ['category', 'amountCents', 'description', 'date'] as cons
 @UseGuards(RolesGuard)
 @Roles(UserRole.ADMIN)
 export class FinanceAdminController {
-  constructor(private readonly expensesService: ExpensesService) {}
+  constructor(
+    private readonly expensesService: ExpensesService,
+    private readonly financeService: FinanceService,
+  ) {}
+
+  /**
+   * Reporte financiero por período (Task 6, última del plan). `period` es
+   * obligatorio (sin default: un valor ausente o fuera del catálogo cerrado
+   * es 400); `date` es opcional — ausente significa el día comercial EN
+   * CURSO (`FinanceService.report` lo resuelve con `currentBusinessDate`,
+   * Task 4), pero si vino tiene que ser un `YYYY-MM-DD` válido, nunca cae al
+   * default en silencio ante un string vacío o mal formado.
+   */
+  @Get('report')
+  async report(
+    @Query('period') period?: string,
+    @Query('date') date?: string,
+  ): Promise<FinanceReport> {
+    return this.financeService.report(
+      this.parsePeriod(period),
+      this.parseReportDate(date),
+    );
+  }
 
   @Post('expenses')
   @HttpCode(201)
@@ -89,6 +115,36 @@ export class FinanceAdminController {
   async remove(@Param('id') id: string): Promise<{ ok: true }> {
     await this.expensesService.remove(id);
     return { ok: true };
+  }
+
+  private parsePeriod(raw: unknown): ReportPeriod {
+    if (
+      typeof raw !== 'string' ||
+      !REPORT_PERIODS.includes(raw as ReportPeriod)
+    ) {
+      throw new BadRequestException(
+        `period debe ser una de: ${REPORT_PERIODS.join(', ')}`,
+      );
+    }
+    return raw as ReportPeriod;
+  }
+
+  /**
+   * `date` de `GET report`: ausente (`undefined`, el query param ni vino) es
+   * válido y significa el día comercial en curso — pero un string PRESENTE
+   * (vacío incluido) que no sea un `YYYY-MM-DD` válido es 400, nunca cae al
+   * default en silencio.
+   */
+  private parseReportDate(raw: string | undefined): string | undefined {
+    if (raw === undefined) {
+      return undefined;
+    }
+    if (!isIsoDate(raw)) {
+      throw new BadRequestException(
+        'date debe tener el formato YYYY-MM-DD y ser una fecha calendario válida',
+      );
+    }
+    return raw;
   }
 
   private parseCategory(raw: unknown): ExpenseCategory {
