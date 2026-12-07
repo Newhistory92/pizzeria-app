@@ -453,6 +453,33 @@ describe('Reporte financiero por período (e2e)', () => {
     expect(res.body.margenCents).toBe(TOTAL_CENTS - 55075 - 300);
   });
 
+  it('el costo de consumo se fecha por el día comercial DEL PEDIDO, no por el propio created_at del movimiento', async () => {
+    // Regresión dedicada a la regla 3 del brief: sin este test, un `join`
+    // que filtrara por `sm.created_at` en vez de `o.created_at` pasaría
+    // igual el resto de la suite (todos los demás tests crean el pedido y
+    // su consumo "ahora", en el mismo día comercial). Acá se los separa a
+    // mano: el pedido queda fechado en el día D, y su movimiento de
+    // consumo (ya escrito por `applyConsumption`, real) se fuerza por SQL
+    // a D + 1 — si el service mirara `sm.created_at`, el costo aparecería
+    // en D + 1 y NO en D; si mira `o.created_at` (lo correcto), es al
+    // revés.
+    const diaD = '2026-12-10';
+    const diaDMasUno = '2026-12-11';
+    const orderId = await pedidoPendiente();
+    await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${diaD}T15:00:00Z`, // mediodía local (UTC-3, sin horario de verano) del día D
+      orderId,
+    ]);
+    await dataSource.query(
+      `update stock_movements set created_at = $1 where order_id = $2 and type = 'consumption'`,
+      [`${diaDMasUno}T15:00:00Z`, orderId], // mediodía local del día D + 1
+    );
+
+    expect((await reporte('daily', diaD)).body.costoInsumosCents).toBe(300);
+    expect((await reporte('daily', diaDMasUno)).body.costoInsumosCents).toBe(0);
+  });
+
   it('un pedido cancelado después de aceptado no es venta pero su costo cuenta', async () => {
     // aceptar (corre applyConsumption) y después cancelar
     const orderId = await pedidoPendiente();
