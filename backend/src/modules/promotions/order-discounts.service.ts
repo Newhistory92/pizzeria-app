@@ -50,4 +50,36 @@ export class OrderDiscountsService {
       );
     }
   }
+
+  /**
+   * Task 7: devuelve el uso del cupón de un pedido que murió sin completar
+   * la venta (cancelado/rechazado/expirado — nunca `delivered`, ver
+   * `OrdersService.writeTransition`). Libera TODAS las redenciones vivas
+   * del pedido (en la práctica, a lo sumo una: `createOrder` nunca aplica
+   * más de un cupón por pedido) marcando `released_at`, lo que las saca del
+   * conteo de `DiscountEvaluatorService.evaluate` (`where released_at is
+   * null`) y libera el cupo de `usage_limit_total`/`usage_limit_per_user`.
+   *
+   * Idempotente por construcción: la guardia `released_at is null` hace
+   * que una segunda llamada (p. ej. si algún día algo más vuelve a invocar
+   * esto sobre el mismo pedido) no encuentre filas para tocar, sin
+   * necesidad de leer nada antes de escribir.
+   *
+   * `order_discounts` (la fila de descuento competitivo que SÍ se mostró al
+   * cliente) no se toca acá a propósito: un pedido muerto no es una venta,
+   * y el reporte financiero (Task 9) sólo suma `order_discounts` de
+   * pedidos con estado de venta — la fila queda como constancia histórica
+   * de lo que se había cotizado, aunque el cupón que la generó ya esté
+   * libre para otro pedido.
+   */
+  async releaseCouponForOrder(
+    manager: EntityManager,
+    orderId: string,
+  ): Promise<void> {
+    await manager.query(
+      `update coupon_redemptions set released_at = now()
+        where order_id = $1 and released_at is null`,
+      [orderId],
+    );
+  }
 }

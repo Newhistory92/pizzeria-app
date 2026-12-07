@@ -1154,6 +1154,25 @@ export class OrdersService {
     to: OrderStatus,
     changedBy: string | null,
   ): Promise<void> {
+    // Task 7: devuelve el cupón y los sellos de un pedido que muere SIN
+    // completar la venta — los tres estados terminales que no son
+    // `delivered` (ver `ORDER_STATUS_TRANSITIONS`: ninguno tiene salida).
+    // Corre ANTES de escribir el nuevo estado, en el mismo `manager`, así
+    // que si cualquiera de las dos liberaciones tira, hace rollback de la
+    // transición entera también — nunca un pedido que queda `cancelled`
+    // con el cupón o los sellos todavía "gastados". `order_discounts` no
+    // se toca acá a propósito (ver el comentario de
+    // `OrderDiscountsService.releaseCouponForOrder`): un pedido muerto no
+    // es una venta.
+    if (
+      to === OrderStatus.CANCELLED ||
+      to === OrderStatus.REJECTED ||
+      to === OrderStatus.EXPIRED
+    ) {
+      await this.orderDiscountsService.releaseCouponForOrder(manager, orderId);
+      await this.loyaltyService.releaseForOrder(manager, orderId);
+    }
+
     await manager.query(`update orders set status = $1 where id = $2`, [
       to,
       orderId,

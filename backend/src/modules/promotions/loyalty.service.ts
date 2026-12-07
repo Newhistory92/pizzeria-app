@@ -204,4 +204,57 @@ export class LoyaltyService {
       [userId, orderId],
     );
   }
+
+  /**
+   * Task 7: devuelve los sellos de un pedido que murió sin completar la
+   * venta (cancelado/rechazado/expirado — nunca `delivered`, donde el
+   * sello se OTORGA en vez de devolverse, ver `grantForDelivered`).
+   *
+   * Primero lee las redenciones TODAVÍA vivas del pedido (`released_at is
+   * null`) bajo lock — si no hay ninguna, no hace nada: ni el pedido
+   * canjeó un premio, ni queda algo pendiente de liberar. Esa misma
+   * lectura es la guardia de idempotencia: una segunda llamada sobre el
+   * mismo pedido (dentro de la misma transacción o en una corrida
+   * posterior) ya no encuentra filas vivas, así que no inserta un segundo
+   * evento compensatorio — nunca se basa en qué eventos ya existen en el
+   * ledger, que quedan intactos como historial.
+   *
+   * El evento compensatorio es UNO solo por pedido, igual a la suma de los
+   * `delta` negativos que el/los canje(s) de ESTE pedido escribieron
+   * (`redeem`) — no un evento por redención — para que el ledger quede
+   * balanceado (saldo devuelto == saldo gastado) sin inflar la cantidad de
+   * filas si alguna vez un pedido canjea más de un premio.
+   */
+  async releaseForOrder(manager: EntityManager, orderId: string): Promise<void> {
+    const liveRedemptions: Array<{ user_id: string }> = await manager.query(
+      `select user_id from loyalty_redemptions
+        where order_id = $1 and released_at is null
+        for update`,
+      [orderId],
+    );
+    if (liveRedemptions.length === 0) {
+      return;
+    }
+    const userId = liveRedemptions[0].user_id;
+
+    const [{ negative_total }]: Array<{ negative_total: string }> =
+      await manager.query(
+        `select coalesce(sum(delta), 0)::int as negative_total
+           from loyalty_stamp_events
+          where order_id = $1 and delta < 0`,
+        [orderId],
+      );
+    const compensation = -Number(negative_total);
+
+    await manager.query(
+      `update loyalty_redemptions set released_at = now()
+        where order_id = $1 and released_at is null`,
+      [orderId],
+    );
+    await manager.query(
+      `insert into loyalty_stamp_events (user_id, delta, order_id)
+       values ($1, $2, $3)`,
+      [userId, compensation, orderId],
+    );
+  }
 }
