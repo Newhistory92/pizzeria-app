@@ -913,14 +913,20 @@ describe('Creación de pedido con descuentos (e2e)', () => {
       expect(order.discount_total_cents).toBe(freshAmount);
     });
 
-    it('un token de cotización es single-use para honrar: no permite re-gastar repetidamente un cupón once-per-customer', async () => {
-      // Final review (producto ya aprobó la decisión): esto es el replay
-      // que explotaba el bug — cotizar con un cupón `usage_limit_per_user
-      // = 1`, pedir una vez (lo consume de verdad), y reusar el MISMO
-      // token con nuevas idempotency keys para seguir cobrando el monto
-      // cotizado sin volver a consumir nada. El fix agrega `jti` al
-      // payload del token y `orders.quote_jti` (índice único parcial): un
-      // mismo `jti` sólo puede ser el ganador de UN honrado, nunca de dos.
+    it('un token de cotización es single-use: no permite re-gastar repetidamente un cupón once-per-customer', async () => {
+      // Final review (producto ya aprobó la decisión, y después pidió
+      // cerrar el residual por completo): esto es el replay que explotaba
+      // el bug — cotizar con un cupón `usage_limit_per_user = 1`, pedir una
+      // vez (lo consume de verdad), y reusar el MISMO token con nuevas
+      // idempotency keys para seguir cobrando el monto cotizado sin volver
+      // a consumir nada. El fix agrega `jti` al payload del token y
+      // `orders.quote_jti` (índice único parcial), y lo marca "usado" en
+      // CUALQUIER pedido cuyo carrito matchee el token — no sólo cuando el
+      // honrado termina ganando. Por eso "usado" significa "esta
+      // cotización ya se presentó en un pedido real", no "ya ganó un
+      // honrado": el pedido 1 de abajo gana por FRESCO (empate), y aun así
+      // marca `quote_jti` — lo que deja al pedido 2 (el replay) sin ningún
+      // jti libre para honrar.
       const couponCode = `TEST-DISC-REPLAY-${randomKey()}`;
       const couponId = await seedCoupon({
         code: couponCode,
@@ -945,7 +951,8 @@ describe('Creación de pedido con descuentos (e2e)', () => {
       // "con empate, gana el fresco", así que el cupón se consume de
       // verdad (origin 'coupon', no 'quote_honor') — mismo comportamiento
       // que "escribe una redemption viva cuando el cupón ganó" de más
-      // arriba.
+      // arriba. Aun así, como el token matcheó el carrito, su `jti` queda
+      // marcado como usado en `orders.quote_jti` de ESTE pedido.
       const res1 = await createOrder(customerToken, { ...body, quoteToken });
       expect(res1.status).toBe(201);
       const orderId1 = trackOrder(res1.body.id);
@@ -965,15 +972,16 @@ describe('Creación de pedido con descuentos (e2e)', () => {
         `select quote_jti from orders where id = $1`,
         [orderId1],
       );
-      // El pedido 1 ganó por fresco, no por honrado: nunca marca `quote_jti`.
-      expect(order1Row.quote_jti).toBeNull();
+      expect(order1Row.quote_jti).not.toBeNull();
 
       // Pedido 2: MISMO token, nueva idempotency key. El cupón ya está
       // agotado para este usuario (`usage_limit_per_user = 1`): el fresco
-      // ahora rechaza (`usage_limit_per_user_reached`, monto 0) y es la
-      // primera vez que ESTE `jti` se usa para honrar, así que todavía
-      // gana el honrado (nunca peor que lo cotizado) — pero queda
-      // marcado: `orders.quote_jti` de este pedido pasa a ser ese `jti`.
+      // ahora rechaza (`usage_limit_per_user_reached`, monto 0), pero el
+      // `jti` del token ya es el `quote_jti` del pedido 1 — el honrado
+      // queda bloqueado directamente (no hay ni siquiera un primer honrado
+      // "gratis") y cae al fresco, que sigue rechazado. El cupón nunca se
+      // vuelve a cobrar y `orders.quote_jti` de este pedido queda en null
+      // (no se vuelve a marcar un jti ya gastado).
       const res2 = await createOrder(customerToken, {
         ...body,
         idempotencyKey: `k-disc-${randomKey()}`,
@@ -983,52 +991,24 @@ describe('Creación de pedido con descuentos (e2e)', () => {
       const orderId2 = trackOrder(res2.body.id);
 
       const rows2 = await discountRowsFor(orderId2);
-      expect(rows2[0]).toMatchObject({
-        origin: 'quote_honor',
-        amount_cents: quotedAmount,
-      });
+      expect(rows2.find((r) => r.origin === 'quote_honor')).toBeUndefined();
+      expect(
+        rows2.find((r) => r.amount_cents === quotedAmount),
+      ).toBeUndefined();
 
       const [order2Row] = await dataSource.query(
         `select quote_jti from orders where id = $1`,
         [orderId2],
       );
-      expect(order2Row.quote_jti).not.toBeNull();
+      expect(order2Row.quote_jti).toBeNull();
 
-      // El cupón sigue sin re-gastarse: el honrado nunca consume (mismo
-      // invariante que "honrar una cotización no consume el uso del
-      // cupón", más arriba).
-      const [{ count: redemptionCountAfterHonor }]: Array<{ count: number }> =
+      const [{ count: redemptionCountAfter }]: Array<{ count: number }> =
         await dataSource.query(
           `select count(*)::int as count from coupon_redemptions
            where coupon_id = $1 and user_id = $2`,
           [couponId, customerId],
         );
-      expect(redemptionCountAfterHonor).toBe(1);
-
-      // Pedido 3: el MISMO token una vez más. Ahora su `jti` ya es el
-      // `quote_jti` del pedido 2 — el honrado queda bloqueado (cae al
-      // fresco, que sigue rechazado) y el cupón YA NO vuelve a cobrarse.
-      // Esto es exactamente lo que, antes de este fix, se podía repetir
-      // sin límite (pedidos 2..N); ahora se frena en la primera repetición.
-      const res3 = await createOrder(customerToken, {
-        ...body,
-        idempotencyKey: `k-disc-${randomKey()}`,
-        quoteToken,
-      });
-      expect(res3.status).toBe(201);
-      const orderId3 = trackOrder(res3.body.id);
-
-      const rows3 = await discountRowsFor(orderId3);
-      expect(rows3.find((r) => r.origin === 'quote_honor')).toBeUndefined();
-      expect(
-        rows3.find((r) => r.amount_cents === quotedAmount),
-      ).toBeUndefined();
-
-      const [order3Row] = await dataSource.query(
-        `select quote_jti from orders where id = $1`,
-        [orderId3],
-      );
-      expect(order3Row.quote_jti).toBeNull();
+      expect(redemptionCountAfter).toBe(1);
     });
   });
 });

@@ -902,19 +902,32 @@ export class OrdersService {
    * honrado) tiene `origin = coupon`: ni la promo ni el cupón estuvieron
    * realmente vigentes en un honrado, así que no corresponde consumir nada.
    *
-   * Final review, Important (producto ya aprobó la decisión): además de las
-   * condiciones de arriba, el `jti` del token NO puede ser ya el
-   * `quote_jti` de algún pedido existente — si lo es, este token ya honró
-   * una vez (replay dentro del mismo TTL de 300s) y cae exactamente en el
-   * mismo camino que "nunca hubo token": se aplica el fresco. Esto es lo
-   * que hace single-use al honrado (sin esto, un cupón
-   * `usage_limit_per_user = 1` se podía re-gastar repitiendo el mismo
-   * token con nuevas idempotency keys). El chequeo corre DENTRO de la
-   * misma transacción que el insert de `orders` (mismo `manager`), igual
-   * que el resto de las validaciones de esta transacción (coupons, stock,
-   * etc.) — el índice único parcial `UQ_orders_quote_jti` es el respaldo a
-   * nivel base para esta misma regla, por si algún camino futuro llega a
-   * decidir honrar sin pasar por este chequeo.
+   * Final review, Important (producto ya aprobó la decisión, y luego pidió
+   * explícitamente cerrar el residual por completo — ver abajo): el `jti`
+   * del token se marca "gastado" (`quote_jti` del pedido que se está
+   * creando) apenas `matchesCart` es `true` Y ese `jti` todavía no es el
+   * `quote_jti` de ningún pedido existente — ANTES de comparar montos, sin
+   * importar si después gana el fresco o el honrado. La semántica no es
+   * "este descuento ya se honró", es "esta cotización ya se presentó en un
+   * pedido real" — eso es lo que de verdad hace al token single-use: si no
+   * se marcara también cuando gana el fresco (p. ej. la primera vez que se
+   * usa un cupón `usage_limit_per_user = 1`, donde el fresco empata y gana
+   * por la regla de arriba), ese mismo `jti` quedaría libre para ganar un
+   * honrado legítimo una vez más en un pedido posterior — exactamente el
+   * residual de un solo replay extra que la primera versión de este fix
+   * dejaba pasar, y que el producto pidió cerrar del todo.
+   *
+   * Si `matchesCart` es `false` (sin token, firma rota, vencido, de otro
+   * usuario o de otro carrito) no se marca nada: no hay cotización real que
+   * gastar. Si `matchesCart` es `true` pero el `jti` ya es el `quote_jti` de
+   * otro pedido, tampoco se vuelve a marcar (ya está gastado) y el honrado
+   * cae al fresco, exactamente como "nunca hubo token" — nunca tira, nunca
+   * rompe el checkout. El chequeo corre DENTRO de la misma transacción que
+   * el insert de `orders` (mismo `manager`), igual que el resto de las
+   * validaciones de esta transacción (coupons, stock, etc.) — el índice
+   * único parcial `UQ_orders_quote_jti` es el respaldo a nivel base para
+   * esta misma regla, por si algún camino futuro llega a decidir honrar sin
+   * pasar por este chequeo.
    */
   private async resolveCompetitiveDiscount(
     input: CreateOrderInput,
@@ -927,6 +940,11 @@ export class OrdersService {
     quoteJti: string | null;
   }> {
     const freshAmount = resolution.competitive?.amountCents ?? 0;
+    // `jti` a persistir en `orders.quote_jti` de ESTE pedido — null salvo
+    // que la cotización presentada matchee el carrito y todavía no se haya
+    // gastado (ver el comentario de arriba: se marca apenas se usa, no sólo
+    // cuando gana el honrado).
+    let usedQuoteJti: string | null = null;
 
     if (input.quoteToken) {
       const payload = this.quoteTokenService.verify(input.quoteToken);
@@ -942,35 +960,39 @@ export class OrdersService {
             loyaltyRewardId: input.loyaltyRewardId ?? null,
           });
 
-      if (matchesCart && payload!.competitiveDiscountCents > freshAmount) {
-        const alreadyHonoredRows: Array<{ exists: boolean }> =
+      if (matchesCart) {
+        const alreadyUsedRows: Array<{ exists: boolean }> =
           await manager.query(
             `select exists(select 1 from orders where quote_jti = $1) as exists`,
             [payload!.jti],
           );
-        const alreadyHonored = alreadyHonoredRows[0]?.exists === true;
+        const alreadyUsed = alreadyUsedRows[0]?.exists === true;
 
-        if (!alreadyHonored) {
-          const amountCents = Math.min(
-            payload!.competitiveDiscountCents,
-            resolution.nonComboSubtotalCents + resolution.deliveryFeeCents,
-          );
-          return {
-            discount: {
-              origin: DiscountOrigin.QUOTE_HONOR,
-              sourceId: null,
-              labelSnapshot: 'Cotización respetada',
-              amountCents,
-            },
-            consumeCoupon: false,
-            quoteJti: payload!.jti,
-          };
+        if (!alreadyUsed) {
+          usedQuoteJti = payload!.jti;
+
+          if (payload!.competitiveDiscountCents > freshAmount) {
+            const amountCents = Math.min(
+              payload!.competitiveDiscountCents,
+              resolution.nonComboSubtotalCents + resolution.deliveryFeeCents,
+            );
+            return {
+              discount: {
+                origin: DiscountOrigin.QUOTE_HONOR,
+                sourceId: null,
+                labelSnapshot: 'Cotización respetada',
+                amountCents,
+              },
+              consumeCoupon: false,
+              quoteJti: usedQuoteJti,
+            };
+          }
         }
       }
     }
 
     if (!resolution.competitive) {
-      return { discount: null, consumeCoupon: false, quoteJti: null };
+      return { discount: null, consumeCoupon: false, quoteJti: usedQuoteJti };
     }
     return {
       discount: {
@@ -980,7 +1002,7 @@ export class OrdersService {
         amountCents: resolution.competitive.amountCents,
       },
       consumeCoupon: resolution.competitive.origin === DiscountOrigin.COUPON,
-      quoteJti: null,
+      quoteJti: usedQuoteJti,
     };
   }
 
