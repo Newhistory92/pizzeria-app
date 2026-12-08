@@ -115,9 +115,28 @@ describe('Cotización de pedido (e2e)', () => {
     ...overrides,
   });
 
+  /**
+   * Final review (carried from Task 4/5's review): escopeado al usuario del
+   * fixture de este test (`userId`), nunca un `count(*)` sin WHERE — ese
+   * conteo era racy bajo jest workers en paralelo, porque cualquier otro
+   * spec e2e creando un pedido en esa misma ventana (de cualquier usuario)
+   * rompía la igualdad `before`/`after`. `order_discounts` no tiene su
+   * propia columna `user_id`: se escopea vía join a `orders`.
+   */
   const countRows = async (table: string): Promise<number> => {
+    if (table === 'order_discounts') {
+      const [{ count }]: Array<{ count: number }> = await dataSource.query(
+        `select count(*)::int as count
+           from order_discounts od
+           join orders o on o.id = od.order_id
+          where o.user_id = $1`,
+        [userId],
+      );
+      return count;
+    }
     const [{ count }]: Array<{ count: number }> = await dataSource.query(
-      `select count(*)::int as count from ${table}`,
+      `select count(*)::int as count from ${table} where user_id = $1`,
+      [userId],
     );
     return count;
   };
