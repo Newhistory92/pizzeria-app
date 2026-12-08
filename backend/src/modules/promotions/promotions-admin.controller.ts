@@ -347,9 +347,15 @@ export class PromotionsAdminController {
       );
       return this.toAdminCouponDto(row);
     } catch (err) {
-      // Red de seguridad ante una carrera entre el pre-check y el insert
-      // (ver `UQ_coupons_code`): el pre-check es la vía normal, esto cubre
-      // el caso de baja probabilidad en un ABM admin-only de bajo tráfico.
+      // Red de seguridad ante una carrera entre el pre-check (arriba,
+      // `assertCouponCodeFree`, que ya compara `lower(code)`) y el insert.
+      // Final review, Important 4: lo que realmente la hace efectiva contra
+      // dos códigos que sólo difieren en mayúsculas/minúsculas (`"ABC"` vs.
+      // `"abc"`) es el índice único funcional `UQ_coupons_code_lower` sobre
+      // `lower(code)` — el `UQ_coupons_code` plano (case-sensitive) sólo
+      // atrapa una colisión exacta, nunca una cross-case. El pre-check es la
+      // vía normal; esto cubre el caso de baja probabilidad en un ABM
+      // admin-only de bajo tráfico.
       if ((err as { code?: string })?.code === '23505') {
         throw new ConflictException(`Ya existe un cupón con el código ${code}`);
       }
