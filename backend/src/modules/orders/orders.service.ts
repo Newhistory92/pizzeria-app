@@ -374,10 +374,11 @@ export class OrdersService {
         // Task 5: decide si el descuento competitivo fresco (promo/cupón) o
         // el honrado de una cotización previa (`quote_honor`) es el que se
         // aplica — ver el comentario de `resolveCompetitiveDiscount`.
-        const competitiveResolution = this.resolveCompetitiveDiscount(
+        const competitiveResolution = await this.resolveCompetitiveDiscount(
           input,
           userId,
           resolution,
+          manager,
         );
 
         const discountsToApply: AppliedDiscount[] = [];
@@ -458,8 +459,8 @@ export class OrdersService {
                user_id, address_id, address_formatted_snapshot, address_reference_snapshot,
                address_lat, address_lng, delivery_zone_id, eta_min_minutes, eta_max_minutes,
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
-               payment_method, idempotency_key, expires_at
-             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,${expiresAtSql})
+               payment_method, idempotency_key, quote_jti, expires_at
+             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${expiresAtSql})
              returning id, created_at, expires_at`,
             [
               userId,
@@ -478,6 +479,7 @@ export class OrdersService {
               totalCents,
               input.paymentMethod,
               input.idempotencyKey,
+              competitiveResolution.quoteJti,
             ],
           );
 
@@ -899,12 +901,31 @@ export class OrdersService {
    * `consumeCoupon` sale en `true` únicamente cuando el ganador real (no un
    * honrado) tiene `origin = coupon`: ni la promo ni el cupón estuvieron
    * realmente vigentes en un honrado, así que no corresponde consumir nada.
+   *
+   * Final review, Important (producto ya aprobó la decisión): además de las
+   * condiciones de arriba, el `jti` del token NO puede ser ya el
+   * `quote_jti` de algún pedido existente — si lo es, este token ya honró
+   * una vez (replay dentro del mismo TTL de 300s) y cae exactamente en el
+   * mismo camino que "nunca hubo token": se aplica el fresco. Esto es lo
+   * que hace single-use al honrado (sin esto, un cupón
+   * `usage_limit_per_user = 1` se podía re-gastar repitiendo el mismo
+   * token con nuevas idempotency keys). El chequeo corre DENTRO de la
+   * misma transacción que el insert de `orders` (mismo `manager`), igual
+   * que el resto de las validaciones de esta transacción (coupons, stock,
+   * etc.) — el índice único parcial `UQ_orders_quote_jti` es el respaldo a
+   * nivel base para esta misma regla, por si algún camino futuro llega a
+   * decidir honrar sin pasar por este chequeo.
    */
-  private resolveCompetitiveDiscount(
+  private async resolveCompetitiveDiscount(
     input: CreateOrderInput,
     userId: string,
     resolution: PricingResolution,
-  ): { discount: AppliedDiscount | null; consumeCoupon: boolean } {
+    manager: EntityManager,
+  ): Promise<{
+    discount: AppliedDiscount | null;
+    consumeCoupon: boolean;
+    quoteJti: string | null;
+  }> {
     const freshAmount = resolution.competitive?.amountCents ?? 0;
 
     if (input.quoteToken) {
@@ -922,24 +943,34 @@ export class OrdersService {
           });
 
       if (matchesCart && payload!.competitiveDiscountCents > freshAmount) {
-        const amountCents = Math.min(
-          payload!.competitiveDiscountCents,
-          resolution.nonComboSubtotalCents + resolution.deliveryFeeCents,
-        );
-        return {
-          discount: {
-            origin: DiscountOrigin.QUOTE_HONOR,
-            sourceId: null,
-            labelSnapshot: 'Cotización respetada',
-            amountCents,
-          },
-          consumeCoupon: false,
-        };
+        const alreadyHonoredRows: Array<{ exists: boolean }> =
+          await manager.query(
+            `select exists(select 1 from orders where quote_jti = $1) as exists`,
+            [payload!.jti],
+          );
+        const alreadyHonored = alreadyHonoredRows[0]?.exists === true;
+
+        if (!alreadyHonored) {
+          const amountCents = Math.min(
+            payload!.competitiveDiscountCents,
+            resolution.nonComboSubtotalCents + resolution.deliveryFeeCents,
+          );
+          return {
+            discount: {
+              origin: DiscountOrigin.QUOTE_HONOR,
+              sourceId: null,
+              labelSnapshot: 'Cotización respetada',
+              amountCents,
+            },
+            consumeCoupon: false,
+            quoteJti: payload!.jti,
+          };
+        }
       }
     }
 
     if (!resolution.competitive) {
-      return { discount: null, consumeCoupon: false };
+      return { discount: null, consumeCoupon: false, quoteJti: null };
     }
     return {
       discount: {
@@ -949,6 +980,7 @@ export class OrdersService {
         amountCents: resolution.competitive.amountCents,
       },
       consumeCoupon: resolution.competitive.origin === DiscountOrigin.COUPON,
+      quoteJti: null,
     };
   }
 

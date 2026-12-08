@@ -1,5 +1,5 @@
 import { Injectable } from '@nestjs/common';
-import { createHash, createHmac, timingSafeEqual } from 'crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
 import { loadEnv } from '../../config/env';
 import { PriceHalfInput, PriceItemInput } from '../pricing/pricing.service';
 
@@ -10,6 +10,13 @@ export interface QuotePayload {
   competitiveDiscountCents: number;
   /** Epoch segundos. */
   exp: number;
+  /**
+   * Identificador único de este token (final review, Important — replay de
+   * quote-token): generado acá, nunca por el caller, igual que `exp`. Lo que
+   * hace single-use a un honrado es que `orders.quote_jti` tenga un índice
+   * único parcial sobre este valor — ver `OrdersService.resolveCompetitiveDiscount`.
+   */
+  jti: string;
 }
 
 export interface QuoteFingerprintInput {
@@ -80,9 +87,11 @@ export class QuoteTokenService {
       .digest('hex');
   }
 
-  sign(payload: Omit<QuotePayload, 'exp'>): { token: string; expiresAt: Date } {
+  sign(
+    payload: Omit<QuotePayload, 'exp' | 'jti'>,
+  ): { token: string; expiresAt: Date } {
     const exp = Math.floor(Date.now() / 1000) + QuoteTokenService.TTL_SECONDS;
-    const full: QuotePayload = { ...payload, exp };
+    const full: QuotePayload = { ...payload, exp, jti: randomUUID() };
     const body = Buffer.from(JSON.stringify(full), 'utf8').toString(
       'base64url',
     );
@@ -127,7 +136,8 @@ export class QuoteTokenService {
       typeof payload?.userId !== 'string' ||
       typeof payload?.fingerprint !== 'string' ||
       typeof payload?.competitiveDiscountCents !== 'number' ||
-      typeof payload?.exp !== 'number'
+      typeof payload?.exp !== 'number' ||
+      typeof payload?.jti !== 'string'
     ) {
       return null;
     }
