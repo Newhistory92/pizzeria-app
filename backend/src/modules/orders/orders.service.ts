@@ -330,6 +330,27 @@ export class OrdersService {
           );
         }
 
+        // Final review, Important 1: el candado de `users` para el canje de
+        // fidelidad (`lockUserForStamps`) se toma ACÁ, inmediatamente después
+        // del de `coupons` y ANTES de cualquier insert (`orders`,
+        // `coupon_redemptions`, `order_items`, etc.). No se puede retrasarlo
+        // hasta justo antes de `redeem` (como estaba antes): el insert en
+        // `orders` ya toma, vía la FK a `users`, un lock implícito `FOR KEY
+        // SHARE` sobre esa misma fila; si dos pedidos concurrentes del MISMO
+        // usuario canjean un premio, cada uno inserta su `orders` primero
+        // (tomando `FOR KEY SHARE`) y después pide `FOR UPDATE` — un
+        // deadlock clásico (Postgres aborta uno con `40P01`), no una mera
+        // espera. Tomarlo acá, antes de cualquier insert, es lo que evita
+        // que el `FOR UPDATE` de abajo choque con un `FOR KEY SHARE` que esta
+        // misma transacción ya haya tomado. El costo es sostener el lock un
+        // poco más de tiempo (incluye `resolvePricing`, los inserts, etc.) —
+        // ese costo es aceptado a propósito: la alternativa es el deadlock.
+        // Sólo se toma si vino `loyaltyRewardId` (si no, no hay canje y nada
+        // que proteger).
+        if (input.loyaltyRewardId) {
+          await this.loyaltyService.lockUserForStamps(manager, userId);
+        }
+
         // Task 5: `resolvePricing` reemplaza el llamado directo a
         // `pricingService.priceOrder` que este método tenía antes — ya
         // incluye los combos expandidos a precio fijo, la línea del premio
@@ -490,14 +511,12 @@ export class OrdersService {
         // `resolvePricing` ya lo validó vía `LoyaltyService.findRedeemableReward`).
         // Va DESPUÉS de `insertItems` porque `redeem` necesita `orderRow.id`
         // para `loyalty_redemptions.order_id` — nunca antes. El candado de
-        // `users` (`lockUserForStamps`) se toma recién ACÁ, inmediatamente
-        // antes del chequeo de saldo, nunca arriba junto al de `coupons`:
-        // el orden fijo del plan es `coupons` primero, `users` después (ya
-        // garantizado porque el lock de `coupons`, si corresponde, se tomó
-        // mucho más arriba), y tomarlo más tarde que eso minimiza cuánto
-        // tiempo esta transacción sostiene la fila de `users` lockeada.
+        // `users` (`lockUserForStamps`) ya se tomó mucho más arriba, justo
+        // después del de `coupons` y antes de cualquier insert (ver el
+        // comentario ahí — Final review, Important 1): acá sólo falta el
+        // chequeo de saldo y el canje en sí, protegidos por ese lock que ya
+        // está en pie.
         if (resolution.rewardLineIndex !== null) {
-          await this.loyaltyService.lockUserForStamps(manager, userId);
           await this.loyaltyService.redeem(
             manager,
             userId,

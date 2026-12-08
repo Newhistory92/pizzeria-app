@@ -152,6 +152,15 @@ export class LoyaltyService {
    * uno solo). Llamar SIEMPRE después del lock de `coupons`, nunca antes —
    * orden fijo del plan (ver el comentario de `createOrder` en
    * `OrdersService`): entre `coupons` y `users`, `coupons` va primero.
+   *
+   * Final review, Important 1: también hay que llamarlo ANTES de cualquier
+   * insert de esa misma transacción que referencie `users` por FK (el de
+   * `orders` incluido) — un insert así toma, implícitamente, un `FOR KEY
+   * SHARE` sobre la fila de `users`, que choca con el `FOR UPDATE` de este
+   * lock y deadlockea (Postgres: `40P01`) si se pide después. `createOrder`
+   * en `OrdersService` lo toma, por eso, inmediatamente después del lock de
+   * `coupons` y antes de `resolvePricing`/cualquier insert — nunca recién
+   * antes del canje.
    */
   async lockUserForStamps(manager: EntityManager, userId: string): Promise<void> {
     await manager.query(`select id from users where id = $1 for update`, [
