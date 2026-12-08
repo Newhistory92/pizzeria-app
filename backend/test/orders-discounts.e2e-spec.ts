@@ -620,10 +620,6 @@ describe('Creación de pedido con descuentos (e2e)', () => {
         { productId: muzzarella, sizeId: grande, crustId: comun, quantity: 1 },
       ]);
 
-      // `items` no puede ser un array vacío para `createOrder` (a diferencia
-      // de `quoteOrder`, ver `OrdersController.assertItems`): un carrito
-      // "sólo combo" sigue necesitando, igual que hoy, al menos un ítem
-      // propio del cliente — fuera del alcance de esta tarea.
       const res = await createOrder(
         customerToken,
         orderBody({
@@ -641,6 +637,38 @@ describe('Creación de pedido con descuentos (e2e)', () => {
       // `napolitana` tiene receta (cebolla); el combo la incluye, así que
       // tiene que haber al menos una fila de consumo para este pedido.
       expect(consumptions.length).toBeGreaterThan(0);
+    });
+
+    it('permite un carrito sólo-combo (items vacío) y expande sus líneas', async () => {
+      // Final review, Important 2: `items: []` + `comboIds` con al menos
+      // uno es un pedido válido para `POST /orders` — antes de este fix,
+      // `OrdersController.assertItems` lo rechazaba con 400 aunque
+      // `POST /orders/quote` ya aceptara el mismo carrito como "una
+      // cotización válida" (ver el comentario de `parseQuoteOrderInput`).
+      const combo = await seedCombo(1000000, [
+        { productId: napolitana, sizeId: grande, crustId: comun, quantity: 1 },
+        { productId: muzzarella, sizeId: grande, crustId: comun, quantity: 1 },
+      ]);
+
+      const res = await createOrder(
+        customerToken,
+        orderBody({
+          items: [],
+          comboIds: [combo.id],
+        }),
+      );
+      expect(res.status).toBe(201);
+      const orderId = trackOrder(res.body.id);
+
+      const items: Array<{ combo_name_snapshot: string | null }> =
+        await dataSource.query(
+          `select combo_name_snapshot from order_items where order_id = $1`,
+          [orderId],
+        );
+      expect(items).toHaveLength(2);
+      expect(items.every((i) => i.combo_name_snapshot === combo.name)).toBe(
+        true,
+      );
     });
   });
 

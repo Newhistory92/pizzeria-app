@@ -165,7 +165,14 @@ export class OrdersController {
     );
     const addressId = this.assertNonEmptyString(body.addressId, 'addressId');
     const paymentMethod = this.assertPaymentMethod(body.paymentMethod);
-    const items = this.assertItems(body.items);
+    // Final review, Important 2: `items` sólo tiene que ser no vacío cuando
+    // no hay ningún combo — un carrito "sólo combo" (`items: []` +
+    // `comboIds` con al menos uno) es un pedido válido, igual que ya lo era
+    // una cotización válida en `parseQuoteOrderInput`/`POST /orders/quote`
+    // (ver el comentario de `assertItems`, más abajo, que documenta esta
+    // misma regla).
+    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    const items = this.assertItems(body.items, comboIds);
 
     const cashChangeForCents =
       body.cashChangeForCents === undefined
@@ -180,10 +187,10 @@ export class OrdersController {
             'quotedDeliveryFeeCents',
           );
 
-    // Task 5: los cuatro campos nuevos de descuentos/combos/premio/cotización
-    // — todos opcionales, mismo patrón de validación que
-    // `parseQuoteOrderInput` (más abajo) para los mismos campos.
-    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    // Task 5: los tres campos nuevos de descuentos/premio/cotización — todos
+    // opcionales, mismo patrón de validación que `parseQuoteOrderInput` (más
+    // abajo) para los mismos campos. `comboIds` ya se parseó arriba (hace
+    // falta antes, para `assertItems`).
     const couponCode =
       body.couponCode === undefined
         ? undefined
@@ -251,15 +258,25 @@ export class OrdersController {
   }
 
   /**
-   * `create` exige al menos un ítem (no se puede pedir un carrito vacío);
-   * `quote` (Task 4) reusa el parseo de cada ítem vía `parseItemsArray`
-   * pero permite un array vacío (un carrito "sólo combo" o "sólo premio",
-   * sin ítems propios, es una cotización válida).
+   * `create` exige al menos un ítem O al menos un combo — no se puede pedir
+   * un carrito totalmente vacío, pero un carrito "sólo combo" (`items: []`
+   * + `comboIds` con al menos uno) es un pedido válido: `POST /orders/quote`
+   * ya lo permite como "una cotización válida" (ver `parseQuoteOrderInput`,
+   * que reusa `parseItemsArray` sin este chequeo), y antes de este fix
+   * `create` lo rechazaba igual, aunque la cotización previa lo hubiera
+   * aceptado (Final review, Important 2). `comboIds` no cambia su propia
+   * validación (sigue siendo `assertOptionalStringArray`), sólo se usa acá
+   * para decidir si `items` puede estar vacío.
    */
-  private assertItems(value: unknown): PriceItemInput[] {
+  private assertItems(
+    value: unknown,
+    comboIds: string[] | undefined,
+  ): PriceItemInput[] {
     const items = this.parseItemsArray(value);
-    if (items.length === 0) {
-      throw new BadRequestException('items debe ser un array no vacío');
+    if (items.length === 0 && (comboIds?.length ?? 0) === 0) {
+      throw new BadRequestException(
+        'items debe ser un array no vacío (o incluir al menos un comboId)',
+      );
     }
     return items;
   }
