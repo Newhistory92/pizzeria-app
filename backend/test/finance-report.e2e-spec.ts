@@ -381,6 +381,11 @@ describe('Reporte financiero por período (e2e)', () => {
       await dataSource.query(`delete from stock_movements where order_id = any($1)`, [
         createdOrderIds,
       ]);
+      // `order_discounts` tiene ON DELETE CASCADE, pero se borra explícito para
+      // no depender de ello (mismo criterio que el resto de las filas de arriba).
+      await dataSource.query(`delete from order_discounts where order_id = any($1)`, [
+        createdOrderIds,
+      ]);
       await dataSource.query(`delete from orders where id = any($1)`, [
         createdOrderIds,
       ]);
@@ -776,6 +781,117 @@ describe('Reporte financiero por período (e2e)', () => {
     const res = await request(server).get('/admin/finance/report?period=daily').set(auth(adminToken));
     expect(res.status).toBe(200);
     expect(res.body.period.from).toBe(hoyComercial);
+  });
+
+  /**
+   * Pedido-venta (aceptado) fechado en `FUTURE_DAY`, listo para colgarle filas
+   * de `order_discounts`. Las filas se insertan por SQL directo: el desglose
+   * sólo lee esa tabla, no necesita pasar por `OrderDiscountsService`.
+   */
+  const pedidoVentaFuturo = async (): Promise<string> => {
+    const orderId = await pedidoPendiente();
+    await aceptar(orderId);
+    await dataSource.query(`update orders set created_at = $1 where id = $2`, [
+      `${FUTURE_DAY}T15:00:00Z`,
+      orderId,
+    ]);
+    return orderId;
+  };
+
+  const insertarDescuentos = async (
+    orderId: string,
+    descuentos: Array<{ origin: string; labelSnapshot: string; amountCents: number }>,
+  ): Promise<void> => {
+    for (const d of descuentos) {
+      await dataSource.query(
+        `insert into order_discounts (order_id, origin, source_id, label_snapshot, amount_cents)
+         values ($1, $2, null, $3, $4)`,
+        [orderId, d.origin, d.labelSnapshot, d.amountCents],
+      );
+    }
+  };
+
+  // Task 9: desglose de descuentos por causa (informativo, aditivo)
+  it('agrupa los descuentos del período por causa', async () => {
+    const pedidoA = await pedidoVentaFuturo();
+    await insertarDescuentos(pedidoA, [
+      { origin: 'promotion', labelSnapshot: 'TEST-FIN Martes', amountCents: 500 },
+    ]);
+    const pedidoB = await pedidoVentaFuturo();
+    await insertarDescuentos(pedidoB, [
+      { origin: 'coupon', labelSnapshot: 'TESTFIN10', amountCents: 300 },
+      { origin: 'loyalty_reward', labelSnapshot: 'TEST-FIN Pizza', amountCents: 8000 },
+    ]);
+
+    const res = await reporte('daily', FUTURE_DAY);
+    expect(res.body.descuentosPorCausa).toEqual([
+      { origin: 'loyalty_reward', labelSnapshot: 'TEST-FIN Pizza', amountCents: 8000 },
+      { origin: 'promotion', labelSnapshot: 'TEST-FIN Martes', amountCents: 500 },
+      { origin: 'coupon', labelSnapshot: 'TESTFIN10', amountCents: 300 },
+    ]);
+  });
+
+  it('el desglose suma exactamente el discount_total_cents del período', async () => {
+    const pedido = await pedidoVentaFuturo();
+    await insertarDescuentos(pedido, [
+      { origin: 'promotion', labelSnapshot: 'TEST-FIN Martes', amountCents: 500 },
+      { origin: 'coupon', labelSnapshot: 'TESTFIN10', amountCents: 300 },
+    ]);
+    // El total de descuentos del pedido tiene que coincidir con sus filas,
+    // como lo deja `createOrder` en la práctica.
+    await dataSource.query(`update orders set discount_total_cents = 800 where id = $1`, [pedido]);
+
+    const res = await reporte('daily', FUTURE_DAY);
+    const suma = res.body.descuentosPorCausa.reduce(
+      (acc: number, d: { amountCents: number }) => acc + d.amountCents,
+      0,
+    );
+    expect(suma).toBe(800);
+    expect(suma).toBe(res.body.ventas.discountTotalCents);
+  });
+
+  it('no cuenta los descuentos de pedidos que no son venta', async () => {
+    const pedido = await pedidoVentaFuturo();
+    await cancelar(pedido, 'Cancelado con descuento registrado');
+    await insertarDescuentos(pedido, [
+      { origin: 'promotion', labelSnapshot: 'TEST-FIN Cancelado', amountCents: 500 },
+    ]);
+
+    const res = await reporte('daily', FUTURE_DAY);
+    expect(res.body.descuentosPorCausa).toHaveLength(0);
+  });
+
+  it('separa quote_honor de la causa real', async () => {
+    const pedido = await pedidoVentaFuturo();
+    await insertarDescuentos(pedido, [
+      { origin: 'quote_honor', labelSnapshot: 'Cotización respetada', amountCents: 500 },
+    ]);
+
+    const res = await reporte('daily', FUTURE_DAY);
+    expect(res.body.descuentosPorCausa).toEqual([
+      { origin: 'quote_honor', labelSnapshot: 'Cotización respetada', amountCents: 500 },
+    ]);
+  });
+
+  it('devuelve el desglose vacío en un período sin descuentos', async () => {
+    const res = await reporte('daily', '2020-01-01');
+    expect(res.status).toBe(200);
+    expect(res.body.descuentosPorCausa).toEqual([]);
+  });
+
+  it('no cambia el margen', async () => {
+    // Mismo pedido, mismo total_cents: lo único que cambia son las filas de
+    // `order_discounts`. El margen tiene que quedar idéntico.
+    const pedido = await pedidoVentaFuturo();
+    const sin = (await reporte('daily', FUTURE_DAY)).body;
+    await insertarDescuentos(pedido, [
+      { origin: 'promotion', labelSnapshot: 'TEST-FIN Margen', amountCents: 500 },
+    ]);
+    const con = (await reporte('daily', FUTURE_DAY)).body;
+
+    expect(con.descuentosPorCausa).toHaveLength(1);
+    expect(con.ventas.totalCents).toBe(sin.ventas.totalCents);
+    expect(con.margenCents).toBe(sin.margenCents);
   });
 
   it.each([['staff', () => staffToken], ['customer', () => customerToken]])(

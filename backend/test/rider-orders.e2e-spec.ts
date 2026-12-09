@@ -303,6 +303,20 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
   });
 
   afterAll(async () => {
+    // Task 6/7 del plan de marketing: `loyalty_redemptions`/
+    // `loyalty_stamp_events` tienen FK `on delete no action` hacia `orders`
+    // (el otorgamiento de `grantForDelivered` en el camino "hasta entregado"
+    // de este archivo las siembra) — tienen que borrarse ANTES de los
+    // pedidos, mismo motivo que `orders-discounts.e2e-spec.ts`/
+    // `loyalty.e2e-spec.ts`.
+    await dataSource.query(
+      `delete from loyalty_redemptions where order_id = any($1)`,
+      [createdOrderIds],
+    );
+    await dataSource.query(
+      `delete from loyalty_stamp_events where order_id = any($1)`,
+      [createdOrderIds],
+    );
     await dataSource.query(`delete from payments where order_id = any($1)`, [
       createdOrderIds,
     ]);

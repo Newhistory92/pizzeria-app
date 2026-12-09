@@ -139,6 +139,17 @@ export class Order {
   @Column({ name: 'expires_at', type: 'timestamptz', nullable: true })
   expiresAt: Date | null;
 
+  // Final review, Important (producto ya aprobó la decisión): `jti` del
+  // quote-token efectivamente honrado por este pedido (`quote_honor`), o
+  // null si este pedido no honró ninguna cotización. Junto con el índice
+  // único parcial `UQ_orders_quote_jti` (migración
+  // `OrdersQuoteJtiSingleUse`), hace que un mismo token no pueda honrarse
+  // dos veces — ver `OrdersService.resolveCompetitiveDiscount`. El write va
+  // por SQL crudo como el resto de `orders`; esta declaración es sólo para
+  // documentación de esquema.
+  @Column({ name: 'quote_jti', type: 'uuid', nullable: true })
+  quoteJti: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

@@ -31,6 +31,19 @@ import { canTransition } from './order-state-machine';
 import { ZoneResolverService } from '../delivery/zone-resolver.service';
 import { OrderEventsService } from '../realtime/order-events.service';
 import { OrdersGateway } from '../realtime/orders.gateway';
+import { CombosService } from '../catalog/combos.service';
+import {
+  CouponRejectionReason,
+  DiscountEvaluatorService,
+  EvaluatedDiscount,
+} from '../promotions/discount-evaluator.service';
+import { DiscountOrigin } from '../promotions/entities/order-discount.entity';
+import { QuoteTokenService } from '../promotions/quote-token.service';
+import {
+  AppliedDiscount,
+  OrderDiscountsService,
+} from '../promotions/order-discounts.service';
+import { LoyaltyService, RewardLineRow } from '../promotions/loyalty.service';
 
 /**
  * Señal interna para distinguir, en el `catch` de `createOrder`, un fallo de
@@ -52,6 +65,11 @@ export interface CreateOrderInput {
   /** Lo que el cliente vio en el paso 2 del checkout. */
   quotedDeliveryFeeCents?: number;
   items: PriceItemInput[];
+  /** Cuatro campos nuevos de Task 5 — combos, cupón, premio, y el token de `POST /orders/quote` a honrar si todavía no venció. */
+  comboIds?: string[];
+  couponCode?: string;
+  loyaltyRewardId?: string;
+  quoteToken?: string;
 }
 
 export interface OrderDto {
@@ -67,8 +85,78 @@ export interface OrderDto {
   etaMaxMinutes: number;
   address: { formattedAddress: string; referenceNote: string | null };
   items: PricedItem[]; // reconstruido desde el snapshot al leer con GET
+  /** Descuentos aplicados (Task 5), aditivo: sin `sourceId`, el cliente sólo necesita el nombre con el que se le aplicó cada uno. */
+  discounts: AppliedDiscountDto[];
   createdAt: string;
   checkoutUrl?: string; // sólo Mercado Pago (Task 8)
+}
+
+/** Input de `quoteOrder` (Task 4): la misma forma de carrito que va a aceptar `createOrder`, sin los campos exclusivos del pago. */
+export interface QuoteOrderInput {
+  addressId: string;
+  items: PriceItemInput[];
+  comboIds?: string[];
+  couponCode?: string;
+  loyaltyRewardId?: string;
+  /** Lo que el cliente vio en un paso previo del checkout. */
+  quotedDeliveryFeeCents?: number;
+}
+
+export interface AppliedDiscountDto {
+  origin: DiscountOrigin;
+  labelSnapshot: string;
+  amountCents: number;
+}
+
+export interface OrderQuoteDto {
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  discounts: AppliedDiscountDto[];
+  discountTotalCents: number;
+  totalCents: number;
+  couponRejectionReason: CouponRejectionReason | null;
+  quoteToken: string;
+  quoteExpiresAt: string; // ISO
+}
+
+/**
+ * Resultado compartido de cotizar un carrito: combos ya expandidos y a
+ * precio fijo, línea del premio (si vino `loyaltyRewardId`) ya sumada,
+ * envío ya resuelto por la regla de siempre, y el descuento competitivo
+ * (promo/cupón) ya evaluado. Lo devuelve `resolvePricing` (privado) y lo
+ * consume `quoteOrder` (Task 4); `createOrder` (Tasks 5/6) lo va a reusar
+ * para no reimplementar esta misma orquestación al crear el pedido de
+ * verdad.
+ */
+interface PricingResolution {
+  items: PricedItem[]; // con el precio de combo ya aplicado
+  comboNames: Array<string | null>; // alineado con items
+  rewardLineIndex: number | null;
+  /** `name` del premio, para el `labelSnapshot` del descuento `loyalty_reward`; null si no hay premio. */
+  rewardLabelSnapshot: string | null;
+  subtotalCents: number;
+  nonComboSubtotalCents: number;
+  deliveryFeeCents: number;
+  competitive: EvaluatedDiscount | null;
+  /**
+   * Monto exacto de la línea del premio (su `lineTotalCents` a precio de
+   * lista) — el diseño (sección "Los sellos") es explícito: el premio entra
+   * como una línea normal a precio de lista y el orquestador registra un
+   * descuento de ESE monto con origen `loyalty_reward`, para que el ítem
+   * termine neto $0 sin que `PricingService` necesite saber que la
+   * fidelidad existe. 0 si no hay premio. El canje de verdad (chequear
+   * saldo, descontar sellos, registrar el redemption) sigue siendo Task 6;
+   * esto es sólo plata, no escritura.
+   */
+  rewardDiscountCents: number;
+  couponRejectionReason: CouponRejectionReason | null;
+  /**
+   * Fila validada del premio (Task 6, vía `LoyaltyService.findRedeemableReward`)
+   * — null si no vino `loyaltyRewardId`. `createOrder` la reusa para el canje
+   * real (`LoyaltyService.redeem`), después de `insertItems`, sin volver a
+   * leer `loyalty_rewards` una segunda vez.
+   */
+  reward: RewardLineRow | null;
 }
 
 /** Fila de `orders` que lee `loadOrderDtos` (columnas snake_case). */
@@ -125,11 +213,14 @@ interface AddressForOrderRow {
 
 /**
  * Creación y lectura de pedidos. `createOrder` resuelve la dirección del
- * usuario, valida que el local esté abierto y tomando pedidos, cotiza con
- * `PricingService` (nunca confía en un precio mandado por el cliente),
- * valida el mínimo de compra, y si todo pasa, inserta el pedido completo
- * (pedido + ítems + mitades + modificadores + primera fila de historial +
- * pago) en una sola transacción.
+ * usuario, valida que el local esté abierto y tomando pedidos, cotiza vía
+ * `resolvePricing` (combos + premio + `PricingService`, nunca confía en un
+ * precio mandado por el cliente), valida el mínimo de compra, decide el
+ * descuento competitivo (fresco u honrado de una cotización previa, Task 5
+ * — ver `resolveCompetitiveDiscount`) y, si todo pasa, inserta el pedido
+ * completo (pedido + descuentos + ítems + mitades + modificadores +
+ * consumo de insumos + primera fila de historial + pago) en una sola
+ * transacción.
  *
  * Camino de Mercado Pago (Task 8): el pedido queda en `pending_payment` con
  * `expires_at` a 30 minutos, y la preferencia de Checkout Pro
@@ -179,6 +270,11 @@ export class OrdersService {
     private readonly orderEvents: OrderEventsService,
     private readonly gateway: OrdersGateway,
     private readonly inventoryService: InventoryService,
+    private readonly combosService: CombosService,
+    private readonly discountEvaluator: DiscountEvaluatorService,
+    private readonly quoteTokenService: QuoteTokenService,
+    private readonly orderDiscountsService: OrderDiscountsService,
+    private readonly loyaltyService: LoyaltyService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -220,30 +316,114 @@ export class OrdersService {
           );
         }
 
-        // Regla del envío ("si subió, lo absorbe el local; si bajó, el
-        // cliente paga menos"): se compara contra el fee ACTUAL de la zona
-        // (recién leído), no contra un snapshot — el cliente nunca paga más
-        // de lo que vio, pero sí puede pagar menos si el local lo bajó.
-        const zoneFeeCents = Number(address.delivery_fee_cents);
-        const deliveryFeeCents =
-          input.quotedDeliveryFeeCents === undefined
-            ? zoneFeeCents
-            : Math.min(input.quotedDeliveryFeeCents, zoneFeeCents);
+        // Task 5: el candado de `coupons` SIEMPRE antes de `resolvePricing`
+        // (que internamente evalúa el cupón sin lockearlo) cuando vino un
+        // `couponCode` — regla de orden de locks fijada por el plan: entre
+        // `coupons` y `users` (el lock de `users` es de Task 6, para los
+        // sellos), `coupons` va siempre primero. Si el código no matchea
+        // ninguna fila no hay nada que lockear ni que bloquee: el evaluador,
+        // más abajo, va a devolver `couponRejectionReason: 'not_found'`.
+        if (input.couponCode) {
+          await manager.query(
+            `select id from coupons where lower(code) = lower($1) for update`,
+            [input.couponCode],
+          );
+        }
 
-        const priced = await this.pricingService.priceOrder({
-          items: input.items,
-          deliveryFeeCents,
-        });
+        // Final review, Important 1: el candado de `users` para el canje de
+        // fidelidad (`lockUserForStamps`) se toma ACÁ, inmediatamente después
+        // del de `coupons` y ANTES de cualquier insert (`orders`,
+        // `coupon_redemptions`, `order_items`, etc.). No se puede retrasarlo
+        // hasta justo antes de `redeem` (como estaba antes): el insert en
+        // `orders` ya toma, vía la FK a `users`, un lock implícito `FOR KEY
+        // SHARE` sobre esa misma fila; si dos pedidos concurrentes del MISMO
+        // usuario canjean un premio, cada uno inserta su `orders` primero
+        // (tomando `FOR KEY SHARE`) y después pide `FOR UPDATE` — un
+        // deadlock clásico (Postgres aborta uno con `40P01`), no una mera
+        // espera. Tomarlo acá, antes de cualquier insert, es lo que evita
+        // que el `FOR UPDATE` de abajo choque con un `FOR KEY SHARE` que esta
+        // misma transacción ya haya tomado. El costo es sostener el lock un
+        // poco más de tiempo (incluye `resolvePricing`, los inserts, etc.) —
+        // ese costo es aceptado a propósito: la alternativa es el deadlock.
+        // Sólo se toma si vino `loyaltyRewardId` (si no, no hay canje y nada
+        // que proteger).
+        if (input.loyaltyRewardId) {
+          await this.loyaltyService.lockUserForStamps(manager, userId);
+        }
 
-        if (priced.subtotalCents < Number(settings.minOrderAmountCents)) {
+        // Task 5: `resolvePricing` reemplaza el llamado directo a
+        // `pricingService.priceOrder` que este método tenía antes — ya
+        // incluye los combos expandidos a precio fijo, la línea del premio
+        // (si vino `loyaltyRewardId`) y el descuento competitivo (promo/
+        // cupón) evaluado, todo dentro de esta misma transacción (`manager`).
+        const when = new Date();
+        const resolution = await this.resolvePricing(
+          userId,
+          input,
+          when,
+          manager,
+        );
+        const deliveryFeeCents = resolution.deliveryFeeCents;
+
+        if (resolution.subtotalCents < Number(settings.minOrderAmountCents)) {
           throw new BadRequestException(
             'El pedido no alcanza el mínimo de compra',
           );
         }
 
+        // Task 5: decide si el descuento competitivo fresco (promo/cupón) o
+        // el honrado de una cotización previa (`quote_honor`) es el que se
+        // aplica — ver el comentario de `resolveCompetitiveDiscount`.
+        const competitiveResolution = await this.resolveCompetitiveDiscount(
+          input,
+          userId,
+          resolution,
+          manager,
+        );
+
+        const discountsToApply: AppliedDiscount[] = [];
+        if (
+          competitiveResolution.discount &&
+          competitiveResolution.discount.amountCents > 0
+        ) {
+          discountsToApply.push(competitiveResolution.discount);
+        }
+        // El premio SIEMPRE se registra si se canjeó, sin importar si el
+        // competitivo salió del fresco o de un honrado de cotización (el
+        // premio nunca viaja en el token de cotización, ver el comentario de
+        // `QuoteTokenService`): se SUMA, nunca compite por el mismo cupo.
+        if (resolution.rewardLineIndex !== null) {
+          discountsToApply.push({
+            origin: DiscountOrigin.LOYALTY_REWARD,
+            sourceId: input.loyaltyRewardId ?? null,
+            labelSnapshot: resolution.rewardLabelSnapshot ?? '',
+            amountCents: resolution.rewardDiscountCents,
+          });
+        }
+
+        const discountTotalCents = discountsToApply.reduce(
+          (sum, discount) => sum + discount.amountCents,
+          0,
+        );
+        const totalCents =
+          resolution.subtotalCents + deliveryFeeCents - discountTotalCents;
+        // Defensa en profundidad (el tope de cada descuento contra
+        // `nonComboSubtotalCents`/`deliveryFeeCents`, en
+        // `DiscountEvaluatorService`/acá mismo para el honrado, ya garantiza
+        // matemáticamente que esto nunca pasa): `PricingService.priceOrder`
+        // ya no corre una segunda vez sobre el total final (ver el
+        // comentario de `resolvePricing`), así que este método es quien
+        // tiene que seguir validando el mismo invariante que antes protegía
+        // su propio llamado a `priceOrder`.
+        if (totalCents < 0) {
+          throw new BadRequestException(
+            'El total del pedido no puede ser negativo',
+          );
+        }
+
         let cashChangeForCents: number | null = null;
         if (!isMercadoPago && input.cashChangeForCents !== undefined) {
-          if (input.cashChangeForCents < priced.totalCents) {
+          if (input.cashChangeForCents < totalCents) {
             throw new BadRequestException(
               'El vuelto debe ser mayor o igual al total del pedido',
             );
@@ -279,8 +459,8 @@ export class OrdersService {
                user_id, address_id, address_formatted_snapshot, address_reference_snapshot,
                address_lat, address_lng, delivery_zone_id, eta_min_minutes, eta_max_minutes,
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
-               payment_method, idempotency_key, expires_at
-             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,${expiresAtSql})
+               payment_method, idempotency_key, quote_jti, expires_at
+             ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${expiresAtSql})
              returning id, created_at, expires_at`,
             [
               userId,
@@ -293,19 +473,62 @@ export class OrdersService {
               address.eta_min_minutes,
               address.eta_max_minutes,
               status,
-              priced.subtotalCents,
+              resolution.subtotalCents,
               deliveryFeeCents,
-              priced.discountTotalCents,
-              priced.totalCents,
+              discountTotalCents,
+              totalCents,
               input.paymentMethod,
               input.idempotencyKey,
+              competitiveResolution.quoteJti,
             ],
           );
 
-        await this.insertItems(manager, orderRow.id, priced.items);
+        // Task 5: registra lo que efectivamente se aplicó. Sólo cuando el
+        // ganador real (no el honrado) tiene `origin = 'coupon'` se consume
+        // el uso — un honrado nunca consume, porque ni la promo ni el cupón
+        // estuvieron realmente vigentes en este pedido (ver el comentario de
+        // `resolveCompetitiveDiscount`).
+        await this.orderDiscountsService.insertForOrder(
+          manager,
+          orderRow.id,
+          discountsToApply,
+        );
+        if (competitiveResolution.consumeCoupon) {
+          await manager.query(
+            `insert into coupon_redemptions (coupon_id, user_id, order_id)
+             values ($1, $2, $3)`,
+            [competitiveResolution.discount!.sourceId, userId, orderRow.id],
+          );
+        }
+
+        await this.insertItems(
+          manager,
+          orderRow.id,
+          resolution.items,
+          resolution.comboNames,
+        );
+
+        // Task 6: el canje del premio de fidelidad, sólo si se pidió uno
+        // (`resolution.rewardLineIndex !== null` ⇔ vino `loyaltyRewardId` y
+        // `resolvePricing` ya lo validó vía `LoyaltyService.findRedeemableReward`).
+        // Va DESPUÉS de `insertItems` porque `redeem` necesita `orderRow.id`
+        // para `loyalty_redemptions.order_id` — nunca antes. El candado de
+        // `users` (`lockUserForStamps`) ya se tomó mucho más arriba, justo
+        // después del de `coupons` y antes de cualquier insert (ver el
+        // comentario ahí — Final review, Important 1): acá sólo falta el
+        // chequeo de saldo y el canje en sí, protegidos por ese lock que ya
+        // está en pie.
+        if (resolution.rewardLineIndex !== null) {
+          await this.loyaltyService.redeem(
+            manager,
+            userId,
+            orderRow.id,
+            resolution.reward!,
+          );
+        }
 
         // Task 2 (stock por receta): se congela el consumo de insumos AHORA,
-        // dentro de la misma transacción, con los ids que `priced.items`
+        // dentro de la misma transacción, con los ids que `resolution.items`
         // todavía tiene — `order_items`/`order_item_halves` (recién
         // insertados arriba) sólo guardan nombres, nunca ids de catálogo, así
         // que ésta es la única oportunidad de resolver la receta de este
@@ -313,7 +536,7 @@ export class OrdersService {
         await this.inventoryService.freezeConsumption(
           manager,
           orderRow.id,
-          priced.items,
+          resolution.items,
         );
 
         await manager.query(
@@ -329,7 +552,7 @@ export class OrdersService {
             orderRow.id,
             input.paymentMethod,
             PaymentStatus.PENDING,
-            priced.totalCents,
+            totalCents,
             cashChangeForCents,
             input.idempotencyKey,
           ],
@@ -344,7 +567,7 @@ export class OrdersService {
           try {
             preference = await this.mercadoPago.createPreference({
               orderId: orderRow.id,
-              totalCents: priced.totalCents,
+              totalCents,
               description: `Pedido ${orderRow.id}`,
               // Final review, Critical 2: el link de pago vence en el MISMO
               // instante que el pedido (el `expires_at` que Postgres acaba
@@ -371,17 +594,22 @@ export class OrdersService {
           status,
           paymentMethod: input.paymentMethod,
           paymentStatus: PaymentStatus.PENDING,
-          subtotalCents: priced.subtotalCents,
-          deliveryFeeCents: priced.deliveryFeeCents,
-          discountTotalCents: priced.discountTotalCents,
-          totalCents: priced.totalCents,
+          subtotalCents: resolution.subtotalCents,
+          deliveryFeeCents,
+          discountTotalCents,
+          totalCents,
           etaMinMinutes: address.eta_min_minutes,
           etaMaxMinutes: address.eta_max_minutes,
           address: {
             formattedAddress: address.formatted_address,
             referenceNote: address.reference_note,
           },
-          items: priced.items,
+          items: resolution.items,
+          discounts: discountsToApply.map((discount) => ({
+            origin: discount.origin,
+            labelSnapshot: discount.labelSnapshot,
+            amountCents: discount.amountCents,
+          })),
           createdAt: orderRow.created_at.toISOString(),
           ...(checkoutUrl !== undefined ? { checkoutUrl } : {}),
         };
@@ -423,6 +651,359 @@ export class OrdersService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Cotización firmada (Task 4): el mismo motor de precios que `createOrder`
+   * usaría, pero de sólo lectura — nunca abre transacción, nunca escribe
+   * nada (ni `coupon_redemptions`, ni `loyalty_stamp_events`, ni
+   * `order_discounts`). Devuelve el desglose completo del carrito más un
+   * token HMAC (`QuoteTokenService.sign`) que lleva el descuento competitivo
+   * (promo/cupón) vigente en este instante junto con la huella del carrito,
+   * para que `createOrder` (Tasks 5/6) pueda honrarlo si el cliente vuelve a
+   * pedir con el mismo carrito antes de que venza (decisión 7, "nunca peor
+   * que lo cotizado") — el premio de fidelidad NUNCA viaja en ese token (ver
+   * el comentario de `QuoteTokenService`).
+   */
+  async quoteOrder(
+    userId: string,
+    input: QuoteOrderInput,
+  ): Promise<OrderQuoteDto> {
+    const when = new Date();
+    const resolution = await this.resolvePricing(userId, input, when);
+
+    const discounts: AppliedDiscountDto[] = [];
+    if (resolution.competitive) {
+      discounts.push({
+        origin: resolution.competitive.origin,
+        labelSnapshot: resolution.competitive.labelSnapshot,
+        amountCents: resolution.competitive.amountCents,
+      });
+    }
+    // El premio no compite por el cupo único de descuento (ese cupo es
+    // entre promo y cupón, ver el comentario de la clase): se SUMA, nunca
+    // reemplaza al competitivo.
+    if (resolution.rewardLineIndex !== null) {
+      discounts.push({
+        origin: DiscountOrigin.LOYALTY_REWARD,
+        labelSnapshot: resolution.rewardLabelSnapshot ?? '',
+        amountCents: resolution.rewardDiscountCents,
+      });
+    }
+
+    const discountTotalCents =
+      (resolution.competitive?.amountCents ?? 0) +
+      resolution.rewardDiscountCents;
+    const totalCents =
+      resolution.subtotalCents + resolution.deliveryFeeCents - discountTotalCents;
+
+    const fingerprint = this.quoteTokenService.fingerprint({
+      addressId: input.addressId,
+      items: input.items,
+      comboIds: input.comboIds ?? [],
+      couponCode: input.couponCode ?? null,
+      loyaltyRewardId: input.loyaltyRewardId ?? null,
+    });
+    const { token, expiresAt } = this.quoteTokenService.sign({
+      userId,
+      fingerprint,
+      competitiveDiscountCents: resolution.competitive?.amountCents ?? 0,
+    });
+
+    return {
+      subtotalCents: resolution.subtotalCents,
+      deliveryFeeCents: resolution.deliveryFeeCents,
+      discounts,
+      discountTotalCents,
+      totalCents,
+      couponRejectionReason: resolution.couponRejectionReason,
+      quoteToken: token,
+      quoteExpiresAt: expiresAt.toISOString(),
+    };
+  }
+
+  /**
+   * Orquesta la cotización de un carrito, en este orden (fijado por el
+   * diseño de Task 4): (1) resuelve dirección + envío con la MISMA regla que
+   * `createOrder` (`Math.min(quotedDeliveryFeeCents, zoneFeeCents)`, ver
+   * `resolveAddress` arriba); (2) expande combos a líneas reales
+   * (`CombosService.expandCombos`); (3) si vino `loyaltyRewardId`, lee la
+   * fila de `loyalty_rewards` inline (el canje — descontar sellos, registrar
+   * el redemption — es Task 6; acá sólo se arma la línea de precio) y la
+   * agrega a los ítems; (4) cotiza TODO junto
+   * (`[...items del cliente, ...líneas de combo, línea del premio]`) con
+   * `PricingService.priceOrder`, usando el envío ya resuelto; (5) aplica
+   * `CombosService.applyFixedPrice` por combo, sólo sobre el tramo de
+   * `priced.items` que le corresponde a ESE combo (nunca sobre las líneas
+   * propias del cliente ni sobre la del premio); (6) recalcula
+   * `subtotalCents`/`nonComboSubtotalCents` — este último excluye tanto las
+   * líneas de combo COMO la línea del premio, no sólo las de combo; (7) le
+   * pide el descuento competitivo a `DiscountEvaluatorService`.
+   *
+   * `manager` es opcional a propósito: `quoteOrder` (Task 4) no abre
+   * transacción y lo deja `undefined` (las lecturas caen en
+   * `this.dataSource.manager`, no transaccional); `createOrder` (Tasks 5/6)
+   * va a pasar el `manager` de su propia transacción para que estas mismas
+   * lecturas (dirección, zona, premio) corran dentro de ella.
+   */
+  private async resolvePricing(
+    userId: string,
+    input: QuoteOrderInput,
+    when: Date,
+    manager?: EntityManager,
+  ): Promise<PricingResolution> {
+    const runner = manager ?? this.dataSource.manager;
+
+    const address = await this.resolveAddress(runner, input.addressId, userId);
+    const zoneFeeCents = Number(address.delivery_fee_cents);
+    const deliveryFeeCents =
+      input.quotedDeliveryFeeCents === undefined
+        ? zoneFeeCents
+        : Math.min(input.quotedDeliveryFeeCents, zoneFeeCents);
+
+    const comboIds = input.comboIds ?? [];
+    const expanded = await this.combosService.expandCombos(comboIds);
+
+    let rewardLine: PriceItemInput | null = null;
+    let rewardLabelSnapshot: string | null = null;
+    let reward: RewardLineRow | null = null;
+    if (input.loyaltyRewardId) {
+      // Task 6: la validación (activo, producto/tamaño/masa completos) vive
+      // ahora sólo en `LoyaltyService.findRedeemableReward` — ya no hay una
+      // segunda copia inline acá.
+      reward = await this.loyaltyService.findRedeemableReward(
+        input.loyaltyRewardId,
+        manager,
+      );
+      rewardLine = {
+        sizeId: reward.sizeId,
+        crustId: reward.crustId,
+        quantity: 1,
+        halves: [{ productId: reward.productId }],
+      };
+      rewardLabelSnapshot = reward.name;
+    }
+
+    const clientItemCount = input.items.length;
+    const priced = await this.pricingService.priceOrder({
+      items: [
+        ...input.items,
+        ...expanded.items,
+        ...(rewardLine ? [rewardLine] : []),
+      ],
+      deliveryFeeCents,
+    });
+
+    // Tramo propio del cliente: se copia tal cual, `applyFixedPrice` nunca
+    // se aplica sobre estas líneas.
+    const items: PricedItem[] = priced.items.slice(0, clientItemCount);
+    const comboNames: Array<string | null> = new Array(clientItemCount).fill(
+      null,
+    );
+
+    let offset = clientItemCount;
+    for (let i = 0; i < comboIds.length; i++) {
+      const lineCount = expanded.lineCountByCombo[i];
+      const comboLineStart = offset - clientItemCount;
+      const slice = priced.items.slice(offset, offset + lineCount);
+      const adjusted = this.combosService.applyFixedPrice(
+        slice,
+        expanded.fixedPriceByCombo[i],
+      );
+      items.push(...adjusted);
+      for (const line of expanded.items.slice(
+        comboLineStart,
+        comboLineStart + lineCount,
+      )) {
+        comboNames.push(line.comboNameSnapshot);
+      }
+      offset += lineCount;
+    }
+
+    let rewardLineIndex: number | null = null;
+    if (rewardLine) {
+      rewardLineIndex = items.length;
+      items.push(priced.items[offset]);
+      comboNames.push(null);
+    }
+
+    const subtotalCents = items.reduce(
+      (sum, item) => sum + item.lineTotalCents,
+      0,
+    );
+    const nonComboSubtotalCents = items
+      .slice(0, clientItemCount)
+      .reduce((sum, item) => sum + item.lineTotalCents, 0);
+
+    // El premio entra como una línea normal a precio de lista (arriba) y
+    // ACÁ se registra el descuento de exactamente ese monto (ver el
+    // comentario de `PricingResolution.rewardDiscountCents`): nunca más,
+    // nunca menos, para que el ítem termine neto $0. El canje de VERDAD
+    // (chequear saldo, descontar sellos, registrar el redemption) sigue
+    // siendo Task 6 — esto es sólo la plata de la cotización.
+    const rewardDiscountCents =
+      rewardLineIndex !== null ? items[rewardLineIndex].lineTotalCents : 0;
+
+    const evaluation = await this.discountEvaluator.evaluate({
+      userId,
+      subtotalCents,
+      nonComboSubtotalCents,
+      deliveryFeeCents,
+      when,
+      couponCode: input.couponCode,
+      manager,
+    });
+
+    return {
+      items,
+      comboNames,
+      rewardLineIndex,
+      rewardLabelSnapshot,
+      subtotalCents,
+      nonComboSubtotalCents,
+      deliveryFeeCents,
+      competitive: evaluation.winner,
+      rewardDiscountCents,
+      couponRejectionReason: evaluation.couponRejectionReason,
+      reward,
+    };
+  }
+
+  /**
+   * Decide, para el descuento competitivo (promo/cupón — el premio nunca
+   * pasa por acá, ver `createOrder`), si se aplica el fresco (lo que
+   * `resolvePricing` acaba de evaluar) o el honrado de una cotización
+   * previa (`origin: quote_honor`, "nunca peor que lo cotizado", decisión 7
+   * del design doc de marketing).
+   *
+   * Un `quoteToken` sólo se honra si TODO lo siguiente se cumple:
+   * - Vino en el request.
+   * - `QuoteTokenService.verify` lo acepta (firma íntegra, no vencido).
+   * - `payload.userId` es el mismo usuario autenticado (nunca el de otro).
+   * - `payload.fingerprint` matchea la huella del carrito REAL de este
+   *   request (mismos campos que `quoteOrder` usa para firmar) — un token
+   *   de otro carrito (otra cantidad, otro cupón, etc.) se ignora.
+   * - `payload.competitiveDiscountCents` (lo cotizado) es ESTRICTAMENTE
+   *   mayor que `resolution.competitive?.amountCents ?? 0` (lo fresco):
+   *   con empate o fresco mejor, gana el fresco.
+   *
+   * Cualquier otro caso (sin token, firma rota, vencido, de otro usuario,
+   * de otro carrito, o fresco mayor o igual) cae exactamente en el mismo
+   * camino que "nunca hubo token": se aplica el fresco tal cual. Nunca
+   * tira: un token inválido nunca rompe la creación del pedido.
+   *
+   * El monto honrado se tapa con `nonComboSubtotalCents + deliveryFeeCents`
+   * del carrito FRESCO (no con lo que valía al cotizar): si el carrito
+   * cambió entre cotizar y pedir, el honrado no puede superar lo que ese
+   * carrito nuevo admite, mismo criterio de tope que
+   * `DiscountEvaluatorService` aplica al fresco.
+   *
+   * `consumeCoupon` sale en `true` únicamente cuando el ganador real (no un
+   * honrado) tiene `origin = coupon`: ni la promo ni el cupón estuvieron
+   * realmente vigentes en un honrado, así que no corresponde consumir nada.
+   *
+   * Final review, Important (producto ya aprobó la decisión, y luego pidió
+   * explícitamente cerrar el residual por completo — ver abajo): el `jti`
+   * del token se marca "gastado" (`quote_jti` del pedido que se está
+   * creando) apenas `matchesCart` es `true` Y ese `jti` todavía no es el
+   * `quote_jti` de ningún pedido existente — ANTES de comparar montos, sin
+   * importar si después gana el fresco o el honrado. La semántica no es
+   * "este descuento ya se honró", es "esta cotización ya se presentó en un
+   * pedido real" — eso es lo que de verdad hace al token single-use: si no
+   * se marcara también cuando gana el fresco (p. ej. la primera vez que se
+   * usa un cupón `usage_limit_per_user = 1`, donde el fresco empata y gana
+   * por la regla de arriba), ese mismo `jti` quedaría libre para ganar un
+   * honrado legítimo una vez más en un pedido posterior — exactamente el
+   * residual de un solo replay extra que la primera versión de este fix
+   * dejaba pasar, y que el producto pidió cerrar del todo.
+   *
+   * Si `matchesCart` es `false` (sin token, firma rota, vencido, de otro
+   * usuario o de otro carrito) no se marca nada: no hay cotización real que
+   * gastar. Si `matchesCart` es `true` pero el `jti` ya es el `quote_jti` de
+   * otro pedido, tampoco se vuelve a marcar (ya está gastado) y el honrado
+   * cae al fresco, exactamente como "nunca hubo token" — nunca tira, nunca
+   * rompe el checkout. El chequeo corre DENTRO de la misma transacción que
+   * el insert de `orders` (mismo `manager`), igual que el resto de las
+   * validaciones de esta transacción (coupons, stock, etc.) — el índice
+   * único parcial `UQ_orders_quote_jti` es el respaldo a nivel base para
+   * esta misma regla, por si algún camino futuro llega a decidir honrar sin
+   * pasar por este chequeo.
+   */
+  private async resolveCompetitiveDiscount(
+    input: CreateOrderInput,
+    userId: string,
+    resolution: PricingResolution,
+    manager: EntityManager,
+  ): Promise<{
+    discount: AppliedDiscount | null;
+    consumeCoupon: boolean;
+    quoteJti: string | null;
+  }> {
+    const freshAmount = resolution.competitive?.amountCents ?? 0;
+    // `jti` a persistir en `orders.quote_jti` de ESTE pedido — null salvo
+    // que la cotización presentada matchee el carrito y todavía no se haya
+    // gastado (ver el comentario de arriba: se marca apenas se usa, no sólo
+    // cuando gana el honrado).
+    let usedQuoteJti: string | null = null;
+
+    if (input.quoteToken) {
+      const payload = this.quoteTokenService.verify(input.quoteToken);
+      const matchesCart =
+        payload !== null &&
+        payload.userId === userId &&
+        payload.fingerprint ===
+          this.quoteTokenService.fingerprint({
+            addressId: input.addressId,
+            items: input.items,
+            comboIds: input.comboIds ?? [],
+            couponCode: input.couponCode ?? null,
+            loyaltyRewardId: input.loyaltyRewardId ?? null,
+          });
+
+      if (matchesCart) {
+        const alreadyUsedRows: Array<{ exists: boolean }> =
+          await manager.query(
+            `select exists(select 1 from orders where quote_jti = $1) as exists`,
+            [payload!.jti],
+          );
+        const alreadyUsed = alreadyUsedRows[0]?.exists === true;
+
+        if (!alreadyUsed) {
+          usedQuoteJti = payload!.jti;
+
+          if (payload!.competitiveDiscountCents > freshAmount) {
+            const amountCents = Math.min(
+              payload!.competitiveDiscountCents,
+              resolution.nonComboSubtotalCents + resolution.deliveryFeeCents,
+            );
+            return {
+              discount: {
+                origin: DiscountOrigin.QUOTE_HONOR,
+                sourceId: null,
+                labelSnapshot: 'Cotización respetada',
+                amountCents,
+              },
+              consumeCoupon: false,
+              quoteJti: usedQuoteJti,
+            };
+          }
+        }
+      }
+    }
+
+    if (!resolution.competitive) {
+      return { discount: null, consumeCoupon: false, quoteJti: usedQuoteJti };
+    }
+    return {
+      discount: {
+        origin: resolution.competitive.origin,
+        sourceId: resolution.competitive.sourceId,
+        labelSnapshot: resolution.competitive.labelSnapshot,
+        amountCents: resolution.competitive.amountCents,
+      },
+      consumeCoupon: resolution.competitive.origin === DiscountOrigin.COUPON,
+      quoteJti: usedQuoteJti,
+    };
   }
 
   /**
@@ -646,6 +1227,25 @@ export class OrdersService {
     to: OrderStatus,
     changedBy: string | null,
   ): Promise<void> {
+    // Task 7: devuelve el cupón y los sellos de un pedido que muere SIN
+    // completar la venta — los tres estados terminales que no son
+    // `delivered` (ver `ORDER_STATUS_TRANSITIONS`: ninguno tiene salida).
+    // Corre ANTES de escribir el nuevo estado, en el mismo `manager`, así
+    // que si cualquiera de las dos liberaciones tira, hace rollback de la
+    // transición entera también — nunca un pedido que queda `cancelled`
+    // con el cupón o los sellos todavía "gastados". `order_discounts` no
+    // se toca acá a propósito (ver el comentario de
+    // `OrderDiscountsService.releaseCouponForOrder`): un pedido muerto no
+    // es una venta.
+    if (
+      to === OrderStatus.CANCELLED ||
+      to === OrderStatus.REJECTED ||
+      to === OrderStatus.EXPIRED
+    ) {
+      await this.orderDiscountsService.releaseCouponForOrder(manager, orderId);
+      await this.loyaltyService.releaseForOrder(manager, orderId);
+    }
+
     await manager.query(`update orders set status = $1 where id = $2`, [
       to,
       orderId,
@@ -655,6 +1255,21 @@ export class OrdersService {
        values ($1, $2, $3)`,
       [orderId, to, changedBy],
     );
+
+    // Task 6: otorga el sello (+1) cuando el pedido llega a `delivered`, en
+    // la MISMA transacción, con la fila de `orders` ya lockeada por
+    // `lockForTransition` — `delivered` no tiene transiciones de salida (ver
+    // `ORDER_STATUS_TRANSITIONS`), así que un pedido nunca vuelve a pasar
+    // por acá y no puede duplicar el sello. `user_id` no es parámetro de
+    // este método: se lee acá con un `select` propio dentro del mismo
+    // `manager`.
+    if (to === OrderStatus.DELIVERED) {
+      const [row]: Array<{ user_id: string }> = await manager.query(
+        `select user_id from orders where id = $1`,
+        [orderId],
+      );
+      await this.loyaltyService.grantForDelivered(manager, orderId, row.user_id);
+    }
   }
 
   /**
@@ -927,16 +1542,25 @@ export class OrdersService {
     };
   }
 
-  /** Inserta `order_items` + `order_item_halves` + `order_item_modifiers` desde el output de `PricingService`. */
+  /**
+   * Inserta `order_items` + `order_item_halves` + `order_item_modifiers`
+   * desde el output de `PricingService`/`resolvePricing`. `comboNames`
+   * (Task 5) viene alineado posición a posición con `items` — `null` para
+   * un ítem propio del cliente, el nombre congelado del combo para una
+   * línea que vino de `CombosService.expandCombos` — y se escribe tal cual
+   * en `order_items.combo_name_snapshot`.
+   */
   private async insertItems(
     manager: EntityManager,
     orderId: string,
     items: PricedItem[],
+    comboNames: Array<string | null>,
   ): Promise<void> {
-    for (const item of items) {
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
       const [itemRow]: Array<{ id: string }> = await manager.query(
-        `insert into order_items (order_id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity)
-         values ($1, $2, $3, $4, $5)
+        `insert into order_items (order_id, size_name_snapshot, crust_name_snapshot, unit_price_snapshot_cents, quantity, combo_name_snapshot)
+         values ($1, $2, $3, $4, $5, $6)
          returning id`,
         [
           orderId,
@@ -944,6 +1568,7 @@ export class OrdersService {
           item.crustNameSnapshot,
           item.unitPriceCents,
           item.quantity,
+          comboNames[i] ?? null,
         ],
       );
 
@@ -1170,6 +1795,31 @@ export class OrdersService {
       itemsByOrder.set(row.order_id, list);
     }
 
+    // Task 5: `discounts` (aditivo a `OrderDto`) sale de `order_discounts`,
+    // nunca se reconstruye desde `discount_total_cents` — distintos
+    // orígenes (promo/cupón/honrado + premio) pueden sumar ese mismo total
+    // de más de una forma, así que hace falta la fila real de cada uno.
+    const discountRows: Array<{
+      order_id: string;
+      origin: DiscountOrigin;
+      label_snapshot: string;
+      amount_cents: number;
+    }> = await this.dataSource.query(
+      `select order_id, origin, label_snapshot, amount_cents
+       from order_discounts where order_id = any($1) order by created_at asc`,
+      [foundOrderIds],
+    );
+    const discountsByOrder = new Map<string, AppliedDiscountDto[]>();
+    for (const row of discountRows) {
+      const list = discountsByOrder.get(row.order_id) ?? [];
+      list.push({
+        origin: row.origin,
+        labelSnapshot: row.label_snapshot,
+        amountCents: Number(row.amount_cents),
+      });
+      discountsByOrder.set(row.order_id, list);
+    }
+
     for (const orderRow of orderRows) {
       result.set(
         orderRow.id,
@@ -1177,6 +1827,7 @@ export class OrdersService {
           orderRow,
           paymentByOrder.get(orderRow.id),
           itemsByOrder.get(orderRow.id) ?? [],
+          discountsByOrder.get(orderRow.id) ?? [],
         ),
       );
     }
@@ -1187,6 +1838,7 @@ export class OrdersService {
     orderRow: OrderSnapshotRow,
     paymentRow: { status: PaymentStatus; checkout_url: string | null } | undefined,
     items: PricedItem[],
+    discounts: AppliedDiscountDto[],
   ): OrderDto & { userId: string; riderId: string | null } {
     return {
       id: orderRow.id,
@@ -1206,6 +1858,7 @@ export class OrdersService {
         referenceNote: orderRow.address_reference_snapshot,
       },
       items,
+      discounts,
       createdAt: orderRow.created_at.toISOString(),
       // Final review, Important 3: el link guardado al crear el pedido,
       // sólo mientras todavía hay algo que pagar (`pending_payment`). Una

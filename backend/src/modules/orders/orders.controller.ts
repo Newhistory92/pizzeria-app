@@ -12,7 +12,13 @@ import {
 import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { PriceHalfInput, PriceItemInput } from '../pricing/pricing.service';
 import { PaymentMethod } from './entities/order.entity';
-import { CreateOrderInput, OrderDto, OrdersService } from './orders.service';
+import {
+  CreateOrderInput,
+  OrderDto,
+  OrderQuoteDto,
+  OrdersService,
+  QuoteOrderInput,
+} from './orders.service';
 
 interface CreateOrderRequestHalf {
   productId?: unknown;
@@ -34,6 +40,19 @@ interface CreateOrderRequestBody {
   cashChangeForCents?: unknown;
   quotedDeliveryFeeCents?: unknown;
   items?: unknown;
+  comboIds?: unknown;
+  couponCode?: unknown;
+  loyaltyRewardId?: unknown;
+  quoteToken?: unknown;
+}
+
+interface QuoteOrderRequestBody {
+  addressId?: unknown;
+  items?: unknown;
+  comboIds?: unknown;
+  couponCode?: unknown;
+  loyaltyRewardId?: unknown;
+  quotedDeliveryFeeCents?: unknown;
 }
 
 interface RateOrderRequestBody {
@@ -67,6 +86,21 @@ export class OrdersController {
   ): Promise<OrderDto> {
     const input = this.parseCreateOrderInput(body);
     return this.ordersService.createOrder(request.user.sub, input);
+  }
+
+  /**
+   * Cotización firmada (Task 4): sólo lectura, nunca escribe nada. Cualquier
+   * usuario autenticado puede cotizar (sin `@Roles(...)`), mismo patrón que
+   * `create`: `userId` sale siempre de `request.user.sub`, nunca del body.
+   */
+  @Post('quote')
+  @HttpCode(200)
+  async quote(
+    @Body() body: QuoteOrderRequestBody,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<OrderQuoteDto> {
+    const input = this.parseQuoteOrderInput(body);
+    return this.ordersService.quoteOrder(request.user.sub, input);
   }
 
   /**
@@ -131,7 +165,14 @@ export class OrdersController {
     );
     const addressId = this.assertNonEmptyString(body.addressId, 'addressId');
     const paymentMethod = this.assertPaymentMethod(body.paymentMethod);
-    const items = this.assertItems(body.items);
+    // Final review, Important 2: `items` sólo tiene que ser no vacío cuando
+    // no hay ningún combo — un carrito "sólo combo" (`items: []` +
+    // `comboIds` con al menos uno) es un pedido válido, igual que ya lo era
+    // una cotización válida en `parseQuoteOrderInput`/`POST /orders/quote`
+    // (ver el comentario de `assertItems`, más abajo, que documenta esta
+    // misma regla).
+    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    const items = this.assertItems(body.items, comboIds);
 
     const cashChangeForCents =
       body.cashChangeForCents === undefined
@@ -146,6 +187,23 @@ export class OrdersController {
             'quotedDeliveryFeeCents',
           );
 
+    // Task 5: los tres campos nuevos de descuentos/premio/cotización — todos
+    // opcionales, mismo patrón de validación que `parseQuoteOrderInput` (más
+    // abajo) para los mismos campos. `comboIds` ya se parseó arriba (hace
+    // falta antes, para `assertItems`).
+    const couponCode =
+      body.couponCode === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.couponCode, 'couponCode');
+    const loyaltyRewardId =
+      body.loyaltyRewardId === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.loyaltyRewardId, 'loyaltyRewardId');
+    const quoteToken =
+      body.quoteToken === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.quoteToken, 'quoteToken');
+
     return {
       idempotencyKey,
       addressId,
@@ -153,6 +211,40 @@ export class OrdersController {
       cashChangeForCents,
       quotedDeliveryFeeCents,
       items,
+      comboIds,
+      couponCode,
+      loyaltyRewardId,
+      quoteToken,
+    };
+  }
+
+  private parseQuoteOrderInput(body: QuoteOrderRequestBody): QuoteOrderInput {
+    const addressId = this.assertNonEmptyString(body.addressId, 'addressId');
+    const items = this.parseItemsArray(body.items);
+    const comboIds = this.assertOptionalStringArray(body.comboIds, 'comboIds');
+    const couponCode =
+      body.couponCode === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.couponCode, 'couponCode');
+    const loyaltyRewardId =
+      body.loyaltyRewardId === undefined
+        ? undefined
+        : this.assertNonEmptyString(body.loyaltyRewardId, 'loyaltyRewardId');
+    const quotedDeliveryFeeCents =
+      body.quotedDeliveryFeeCents === undefined
+        ? undefined
+        : this.assertCents(
+            body.quotedDeliveryFeeCents,
+            'quotedDeliveryFeeCents',
+          );
+
+    return {
+      addressId,
+      items,
+      comboIds,
+      couponCode,
+      loyaltyRewardId,
+      quotedDeliveryFeeCents,
     };
   }
 
@@ -165,9 +257,33 @@ export class OrdersController {
     return value;
   }
 
-  private assertItems(value: unknown): PriceItemInput[] {
-    if (!Array.isArray(value) || value.length === 0) {
-      throw new BadRequestException('items debe ser un array no vacío');
+  /**
+   * `create` exige al menos un ítem O al menos un combo — no se puede pedir
+   * un carrito totalmente vacío, pero un carrito "sólo combo" (`items: []`
+   * + `comboIds` con al menos uno) es un pedido válido: `POST /orders/quote`
+   * ya lo permite como "una cotización válida" (ver `parseQuoteOrderInput`,
+   * que reusa `parseItemsArray` sin este chequeo), y antes de este fix
+   * `create` lo rechazaba igual, aunque la cotización previa lo hubiera
+   * aceptado (Final review, Important 2). `comboIds` no cambia su propia
+   * validación (sigue siendo `assertOptionalStringArray`), sólo se usa acá
+   * para decidir si `items` puede estar vacío.
+   */
+  private assertItems(
+    value: unknown,
+    comboIds: string[] | undefined,
+  ): PriceItemInput[] {
+    const items = this.parseItemsArray(value);
+    if (items.length === 0 && (comboIds?.length ?? 0) === 0) {
+      throw new BadRequestException(
+        'items debe ser un array no vacío (o incluir al menos un comboId)',
+      );
+    }
+    return items;
+  }
+
+  private parseItemsArray(value: unknown): PriceItemInput[] {
+    if (!Array.isArray(value)) {
+      throw new BadRequestException('items debe ser un array');
     }
     return value.map((item, idx) => this.assertItem(item, idx));
   }

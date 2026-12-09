@@ -10,7 +10,12 @@ import { User } from '../../auth/entities/user.entity';
 import { Order } from '../../orders/entities/order.entity';
 import { LoyaltyReward } from './loyalty-reward.entity';
 
-/** Canje de un premio de fidelidad por un usuario. `order_id` es nulo si el canje no va atado a un pedido. */
+/**
+ * Canje de un premio de fidelidad por un usuario. `order_id` es nulo si el
+ * canje no va atado a un pedido. `released_at` es nulo mientras el canje
+ * sigue vigente; se completa cuando el pedido que lo consumió se cancela o
+ * rechaza, para liberar el premio sin borrar el historial.
+ */
 @Entity('loyalty_redemptions')
 export class LoyaltyRedemption {
   @PrimaryGeneratedColumn('uuid')
@@ -39,4 +44,7 @@ export class LoyaltyRedemption {
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
+
+  @Column({ name: 'released_at', type: 'timestamptz', nullable: true })
+  releasedAt: Date | null;
 }

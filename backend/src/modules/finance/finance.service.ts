@@ -10,6 +10,7 @@ import {
   resolveWindow,
 } from './business-day';
 import { ExpenseCategory } from './expense-categories';
+import type { DiscountOrigin } from '../promotions/entities/order-discount.entity';
 
 export interface SalesLine {
   subtotalCents: number;
@@ -24,6 +25,17 @@ export interface ExpenseByCategory {
   amountCents: number;
 }
 
+/**
+ * Task 9: descuentos del período agrupados por causa. Informativo: el monto ya
+ * está dentro de `orders.total_cents`, así que no entra al margen por separado.
+ * Su suma es igual a `ventas.discountTotalCents` del mismo período.
+ */
+export interface DiscountByCause {
+  origin: DiscountOrigin;
+  labelSnapshot: string;
+  amountCents: number;
+}
+
 export interface FinanceReportLines {
   ventas: SalesLine;
   comisionCents: number;
@@ -35,6 +47,7 @@ export interface FinanceReportLines {
   mermaCents: number;
   gastosCents: number;
   gastosPorCategoria: ExpenseByCategory[];
+  descuentosPorCausa: DiscountByCause[];
   comprasCents: number; // informativo, fuera del margen
   margenCents: number;
 }
@@ -167,6 +180,7 @@ export class FinanceService {
       pedidosSinConsumo,
       gastosCents,
       gastosPorCategoria,
+      descuentosPorCausa,
     ] = await Promise.all([
       this.ventasLine(start, end),
       this.comisionLine(start, end),
@@ -177,6 +191,7 @@ export class FinanceService {
       this.pedidosSinConsumoLine(start, end),
       this.gastosLine(window.from, window.to),
       this.gastosPorCategoriaLine(window.from, window.to),
+      this.descuentosPorCausaLine(start, end),
     ]);
 
     // Regla 7: literal — reembolsos y compras NO entran acá, a propósito.
@@ -198,6 +213,7 @@ export class FinanceService {
       mermaCents: mermaCompra.mermaCents,
       gastosCents,
       gastosPorCategoria,
+      descuentosPorCausa,
       comprasCents: mermaCompra.comprasCents,
       margenCents,
     };
@@ -424,6 +440,38 @@ export class FinanceService {
       );
     return rows.map((row) => ({
       category: row.category,
+      amountCents: Number(row.amount_cents),
+    }));
+  }
+
+  /**
+   * Task 9: desglose de `order_discounts` por (origen, etiqueta) para los
+   * pedidos-venta de la ventana. Mismo criterio de fecha y estado que
+   * `ventasLine`, así que `Σ amountCents === ventas.discountTotalCents`. No
+   * toca `margenCents`: el descuento ya está dentro de `orders.total_cents`.
+   */
+  private async descuentosPorCausaLine(
+    start: Date,
+    end: Date,
+  ): Promise<DiscountByCause[]> {
+    const rows: Array<{
+      origin: DiscountOrigin;
+      label_snapshot: string;
+      amount_cents: string;
+    }> = await this.dataSource.query(
+      `select od.origin, od.label_snapshot,
+              coalesce(round(sum(od.amount_cents)::numeric), 0)::bigint as amount_cents
+         from order_discounts od
+         join orders o on o.id = od.order_id
+        where o.created_at >= $1 and o.created_at < $2
+          and o.status in ${SALE_STATUSES_SQL}
+        group by od.origin, od.label_snapshot
+        order by amount_cents desc, od.label_snapshot asc`,
+      [start, end],
+    );
+    return rows.map((row) => ({
+      origin: row.origin,
+      labelSnapshot: row.label_snapshot,
       amountCents: Number(row.amount_cents),
     }));
   }

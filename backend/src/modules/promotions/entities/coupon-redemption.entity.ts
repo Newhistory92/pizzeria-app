@@ -10,7 +10,12 @@ import { User } from '../../auth/entities/user.entity';
 import { Order } from '../../orders/entities/order.entity';
 import { Coupon } from './coupon.entity';
 
-/** Canje de un cupón por un usuario en un pedido. Permite contar usos por usuario y total. */
+/**
+ * Canje de un cupón por un usuario en un pedido. Permite contar usos por
+ * usuario y total. `released_at` es nulo mientras el canje sigue contando
+ * contra el límite de uso; se completa cuando el pedido que lo consumió se
+ * cancela o rechaza, para liberar el cupón sin borrar el historial.
+ */
 @Entity('coupon_redemptions')
 export class CouponRedemption {
   @PrimaryGeneratedColumn('uuid')
@@ -39,4 +44,7 @@ export class CouponRedemption {
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
+
+  @Column({ name: 'released_at', type: 'timestamptz', nullable: true })
+  releasedAt: Date | null;
 }
