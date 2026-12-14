@@ -10,6 +10,11 @@ describe('apiFetch', () => {
     await expect(apiFetch('/store/status')).resolves.toEqual({ open: true });
   });
 
+  it('un 2xx con el cuerpo vacío devuelve undefined sin intentar parsear JSON', async () => {
+    server.use(http.delete('*/admin/products/1', () => new HttpResponse(null, { status: 204 })));
+    await expect(apiFetch('/admin/products/1', { method: 'DELETE' })).resolves.toBeUndefined();
+  });
+
   it('un 401 es SessionExpiredError', async () => {
     server.use(http.get('*/admin/orders', () => new HttpResponse(null, { status: 401 })));
     await expect(apiFetch('/admin/orders')).rejects.toBeInstanceOf(SessionExpiredError);
