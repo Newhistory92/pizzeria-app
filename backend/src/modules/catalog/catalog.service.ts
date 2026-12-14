@@ -146,6 +146,29 @@ export interface AdminProductDto {
   deletedAt: Date | null;
 }
 
+export interface ListProductsForAdminOptions {
+  includeDeleted: boolean;
+}
+
+/**
+ * Fila de `GET /admin/products` (Task 3 del plan de fundaciones del
+ * dashboard). A diferencia de `PublicCatalogProductDto`, `active` y
+ * `deletedAt` viajan explícitos: el admin necesita ver un producto pausado
+ * o borrado, no sólo los vendibles — por eso `fromPriceCents` es `null`
+ * (nunca `0`) cuando el producto no tiene ningún tamaño activo con precio,
+ * en vez de excluirlo como hace el catálogo público.
+ */
+export interface AdminProductListItem {
+  id: string;
+  categoryId: string;
+  categoryName: string;
+  name: string;
+  imageThumbUrl: string | null;
+  active: boolean;
+  deletedAt: string | null;
+  fromPriceCents: number | null;
+}
+
 export interface CreateSizeInput {
   name: string;
   sortOrder?: number;
@@ -313,6 +336,70 @@ export class CatalogService {
     const combos = await this.getPublicCombos();
 
     return { categories: Array.from(categoriesById.values()), combos };
+  }
+
+  /**
+   * `GET /admin/products` (Task 3 del plan de fundaciones del dashboard,
+   * `@Roles(ADMIN, STAFF)`): a diferencia de `getPublicCatalog`, acá NO se
+   * filtra por `active` — un producto pausado sigue en la lista, con
+   * `active: false`, porque si no quedaría invisible en toda interfaz
+   * posible y nadie podría reactivarlo. `deleted_at` sí se filtra por
+   * default (`includeDeleted: false`): un borrado lógico no es algo que el
+   * admin quiera ver en el día a día, pero cuando lo pide explícitamente
+   * (`includeDeleted: true`) viaja con `deletedAt` seteado, nunca como si
+   * estuviera vivo — de ahí el `left join` contra `product_sizes` en vez
+   * del `join` del catálogo público: un producto sin ningún tamaño activo
+   * no debe desaparecer de este listado, debe aparecer con
+   * `fromPriceCents: null` para que el admin lo note y lo arregle.
+   */
+  async listProductsForAdmin(
+    options: ListProductsForAdminOptions,
+  ): Promise<AdminProductListItem[]> {
+    const rows: Array<{
+      id: string;
+      category_id: string;
+      category_name: string;
+      name: string;
+      image_thumb_url: string | null;
+      active: boolean;
+      deleted_at: Date | null;
+      from_price_cents: string | null;
+    }> = await this.dataSource.query(
+      `
+      select
+        p.id,
+        p.category_id,
+        c.name as category_name,
+        p.name,
+        p.image_thumb_url,
+        p.active,
+        p.deleted_at,
+        prices.from_price_cents
+      from products p
+      join categories c on c.id = p.category_id
+      left join (
+        select product_id, min(base_price_cents) as from_price_cents
+        from product_sizes
+        where active = true
+        group by product_id
+      ) prices on prices.product_id = p.id
+      where ($1::boolean or p.deleted_at is null)
+      order by c.sort_order asc, c.name asc, p.name asc
+      `,
+      [options.includeDeleted],
+    );
+
+    return rows.map((row) => ({
+      id: row.id,
+      categoryId: row.category_id,
+      categoryName: row.category_name,
+      name: row.name,
+      imageThumbUrl: row.image_thumb_url,
+      active: row.active,
+      deletedAt: row.deleted_at ? row.deleted_at.toISOString() : null,
+      fromPriceCents:
+        row.from_price_cents === null ? null : Number(row.from_price_cents),
+    }));
   }
 
   /**

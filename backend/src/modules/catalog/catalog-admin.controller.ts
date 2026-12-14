@@ -11,6 +11,7 @@ import {
   Patch,
   Post,
   Put,
+  Query,
   Req,
   UseGuards,
 } from '@nestjs/common';
@@ -26,6 +27,7 @@ import {
   AdminModifierGroupDto,
   AdminModifierOptionDto,
   AdminProductDto,
+  AdminProductListItem,
   AdminSizeDto,
   CatalogService,
   CreateCrustInput,
@@ -132,6 +134,26 @@ export class CatalogAdminController {
   ) {}
 
   // --- Products ------------------------------------------------------
+
+  /**
+   * `GET /admin/products?includeDeleted=` (admin + staff, Task 3 del plan
+   * de fundaciones del dashboard): mismo override que `setAvailability` —
+   * staff necesita ver un producto inactivo para poder reactivarlo, cosa
+   * que el catálogo público (`CatalogController`) esconde a propósito.
+   * `includeDeleted` sólo entra como `true` si el string es exactamente
+   * `"true"`; cualquier otro valor (ausente, `"1"`, `"false"`) es `false`,
+   * igual que el resto de los query params boolean-ish de este backend no
+   * tira 400 por un valor no reconocido — simplemente no activa el filtro.
+   */
+  @Get('products')
+  @Roles(UserRole.ADMIN, UserRole.STAFF)
+  listProducts(
+    @Query('includeDeleted') includeDeleted?: string,
+  ): Promise<AdminProductListItem[]> {
+    return this.catalogService.listProductsForAdmin({
+      includeDeleted: includeDeleted === 'true',
+    });
+  }
 
   @Post('products')
   createProduct(@Body() body: CreateProductInput): Promise<AdminProductDto> {
