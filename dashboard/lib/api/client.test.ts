@@ -68,15 +68,22 @@ describe('canal onApiAuthError/reportApiAuthError', () => {
     unsubscribe();
   });
 
-  it('apiFetch avisa a los suscriptos ante un 403', async () => {
+  // Revisión final (Important, finding 2): un 403 YA NO avisa por el canal
+  // compartido — a diferencia de un 401, un 403 puede ser un simple
+  // descalce de rol en un endpoint puntual (no una revocación), y forzar un
+  // logout global por eso es mucho peor que dejar fallar esa única acción.
+  // El 403 sigue propagándose como `ForbiddenError` para que lo maneje
+  // quien hizo ese llamado puntual; solo `SessionGate`, al repreguntar
+  // `GET /auth/me` por su cuenta, decide si ESE 403 en particular es una
+  // revocación real.
+  it('apiFetch YA NO avisa a los suscriptos ante un 403 (solo lo propaga)', async () => {
     server.use(http.get('*/admin/other-secret', () => new HttpResponse(null, { status: 403 })));
     const received: Error[] = [];
     const unsubscribe = onApiAuthError((e) => received.push(e));
 
     await expect(apiFetch('/admin/other-secret')).rejects.toBeInstanceOf(ForbiddenError);
 
-    expect(received).toHaveLength(1);
-    expect(received[0]).toBeInstanceOf(ForbiddenError);
+    expect(received).toHaveLength(0);
     unsubscribe();
   });
 

@@ -14,9 +14,22 @@ type AuthErrorListener = (error: Error) => void;
 const authErrorListeners = new Set<AuthErrorListener>();
 
 /**
- * Canal que consume la Task 8 (`SessionGate`): se suscribe para enterarse de
- * un 401/403 sin que `apiFetch` dependa de React ni de ningún componente en
+ * Canal que consume `SessionGate` (Task 8): se suscribe para enterarse de un
+ * 401 sin que `apiFetch` dependa de React ni de ningún componente en
  * particular. Devuelve la función para desuscribirse.
+ *
+ * Revisión final (Important, finding 2): este canal ya NO lleva 403.
+ * `RolesGuard` devuelve 403 tanto para una revocación real (empleado dado de
+ * baja) como para un simple descalce de rol en un endpoint puntual (staff
+ * pegándole a algo de admin), y hasta este fix `apiFetch` reportaba
+ * cualquiera de los dos acá, lo que forzaba un logout global ante el
+ * segundo caso — mucho peor que dejar fallar esa única acción. La única
+ * fuente autoritativa de "esto es una revocación" es un 403 de
+ * `GET /auth/me` en particular (el propio backend lo documenta así, ver
+ * `AuthController.me`), y `SessionGate` la repregunta por su cuenta en su
+ * timer — así que es el único lugar que puede decidir `forbidden`. Un 403
+ * de cualquier otro llamado ahora se propaga como `ForbiddenError` normal,
+ * sin pasar por acá, para que lo maneje quien hizo ese llamado puntual.
  */
 export function onApiAuthError(cb: AuthErrorListener): () => void {
   authErrorListeners.add(cb);
@@ -25,7 +38,7 @@ export function onApiAuthError(cb: AuthErrorListener): () => void {
   };
 }
 
-/** Emite a todos los suscriptos. `apiFetch` lo llama ante 401/403; los tests lo usan para simularlo. */
+/** Emite a todos los suscriptos. `apiFetch` lo llama ante un 401; los tests lo usan para simularlo. */
 export function reportApiAuthError(error: Error): void {
   for (const listener of authErrorListeners) {
     listener(error);
@@ -67,8 +80,11 @@ function errorForStatus(status: number, backendMessage: string | null): ApiError
 /**
  * Pega al backend anteponiendo `NEXT_PUBLIC_API_URL`, maneja el token de
  * sesión y traduce cualquier estado de error a una de las clases de
- * `errors.ts`. Ante 401/403 además avisa por `reportApiAuthError`, para que
- * la Task 8 pueda sacar al usuario sin esperar a que venza el token.
+ * `errors.ts`. Ante un 401 además avisa por `reportApiAuthError`, para que
+ * `SessionGate` pueda sacar al usuario sin esperar a que venza el token —
+ * un 403 ya no avisa por acá (revisión final, finding 2: ver el comentario
+ * de `onApiAuthError` sobre por qué un 403 arbitrario no debe forzar un
+ * logout global).
  *
  * Un 2xx con el cuerpo vacío devuelve `undefined` sin intentar parsear JSON.
  */
@@ -86,7 +102,7 @@ export async function apiFetch<T>(path: string, init: ApiRequestInit = {}): Prom
   if (!response.ok) {
     const backendMessage = await readBackendMessage(response);
     const error = errorForStatus(response.status, backendMessage);
-    if (response.status === 401 || response.status === 403) {
+    if (response.status === 401) {
       reportApiAuthError(error);
     }
     throw error;

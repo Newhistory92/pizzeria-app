@@ -1,10 +1,9 @@
 'use client';
 
 import type { ReactNode } from 'react';
-import { SessionGate } from '../../components/session/session-gate';
+import { SessionGate, useGateSession } from '../../components/session/session-gate';
 import { Sidebar } from '../../components/shell/sidebar';
 import { Topbar } from '../../components/shell/topbar';
-import { loadSession } from '../../lib/auth/session';
 import type { NavRole } from '../../components/shell/nav-items';
 
 /**
@@ -30,12 +29,17 @@ export default function ShellLayout({ children }: { children: ReactNode }) {
 }
 
 /**
- * Solo se monta cuando `SessionGate` ya confirmó una sesión válida, así
- * que leer `loadSession()` acá es seguro. El login (Task 5) ya restringe
- * el acceso al panel a `admin`/`staff`, que es el universo de `NavRole`.
+ * Solo se monta cuando `SessionGate` ya confirmó una sesión válida.
+ * Revisión final (Important, finding 3): en vez de volver a leer
+ * `loadSession()` por su cuenta (una segunda lectura de `localStorage`,
+ * independiente de la que ya hizo el gate, y un segundo punto donde podía
+ * aparecer un desajuste de hidratación), consume la sesión ya validada vía
+ * `useGateSession()` — el contexto que `SessionGate` expone cuando su
+ * estado es `ok`. El login (Task 5) ya restringe el acceso al panel a
+ * `admin`/`staff`, que es el universo de `NavRole`.
  */
 function ShellChrome({ children }: { children: ReactNode }) {
-  const session = loadSession();
+  const session = useGateSession();
   if (!session) {
     return null;
   }

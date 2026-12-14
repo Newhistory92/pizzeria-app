@@ -1,14 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { clearSession, loadSession, sessionState } from '../../lib/auth/session';
 import type { Role, Session } from '../../lib/auth/session';
-import { onApiAuthError } from '../../lib/api/client';
+import { apiFetch, onApiAuthError } from '../../lib/api/client';
 import { ForbiddenError, SessionExpiredError } from '../../lib/api/errors';
 import { ExpiryOverlay } from './expiry-overlay';
 
+/**
+ * Cada cuánto se reevalúa el reloj local y se repregunta `GET /auth/me`
+ * (revisión final, findings 1 y 2: un único timer cubre las dos cosas).
+ */
+const REEVALUATE_INTERVAL_MS = 30_000;
+
 type GateStatus =
+  | { kind: 'loading' }
   | { kind: 'none' }
   | { kind: 'expired' }
   | { kind: 'forbidden' }
@@ -27,6 +34,18 @@ function evaluateSession(): GateStatus {
   return { kind: 'ok', session: session as Session, expiring: state === 'expiring' };
 }
 
+/**
+ * Sesión ya validada por el `SessionGate` más cercano (revisión final,
+ * finding 3): `ShellChrome` la consume de acá en vez de volver a leer
+ * `localStorage` por su cuenta, que duplicaba el riesgo de hidratación y la
+ * lectura. `null` fuera de un `SessionGate` en estado `ok`.
+ */
+const GateSessionContext = createContext<Session | null>(null);
+
+export function useGateSession(): Session | null {
+  return useContext(GateSessionContext);
+}
+
 interface SessionGateProps {
   children: ReactNode;
   /** Si se pasa, además de pedir sesión válida exige que el rol de la sesión esté en esta lista. */
@@ -41,33 +60,59 @@ interface SessionGateProps {
  * interfaz para no mostrar una pantalla rota, no una reimplementación de
  * esa autorización.
  *
- * Cierra dos riesgos del design doc:
+ * Cierra riesgos encontrados en la revisión final de todo el branch:
  *
- * - Review Focus 1 (empleado dado de baja a mitad de turno): `apiFetch`
- *   avisa por `onApiAuthError` ante cualquier 401/403, sin importar si el
- *   token todavía no venció. Un 403 saca al usuario en el siguiente
- *   request, no espera al vencimiento del token.
- * - Review Focus 2 (la tablet pasó la noche encendida con la pestaña en
- *   segundo plano): la reevaluación corre al montar y al volver la
- *   pestaña a primer plano (`visibilitychange`/`focus`), leyendo
- *   `Date.now()` de nuevo en cada ocasión. No depende de un
- *   `setInterval`/`setTimeout` que la pestaña dormida pudo no haber
- *   corrido — ese es exactamente el modo de falla que este mecanismo
- *   evita.
+ * - **Finding 1 (timer periódico):** además de reevaluar al montar, al
+ *   volver a primer plano (`visibilitychange`/`focus`) y ante un 401/403,
+ *   corre un `setInterval` que relee el reloj cada `REEVALUATE_INTERVAL_MS`.
+ *   Es el único camino para una pantalla de cocina que queda en primer
+ *   plano y en foco toda una jornada sin hacer ningún llamado a la API
+ *   (p. ej. si todo le llega por socket): sin el timer, ni el aviso previo
+ *   ni el bloqueo final llegan a dispararse solos. Un tick tardío,
+ *   throttleado o salteado (el navegador puede frenar timers en segundo
+ *   plano) no puede dar una respuesta INCORRECTA — vuelve a leer
+ *   `Date.now()` cada vez — solo puede llegar tarde, y los otros listeners
+ *   siguen como camino rápido para "la tablet se durmió y se despertó".
+ * - **Finding 2 (403 no es siempre revocación):** `RolesGuard` devuelve 403
+ *   tanto para un empleado dado de baja como para un rol que simplemente no
+ *   alcanza para un endpoint puntual (p. ej. `staff` pegándole a algo de
+ *   `admin`). Solo `GET /auth/me` es el mecanismo que el propio backend
+ *   documenta como observador de la revocación (ver el comentario de
+ *   `AuthController.me`) — así que ahora es ESTE componente el que la
+ *   repregunta en el mismo timer de arriba, y solo un 403 de ESA llamada
+ *   (atrapado acá debajo, no por el canal compartido) fuerza `forbidden`.
+ *   Un 403 de cualquier otra pantalla ya no llega al gate en absoluto (ver
+ *   `lib/api/client.ts`: `apiFetch` dejó de avisar por el canal ante un
+ *   403): se propaga como `ForbiddenError` normal para que quien hizo ese
+ *   llamado puntual lo maneje (p. ej. un cartel inline), en vez de voltear
+ *   toda la sesión. Un 401, en cambio, sigue siendo universal: el token en
+ *   sí es inválido sin importar qué endpoint lo haya descubierto.
+ * - **Finding 3 (hidratación):** el estado inicial es el literal `loading`,
+ *   no el resultado de `evaluateSession()` — `evaluateSession()` lee
+ *   `localStorage`, que en el server (Next.js sigue renderizando un
+ *   `'use client'` en el servidor) no existe, así que un `useState` perezoso
+ *   que la llamara de entrada producía un primer render distinto en servidor
+ *   y cliente. Ahora la primera evaluación real corre recién dentro de un
+ *   `useEffect`, que solo se ejecuta en el cliente: el primer render es
+ *   idéntico (no renderiza nada) sin importar qué haya en `localStorage`.
  */
 export function SessionGate({ children, requiredRoles }: SessionGateProps) {
   const router = useRouter();
-  const [status, setStatus] = useState<GateStatus>(evaluateSession);
+  const [status, setStatus] = useState<GateStatus>({ kind: 'loading' });
 
   const reevaluate = useCallback(() => {
     setStatus(evaluateSession());
   }, []);
 
-  // Reevalúa cada vez que la pestaña vuelve a primer plano — el caso
-  // concreto del Review Focus 2. El estado inicial ya sale de
-  // `evaluateSession()` en el `useState` de arriba, así que no hace falta
-  // repetirlo acá al montar (y hacerlo dispararía un `setState` síncrono
-  // dentro del cuerpo del efecto, que es justo el patrón que evitamos).
+  // Primera evaluación real (Finding 3): corre solo en el cliente, nunca
+  // durante el render inicial — ahí es donde se vuelve seguro leer
+  // `localStorage`.
+  useEffect(() => {
+    reevaluate();
+  }, [reevaluate]);
+
+  // Reevalúa cada vez que la pestaña vuelve a primer plano — camino rápido
+  // para el caso "la tablet estaba dormida y se despertó".
   useEffect(() => {
     function handleVisibilityChange() {
       if (document.visibilityState === 'visible') {
@@ -83,14 +128,49 @@ export function SessionGate({ children, requiredRoles }: SessionGateProps) {
     };
   }, [reevaluate]);
 
-  // Canal de la Task 5: cualquier 401/403 que `apiFetch` reciba en
-  // cualquier pantalla del shell llega acá sin esperar a un timer.
+  // Finding 1 + Finding 2: un único timer. Cada tick relee el reloj local
+  // (mismo mecanismo que los listeners de arriba, para la pantalla que
+  // nunca pierde el foco) y repregunta `GET /auth/me` (la única llamada
+  // cuyo 403 es "este empleado fue dado de baja").
+  useEffect(() => {
+    const interval = setInterval(() => {
+      reevaluate();
+      void pollAuthMe();
+    }, REEVALUATE_INTERVAL_MS);
+    return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reevaluate]);
+
+  async function pollAuthMe(): Promise<void> {
+    const session = loadSession();
+    if (!session) {
+      return;
+    }
+    try {
+      await apiFetch('/auth/me', { token: session.accessToken });
+    } catch (error) {
+      // Un 403 de ESTA llamada puntual sí es la señal autoritativa de
+      // revocación (Finding 2) — se decide acá, no a través del canal
+      // compartido, porque solo el propio gate sabe que este 403 vino de
+      // `/auth/me` y no de cualquier otro llamado de la app.
+      if (error instanceof ForbiddenError) {
+        setStatus({ kind: 'forbidden' });
+      }
+      // Un `SessionExpiredError` (401) ya viaja por `onApiAuthError` (abajo)
+      // y deja `expired` igual; cualquier otro error (de red, por ejemplo)
+      // se ignora acá — el próximo tick reintenta.
+    }
+  }
+
+  // Canal de la Task 5/8: un 401 de CUALQUIER llamado fuerza `expired` sin
+  // esperar al timer — un token inválido lo es sin importar qué endpoint lo
+  // haya descubierto. Un 403 YA NO llega por acá (Finding 2): `apiFetch`
+  // dejó de reportarlo por este canal, así que solo el poll de arriba puede
+  // forzar `forbidden`.
   useEffect(
     () =>
       onApiAuthError((error) => {
-        if (error instanceof ForbiddenError) {
-          setStatus({ kind: 'forbidden' });
-        } else if (error instanceof SessionExpiredError) {
+        if (error instanceof SessionExpiredError) {
           setStatus({ kind: 'expired' });
         }
       }),
@@ -107,7 +187,7 @@ export function SessionGate({ children, requiredRoles }: SessionGateProps) {
     }
   }, [status.kind, router]);
 
-  if (status.kind === 'none') {
+  if (status.kind === 'loading' || status.kind === 'none') {
     return null;
   }
 
@@ -124,10 +204,10 @@ export function SessionGate({ children, requiredRoles }: SessionGateProps) {
   }
 
   return (
-    <>
+    <GateSessionContext.Provider value={status.session}>
       {status.expiring && <ExpiryNotice />}
       {children}
-    </>
+    </GateSessionContext.Provider>
   );
 }
 
