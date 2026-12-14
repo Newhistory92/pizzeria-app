@@ -320,4 +320,43 @@ describe('ABM y listado de repartidores (e2e)', () => {
       .send({ riderUserId: user.id })
       .expect(200);
   });
+
+  // Revisión final (Important, finding 4)
+  it('un repartidor dado de baja de la lista blanca ya no aparece en el listado', async () => {
+    const user = await seedUserWithWhitelist({ email: 'moto5@pizzeria.com', role: 'rider' });
+    await seedRider(user.id);
+    await dataSource.query(
+      `update staff_allowed_emails set active = false where email = $1`,
+      [user.email],
+    );
+
+    const res = await request(server).get('/admin/riders').set(auth(staffToken));
+    expect(res.status).toBe(200);
+    const found = (res.body as Array<{ email: string }>).find(
+      (r) => r.email === user.email,
+    );
+    expect(found).toBeUndefined();
+  });
+
+  it('asignar un repartidor dado de baja de la lista blanca falla con 409, no queda asignado', async () => {
+    const user = await seedUserWithWhitelist({ email: 'moto6@pizzeria.com', role: 'rider' });
+    await seedRider(user.id);
+    await dataSource.query(
+      `update staff_allowed_emails set active = false where email = $1`,
+      [user.email],
+    );
+    const order = await seedOrder({ status: OrderStatus.READY });
+
+    const res = await request(server)
+      .post(`/admin/orders/${order}/assign-rider`)
+      .set(auth(staffToken))
+      .send({ riderUserId: user.id });
+    expect(res.status).toBe(409);
+
+    const [orderRow] = await dataSource.query(
+      `select rider_id from orders where id = $1`,
+      [order],
+    );
+    expect(orderRow.rider_id).toBeNull();
+  });
 });

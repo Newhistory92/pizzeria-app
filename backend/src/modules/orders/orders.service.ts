@@ -1448,10 +1448,26 @@ export class OrdersService {
    * que ya está commiteado en la base.
    */
   async assignRider(orderId: string, riderUserId: string): Promise<void> {
-    const [rider]: Array<{ user_id: string; available: boolean }> = await this.dataSource.query(
-      `select user_id, available from riders where user_id = $1`,
-      [riderUserId],
-    );
+    // Revisión final (Important, finding 4): el `exists` suma la misma
+    // condición que `RidersService.create`/`list()` ya exigen (email activo
+    // en `staff_allowed_emails`, rol exactamente `rider`) — un repartidor
+    // dado de baja (whitelist desactivada) ya no puede loguearse, así que
+    // asignarle un pedido lo dejaría `ready`/asignado a alguien que nunca
+    // más puede tocarlo: el mismo riesgo de pedido perdido que Review Focus
+    // 4 ya cubre para "no disponible", acá por la causa de revocación en vez
+    // de disponibilidad.
+    const [rider]: Array<{ user_id: string; available: boolean; whitelisted: boolean }> =
+      await this.dataSource.query(
+        `select r.user_id, r.available,
+           exists (
+             select 1 from users u
+             join staff_allowed_emails w on w.email = u.email
+             where u.id = r.user_id and w.active = true and w.role = $2
+           ) as whitelisted
+         from riders r
+         where r.user_id = $1`,
+        [riderUserId, UserRole.RIDER],
+      );
     if (!rider) {
       throw new BadRequestException(
         `El usuario ${riderUserId} no es un repartidor`,
@@ -1467,6 +1483,11 @@ export class OrdersService {
     if (!rider.available) {
       throw new ConflictException(
         `El repartidor ${riderUserId} no está disponible`,
+      );
+    }
+    if (!rider.whitelisted) {
+      throw new ConflictException(
+        `El repartidor ${riderUserId} ya no está habilitado como personal — fue dado de baja`,
       );
     }
 

@@ -59,9 +59,25 @@ const RIDER_FROM_SQL = `riders r join users u on u.id = r.user_id`;
 export class RidersService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
+  /**
+   * Revisión final (Important, finding 4): un repartidor dado de baja de la
+   * lista blanca (`staff_allowed_emails.active = false`, o reasignado a otro
+   * rol) ya no puede loguearse — `RolesGuard` lo rechaza con 403 en su
+   * próximo request — pero hasta este fix `list()` no lo sabía: sólo miraba
+   * `riders.available`, así que seguía apareciendo disponible para elegir en
+   * el kanban aunque no pudiera volver a actuar sobre el pedido nunca más.
+   * El join exige la misma condición que `assertWhitelistedAsRider` usa en
+   * `create`: email activo en la lista blanca, con rol exactamente `rider`.
+   * Se excluye directamente del listado (la opción más simple, y la única
+   * consistente con cómo `list()` ya se comportaba: no hay hoy ningún campo
+   * "revocado" que mostrar).
+   */
   async list(): Promise<RiderDto[]> {
     const rows: RiderRow[] = await this.dataSource.query(
-      `select ${RIDER_SELECT_SQL} from ${RIDER_FROM_SQL} order by u.name asc`,
+      `select ${RIDER_SELECT_SQL} from ${RIDER_FROM_SQL}
+       join staff_allowed_emails w on w.email = u.email and w.active = true and w.role = $1
+       order by u.name asc`,
+      [UserRole.RIDER],
     );
     return rows.map((row) => this.toDto(row));
   }
