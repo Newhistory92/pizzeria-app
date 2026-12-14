@@ -95,39 +95,31 @@ interface GoogleLoginResponse {
 }
 
 /**
- * Vigencia de respaldo cuando `accessToken` no es un JWT decodificable (por
- * ejemplo un doble de test como `'jwt'`, que no es un JWT real). El backend
- * real siempre firma con `jsonwebtoken`, que sí deja un `exp` leíble — este
- * respaldo nunca debería activarse fuera de un test, pero evita que un token
- * inesperado tire abajo el login en vez de degradar con una sesión más
- * corta de lo ideal. Igualada al TTL de personal del backend (12 h).
- */
-const FALLBACK_SESSION_DURATION_MS = 12 * 60 * 60_000;
-
-/**
  * Decodifica (sin verificar firma — no hace falta para leer un claim
  * público, y el backend es quien valida el token en cada request) el
  * payload de un JWT y devuelve su `exp` en milisegundos. Un JWT estándar
  * tiene 3 partes separadas por '.'; el payload es la del medio, en
  * base64url. `exp` viene en segundos Unix, por eso se multiplica por 1000.
  *
- * Nunca lanza: si el token no tiene la forma de un JWT, o no trae `exp`,
- * devuelve `Date.now() + FALLBACK_SESSION_DURATION_MS` en vez de propagar.
+ * Lanza si el token no tiene la forma de un JWT, si el payload no es JSON
+ * válido, o si no trae un `exp` numérico — a propósito, no hay respaldo
+ * silencioso acá. Un `accessToken` que no decodifica es una falla real de
+ * integración (el backend cambió el formato del token, o algo lo corrompió
+ * en el camino) y tiene que aparecer como el error de login existente
+ * (`EXCHANGE_FAILED_MESSAGE` en `app/login/page.tsx`, que envuelve a
+ * `exchangeGoogleToken` en un `try/catch`), nunca como un login "exitoso"
+ * con una expiración inventada.
  */
 function decodeJwtExpiryMs(token: string): number {
-  try {
-    const payload = token.split('.')[1];
-    if (!payload) {
-      return Date.now() + FALLBACK_SESSION_DURATION_MS;
-    }
-    const decoded = JSON.parse(base64UrlDecode(payload)) as { exp?: unknown };
-    if (typeof decoded.exp !== 'number') {
-      return Date.now() + FALLBACK_SESSION_DURATION_MS;
-    }
-    return decoded.exp * 1000;
-  } catch {
-    return Date.now() + FALLBACK_SESSION_DURATION_MS;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) {
+    throw new Error('El accessToken no tiene la forma de un JWT (se esperaban 3 partes separadas por ".")');
   }
+  const decoded = JSON.parse(base64UrlDecode(parts[1])) as { exp?: unknown };
+  if (typeof decoded.exp !== 'number') {
+    throw new Error('El JWT no trae un claim "exp" numérico');
+  }
+  return decoded.exp * 1000;
 }
 
 function base64UrlDecode(segment: string): string {

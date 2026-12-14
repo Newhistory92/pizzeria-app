@@ -54,11 +54,32 @@ async function completeGoogleSignIn(idToken: string): Promise<void> {
   capturedCallback?.({ credential: idToken });
 }
 
+function base64UrlEncode(input: string): string {
+  const base64 = typeof btoa === 'function' ? btoa(input) : Buffer.from(input, 'utf-8').toString('base64');
+  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+/**
+ * JWT sintácticamente válido pero inventado: 3 partes separadas por '.',
+ * con un payload en base64url que trae un `exp` numérico real (segundos
+ * Unix, 1 hora adelante por default). La firma (`sig`) es cualquier cosa —
+ * `decodeJwtExpiryMs` (lib/auth/google.ts) no la verifica, solo lee `exp`
+ * del payload; verificarla es trabajo del backend en cada request. Esto
+ * reemplaza al literal `'jwt'` que tenía el brief: ese literal no es un JWT
+ * (no tiene 3 partes), y usarlo dependía del respaldo silencioso que esta
+ * misma tarea sacó de `decodeJwtExpiryMs` — ver el reporte de la tarea.
+ */
+function fakeJwt(expSeconds = Math.floor(Date.now() / 1000) + 3600): string {
+  const header = base64UrlEncode(JSON.stringify({ alg: 'none', typ: 'JWT' }));
+  const payload = base64UrlEncode(JSON.stringify({ exp: expSeconds }));
+  return `${header}.${payload}.sig`;
+}
+
 describe('LoginPage', () => {
   it('cambia el idToken de Google por una sesión y guarda el rol', async () => {
     server.use(
       http.post('*/auth/google', () =>
-        HttpResponse.json({ accessToken: 'jwt', user: { id: 'u1', role: 'admin', email: 'a@b.c', name: 'Ana' } })),
+        HttpResponse.json({ accessToken: fakeJwt(), user: { id: 'u1', role: 'admin', email: 'a@b.c', name: 'Ana' } })),
     );
     render(<LoginPage />);
     await completeGoogleSignIn('id-token-de-google');
@@ -68,15 +89,27 @@ describe('LoginPage', () => {
   it('un email que no está en la lista blanca entra como customer y ve un mensaje, no el dashboard', async () => {
     server.use(
       http.post('*/auth/google', () =>
-        HttpResponse.json({ accessToken: 'jwt', user: { id: 'u9', role: 'customer', email: 'x@y.z', name: 'X' } })),
+        HttpResponse.json({ accessToken: fakeJwt(), user: { id: 'u9', role: 'customer', email: 'x@y.z', name: 'X' } })),
     );
     render(<LoginPage />);
     await completeGoogleSignIn('id-token-de-google');
     expect(await screen.findByText(/no tenés acceso/i)).toBeInTheDocument();
+    expect(loadSession()).toBeNull();
   });
 
   it('un error al cambiar el token muestra un mensaje, sin guardar sesión', async () => {
     server.use(http.post('*/auth/google', () => new HttpResponse(null, { status: 401 })));
+    render(<LoginPage />);
+    await completeGoogleSignIn('id-token-de-google');
+    expect(await screen.findByRole('alert')).toBeInTheDocument();
+    expect(loadSession()).toBeNull();
+  });
+
+  it('un accessToken que no es un JWT real muestra error y no guarda sesión', async () => {
+    server.use(
+      http.post('*/auth/google', () =>
+        HttpResponse.json({ accessToken: 'not-a-jwt', user: { id: 'u5', role: 'admin', email: 'z@z.z', name: 'Z' } })),
+    );
     render(<LoginPage />);
     await completeGoogleSignIn('id-token-de-google');
     expect(await screen.findByRole('alert')).toBeInTheDocument();
