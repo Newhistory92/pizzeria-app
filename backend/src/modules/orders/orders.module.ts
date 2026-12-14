@@ -16,6 +16,8 @@ import { OrdersController } from './orders.controller';
 import { OrdersHistoryController } from './orders-history.controller';
 import { OrdersService } from './orders.service';
 import { RiderOrdersController } from './rider-orders.controller';
+import { RidersAdminController } from './riders-admin.controller';
+import { RidersService } from './riders.service';
 
 /**
  * `AuthModule` provee `RolesGuard` para `OrdersController`/
@@ -89,6 +91,14 @@ import { RiderOrdersController } from './rider-orders.controller';
  * `OrdersHistoryController` (el historial completo, separado de
  * `OrdersAdminController` — la cola de cocina activa) se registra acá junto
  * al resto de los controllers de este módulo.
+ *
+ * `RidersService`/`RidersAdminController` (Task 2 del plan de fundaciones
+ * del dashboard): el ABM de `riders` que faltaba — hasta esta tarea nada
+ * insertaba en esa tabla, así que `OrdersService.assignRider` (que ya
+ * validaba contra ella desde Task 7) fallaba siempre. Vive en este módulo,
+ * no en uno propio, por lo mismo que `OrderExpiryService`: no hay ningún
+ * ciclo que resolver, y el único consumidor fuera de este módulo
+ * (`OrdersAdminController.assignRider`) ya está acá.
  */
 @Module({
   imports: [
@@ -109,8 +119,9 @@ import { RiderOrdersController } from './rider-orders.controller';
     OrdersAdminController,
     OrdersHistoryController,
     RiderOrdersController,
+    RidersAdminController,
   ],
-  providers: [OrdersService, OrderExpiryService],
+  providers: [OrdersService, OrderExpiryService, RidersService],
   exports: [OrdersService],
 })
 export class OrdersModule {}

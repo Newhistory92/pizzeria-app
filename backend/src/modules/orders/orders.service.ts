@@ -1448,13 +1448,25 @@ export class OrdersService {
    * que ya está commiteado en la base.
    */
   async assignRider(orderId: string, riderUserId: string): Promise<void> {
-    const [rider]: Array<{ user_id: string }> = await this.dataSource.query(
-      `select user_id from riders where user_id = $1`,
+    const [rider]: Array<{ user_id: string; available: boolean }> = await this.dataSource.query(
+      `select user_id, available from riders where user_id = $1`,
       [riderUserId],
     );
     if (!rider) {
       throw new BadRequestException(
         `El usuario ${riderUserId} no es un repartidor`,
+      );
+    }
+    // Task 2 del plan de fundaciones del dashboard: existir en `riders` no
+    // alcanza, además tiene que estar `available` — si no, 409 (conflicto
+    // de estado del repartidor: existe, pero no en condiciones de que se
+    // le asigne un pedido), distinto del 400 de arriba (que es "esto ni
+    // siquiera es un repartidor"). Antes de este fix no había ninguna
+    // validación de `available` acá: un repartidor no disponible se
+    // asignaba igual, sin aviso.
+    if (!rider.available) {
+      throw new ConflictException(
+        `El repartidor ${riderUserId} no está disponible`,
       );
     }
 
