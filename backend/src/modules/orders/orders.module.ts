@@ -2,6 +2,7 @@ import { forwardRef, Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
 import { CatalogModule } from '../catalog/catalog.module';
 import { DeliveryModule } from '../delivery/delivery.module';
+import { FinanceModule } from '../finance/finance.module';
 import { InventoryModule } from '../inventory/inventory.module';
 import { MercadoPagoModule } from '../payments/mercado-pago.module';
 import { PaymentsModule } from '../payments/payments.module';
@@ -12,6 +13,7 @@ import { StoreModule } from '../store/store.module';
 import { OrderExpiryService } from './order-expiry.service';
 import { OrdersAdminController } from './orders-admin.controller';
 import { OrdersController } from './orders.controller';
+import { OrdersHistoryController } from './orders-history.controller';
 import { OrdersService } from './orders.service';
 import { RiderOrdersController } from './rider-orders.controller';
 
@@ -77,12 +79,23 @@ import { RiderOrdersController } from './rider-orders.controller';
  * necesita `forwardRef`, a diferencia de `PaymentsModule` arriba: ni
  * `CatalogModule` ni `PromotionsModule` importan `OrdersModule` de vuelta —
  * no hay ciclo real que resolver entre esos módulos y éste.
+ *
+ * `FinanceModule` (Task 1 del plan de fundaciones del dashboard) da
+ * `FinanceService.resolveBusinessDayWindowUtc`, que
+ * `OrdersService.findHistory` necesita para traducir el filtro `from`/`to`
+ * (días comerciales) a un rango de `created_at`, sin reimplementar esa
+ * aritmética. Import de un solo sentido, sin `forwardRef`: igual que
+ * `RealtimeModule`, `FinanceModule` nunca importa `OrdersModule` de vuelta.
+ * `OrdersHistoryController` (el historial completo, separado de
+ * `OrdersAdminController` — la cola de cocina activa) se registra acá junto
+ * al resto de los controllers de este módulo.
  */
 @Module({
   imports: [
     AuthModule,
     CatalogModule,
     DeliveryModule,
+    FinanceModule,
     InventoryModule,
     PricingModule,
     PromotionsModule,
@@ -91,7 +104,12 @@ import { RiderOrdersController } from './rider-orders.controller';
     RealtimeModule,
     forwardRef(() => PaymentsModule),
   ],
-  controllers: [OrdersController, OrdersAdminController, RiderOrdersController],
+  controllers: [
+    OrdersController,
+    OrdersAdminController,
+    OrdersHistoryController,
+    RiderOrdersController,
+  ],
   providers: [OrdersService, OrderExpiryService],
   exports: [OrdersService],
 })

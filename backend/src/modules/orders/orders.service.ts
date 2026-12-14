@@ -18,6 +18,7 @@ import {
 } from '../pricing/pricing.service';
 import { STORE_SETTINGS_ID, StoreHoursService } from '../store/store-hours.service';
 import { StoreSettings } from '../store/entities/store-settings.entity';
+import { FinanceService } from '../finance/finance.service';
 import { PaymentStatus } from '../payments/entities/payment.entity';
 import {
   MERCADO_PAGO_CLIENT,
@@ -89,6 +90,31 @@ export interface OrderDto {
   discounts: AppliedDiscountDto[];
   createdAt: string;
   checkoutUrl?: string; // sólo Mercado Pago (Task 8)
+}
+
+/**
+ * Filtro de `findHistory` (Task 1 del plan de fundaciones del dashboard):
+ * `statuses` ausente o vacío no filtra por estado (a diferencia de
+ * `findForKitchen`, que siempre acota a `KITCHEN_STATUSES`, acá "todos" es
+ * un resultado válido e intencional — es un historial, no una cola).
+ * `from`/`to` son días comerciales (`YYYY-MM-DD`), nunca fechas de
+ * calendario puras — ver el comentario de `findHistory`. `limit`/`offset`
+ * ya vienen resueltos (defaults aplicados, formato validado) del
+ * controller; `findHistory` todavía les aplica el techo de `limit`
+ * (defensa en profundidad, por si algún otro caller futuro no pasara por
+ * ese controller).
+ */
+export interface OrderHistoryFilter {
+  statuses?: OrderStatus[];
+  from?: string;
+  to?: string;
+  limit: number;
+  offset: number;
+}
+
+export interface OrderHistoryPage {
+  orders: OrderDto[];
+  total: number;
 }
 
 /** Input de `quoteOrder` (Task 4): la misma forma de carrito que va a aceptar `createOrder`, sin los campos exclusivos del pago. */
@@ -199,6 +225,9 @@ const KITCHEN_STATUSES: OrderStatus[] = [
  */
 const RIDER_STATUSES: OrderStatus[] = [OrderStatus.READY, OrderStatus.ON_THE_WAY];
 
+/** Techo de `findHistory` (Task 1 del plan de fundaciones del dashboard): ver su comentario. */
+const MAX_HISTORY_LIMIT = 200;
+
 interface AddressForOrderRow {
   id: string;
   formatted_address: string;
@@ -275,6 +304,7 @@ export class OrdersService {
     private readonly quoteTokenService: QuoteTokenService,
     private readonly orderDiscountsService: OrderDiscountsService,
     private readonly loyaltyService: LoyaltyService,
+    private readonly financeService: FinanceService,
   ) {}
 
   async createOrder(userId: string, input: CreateOrderInput): Promise<OrderDto> {
@@ -1077,6 +1107,86 @@ export class OrdersService {
       [riderUserId, RIDER_STATUSES],
     );
     return this.loadOrderDtoList(idRows.map((row) => row.id));
+  }
+
+  /**
+   * Historial completo de pedidos para el dashboard admin/staff (Task 1 del
+   * plan de fundaciones): a diferencia de `findForKitchen` (sólo los
+   * ACTIVOS, `KITCHEN_STATUSES`) y `findForRider` (sólo los del repartidor
+   * en `RIDER_STATUSES`), este método devuelve CUALQUIER pedido en
+   * CUALQUIER estado — incluidos los cuatro terminales
+   * (`delivered`/`rejected`/`cancelled`/`expired`) que esas dos colas dejan
+   * afuera a propósito. Es la vista de "todo lo que pasó", no una cola de
+   * trabajo: por eso ordena `created_at desc` (más nuevo primero), al revés
+   * que `findForKitchen`/`findForRider` (`asc`, del más viejo al más
+   * nuevo).
+   *
+   * Filtros, todos opcionales salvo paginación:
+   * - `statuses`: ausente o vacío no filtra — a diferencia de
+   *   `findForKitchen`, acá "todos los estados" es el resultado por
+   *   defecto, no un caso a excluir.
+   * - `from`/`to`: días comerciales (`YYYY-MM-DD`, no días de calendario),
+   *   traducidos a un rango de instantes `[start, end)` con
+   *   `FinanceService.resolveBusinessDayWindowUtc` — el mismo helper de día
+   *   comercial que usan los reportes financieros (Task 4/6 de ese plan),
+   *   nunca reimplementado acá: así un pedido de la madrugada (antes de la
+   *   hora de corte, `store_settings.report_day_cutoff_hour`) cae en el día
+   *   comercial anterior, exactamente igual que en esos reportes. Si sólo
+   *   vino uno de los dos, el otro extremo se completa con el mismo día
+   *   (un solo día comercial de ventana).
+   *
+   * SQL parametrizado: `status = any($n)` + rango de `created_at` son los
+   * mismos filtros index-friendly que `findForKitchen`/`findForRider` (un
+   * índice compuesto `(status, created_at)` o `(created_at)` cubre esto sin
+   * scan secuencial), nunca una condición que fuerce a Postgres a recorrer
+   * toda la tabla. `limit` se acota a `MAX_HISTORY_LIMIT` acá (defensa en
+   * profundidad: el controller ya lo valida, pero este método es la fuente
+   * de verdad de la regla de negocio) y `offset` nunca baja de `0`. `total`
+   * sale de un `count(*)` con los MISMOS filtros de estado/fecha pero SIN
+   * paginar, para que el front arme la paginación sin pedir todo de una.
+   */
+  async findHistory(filter: OrderHistoryFilter): Promise<OrderHistoryPage> {
+    const conditions: string[] = [];
+    const params: unknown[] = [];
+
+    if (filter.statuses && filter.statuses.length > 0) {
+      params.push(filter.statuses);
+      conditions.push(`status = any($${params.length})`);
+    }
+
+    if (filter.from !== undefined || filter.to !== undefined) {
+      const from = filter.from ?? filter.to!;
+      const to = filter.to ?? filter.from!;
+      const { start, end } = await this.financeService.resolveBusinessDayWindowUtc(
+        from,
+        to,
+      );
+      params.push(start);
+      conditions.push(`created_at >= $${params.length}`);
+      params.push(end);
+      conditions.push(`created_at < $${params.length}`);
+    }
+
+    const whereSql =
+      conditions.length > 0 ? `where ${conditions.join(' and ')}` : '';
+
+    const [{ count }]: Array<{ count: number }> = await this.dataSource.query(
+      `select count(*)::int as count from orders ${whereSql}`,
+      params,
+    );
+
+    const limit = Math.min(Math.max(filter.limit, 0), MAX_HISTORY_LIMIT);
+    const offset = Math.max(filter.offset, 0);
+
+    const idRows: Array<{ id: string }> = await this.dataSource.query(
+      `select id from orders ${whereSql}
+       order by created_at desc
+       limit $${params.length + 1} offset $${params.length + 2}`,
+      [...params, limit, offset],
+    );
+
+    const orders = await this.loadOrderDtoList(idRows.map((row) => row.id));
+    return { orders, total: count };
   }
 
   /**
