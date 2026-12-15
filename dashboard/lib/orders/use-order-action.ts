@@ -40,6 +40,13 @@ export interface UseOrderActionResult {
  *   inventado.
  * - Cualquier otro error solo se expone; no hay nada del lado del servidor
  *   que reconciliar.
+ *
+ * Revisión final (Important, finding 4): además de `KITCHEN_QUEUE_KEY`,
+ * tanto el camino de éxito como el 409 invalidan `['order', orderId]` (la
+ * consulta propia de `OrderDetail`) y, por prefijo, cualquier
+ * `['order-history', ...]` (la de `OrderHistory`) — las tres vistas posibles
+ * de un mismo pedido se enteran del mismo cambio, sin que este hook necesite
+ * saber qué pantalla lo llamó.
  */
 export function useOrderAction(token: string): UseOrderActionResult {
   const queryClient = useQueryClient();
@@ -64,6 +71,24 @@ export function useOrderAction(token: string): UseOrderActionResult {
         } else {
           await refetchQueue();
         }
+        // Revisión final (Important, finding 4): esta función solo
+        // reconciliaba `KITCHEN_QUEUE_KEY` — ni la propia consulta
+        // `['order', orderId]` de `OrderDetail` ni las de `['order-history']`
+        // se enteraban de que el backend acababa de cambiar. El resultado:
+        // tras un "Aceptar" exitoso desde el detalle, sus propios
+        // botones/chip de estado quedaban obsoletos (parecía que la acción
+        // había fallado en silencio, y un segundo toque sí daba un 409
+        // real), y la fila del historial tampoco se actualizaba. Invalidar
+        // acá, una sola vez, mantiene a `useOrderAction` como el único
+        // lugar que sabe "el estado del backend para este pedido acaba de
+        // cambiar, y cualquier vista de él tiene que refrescarse" — el
+        // mismo rol que ya cumple para `KITCHEN_QUEUE_KEY`.
+        void queryClient.invalidateQueries({ queryKey: ['order', orderId] });
+        // Prefijo a propósito: la clave real de `OrderHistory` es
+        // `['order-history', token, filter]`, y el matching por prefijo de
+        // TanStack Query invalida cualquier variante (cualquier token,
+        // cualquier filtro vigente) sin que este hook necesite conocerla.
+        void queryClient.invalidateQueries({ queryKey: ['order-history'] });
       } catch (caught) {
         setError(caught instanceof Error ? caught : new Error(String(caught)));
         if (caught instanceof ApiError && caught.status === 409) {
@@ -73,6 +98,13 @@ export function useOrderAction(token: string): UseOrderActionResult {
             // El mensaje del 409 ya quedó expuesto; si el refetch posterior
             // también falla, no lo tapamos con un segundo error distinto.
           }
+          // Mismo motivo que en el camino de éxito: el 409 significa que el
+          // backend YA tiene un estado distinto para este pedido (otra
+          // persona lo tocó primero) — el detalle y el historial tienen que
+          // refrescarse para mostrar ESE estado real, no el que este
+          // cliente creía antes de mandar la acción.
+          void queryClient.invalidateQueries({ queryKey: ['order', orderId] });
+          void queryClient.invalidateQueries({ queryKey: ['order-history'] });
         }
       } finally {
         setPendingOrderId(null);

@@ -6,9 +6,10 @@ import { fetchOrderHistory } from '../../../lib/orders/api';
 import { OrderStatusChip } from '../../../components/orders/order-status-chip';
 import { OrderActions } from '../../../components/orders/order-actions';
 import { OrderDetail } from '../../../components/orders/order-detail';
+import { AssignRiderDialog } from '../../../components/orders/assign-rider-dialog';
 import { formatMoneyFromCents } from '../../../lib/format/money';
 import type { Role } from '../../../lib/auth/session';
-import type { OrderHistoryFilter, OrderStatus } from '../../../lib/orders/types';
+import type { OrderDto, OrderHistoryFilter, OrderStatus } from '../../../lib/orders/types';
 
 /** Tamaño de página fijo — `OrderHistoryPage.total` es lo único que decide si "Siguiente" sigue habilitado. */
 const PAGE_SIZE = 50;
@@ -59,6 +60,11 @@ export function OrderHistory({ token, role }: OrderHistoryProps) {
   const [to, setTo] = useState('');
   const [offset, setOffset] = useState(0);
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);
+  // Revisión final (Important, finding 4a): mismo patrón de diálogo que
+  // `PedidosBoard`/`CocinaBoard` — acá faltaba por completo, así que
+  // "Asignar repartidor" desde el detalle abierto en esta pestaña no hacía
+  // nada.
+  const [assignRiderOrder, setAssignRiderOrder] = useState<OrderDto | null>(null);
 
   const filter: OrderHistoryFilter = {
     limit: PAGE_SIZE,
@@ -223,12 +229,25 @@ export function OrderHistory({ token, role }: OrderHistoryProps) {
         </div>
       </div>
 
+      {assignRiderOrder && (
+        <AssignRiderDialog
+          order={assignRiderOrder}
+          token={token}
+          open={assignRiderOrder !== null}
+          onClose={() => setAssignRiderOrder(null)}
+        />
+      )}
+
       {openOrderId && (
         <OrderDetail
           orderId={openOrderId}
           token={token}
           onClose={() => setOpenOrderId(null)}
-          actions={openOrder ? <OrderActions order={openOrder} role={role} token={token} /> : null}
+          actions={
+            openOrder ? (
+              <OrderActions order={openOrder} role={role} token={token} onAssignRider={setAssignRiderOrder} />
+            ) : null
+          }
         />
       )}
     </div>

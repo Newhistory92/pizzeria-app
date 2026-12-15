@@ -145,4 +145,73 @@ describe('OrderHistory', () => {
     expect(await screen.findByText('Pedido #1043')).toBeInTheDocument();
     expect(await screen.findByText('Calle Falsa 123')).toBeInTheDocument();
   });
+
+  /**
+   * Revisión final (Important, finding 4a): `OrderActions` dentro del
+   * detalle de esta pestaña no tenía `onAssignRider` — el mismo agujero que
+   * la Task 11 ya había cerrado para el tablero embebido, solo que acá se
+   * pasó por alto. Mismo test que `pedidos.test.tsx`: el botón de la fila
+   * correcta tiene que abrir el diálogo para SU pedido.
+   */
+  it('"Asignar repartidor" desde el detalle del historial abre el diálogo para el pedido correcto', async () => {
+    const order = buildOrder({ id: 'r1', orderNumber: 3001, status: 'ready' });
+    mockHistory({ orders: [order], total: 1 });
+    mockOrder(order);
+    server.use(http.get('*/admin/riders', () => HttpResponse.json([])));
+    renderHistory();
+
+    const fila = await screen.findByRole('button', { name: 'Pedido #3001' });
+    fireEvent.click(fila);
+
+    const asignar = await screen.findByRole('button', { name: 'Asignar repartidor' });
+    fireEvent.click(asignar);
+
+    expect(await screen.findByText('Asignar repartidor al pedido #3001')).toBeInTheDocument();
+  });
+
+  /**
+   * Revisión final (Important, finding 4b): antes de que `useOrderAction`
+   * invalidara `['order', orderId]`/`['order-history']`, una acción
+   * tomada desde el detalle del historial (p. ej. "Aceptar") dejaba la
+   * propia fila y los botones del detalle obsoletos — parecía que la
+   * acción había fallado en silencio. Este test prueba el efecto real
+   * sobre lo renderizado: tras aceptar, el botón "Aceptar" (de
+   * `pending_acceptance`) desaparece del detalle y la fila muestra el
+   * nuevo estado.
+   */
+  it('una acción tomada desde el detalle del historial actualiza lo renderizado después de resolver', async () => {
+    const order = buildOrder({ id: 'p1', orderNumber: 4001, status: 'pending_acceptance' });
+    const accepted = { ...order, status: 'accepted' as const };
+    mockHistory({ orders: [order], total: 1 });
+    mockOrder(order);
+    server.use(http.post('*/admin/orders/p1/accept', () => HttpResponse.json(accepted)));
+    renderHistory();
+
+    const fila = await screen.findByRole('button', { name: 'Pedido #4001' });
+    fireEvent.click(fila);
+
+    const aceptar = await screen.findByRole('button', { name: 'Aceptar' });
+
+    // Tras aceptar, las consultas invalidadas por `useOrderAction`
+    // (`['order', 'p1']` Y, por prefijo, `['order-history', ...]`) tienen
+    // que devolver el pedido ya aceptado: `OrderActions`, acá, recibe su
+    // `order` desde la LISTA del historial (`openOrder`), no desde la
+    // consulta propia de `OrderDetail` — así que, sin invalidar también
+    // `order-history`, el botón "Aceptar" seguiría mostrándose aunque el
+    // detalle se hubiera refrescado.
+    server.use(
+      http.get('*/orders/p1', () => HttpResponse.json(accepted)),
+      http.get('*/admin/orders/history', () => HttpResponse.json({ orders: [accepted], total: 1 })),
+    );
+    fireEvent.click(aceptar);
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Aceptar' })).not.toBeInTheDocument());
+    // El chip de estado del detalle (no el de la tabla, por las dudas)
+    // refleja el nuevo estado — en su propia `waitFor`, porque las dos
+    // consultas invalidadas (`['order', orderId]` y `['order-history']`)
+    // se refrescan de forma independiente y pueden resolver en ticks
+    // distintos.
+    const detailPanel = screen.getByRole('button', { name: 'Cerrar' }).closest('div')!.parentElement!;
+    await waitFor(() => expect(within(detailPanel).getByText('En cocina')).toBeInTheDocument());
+  });
 });

@@ -194,6 +194,60 @@ describe('useOrderAction', () => {
     expect(queryClient.getQueryData(KITCHEN_QUEUE_KEY)).toEqual([order]);
   });
 
+  /**
+   * Revisión final (Important, finding 4b): antes de este fix, `run()`
+   * solo reconciliaba `KITCHEN_QUEUE_KEY` — ni la consulta propia de
+   * `OrderDetail` (`['order', orderId]`) ni las de `OrderHistory`
+   * (`['order-history', ...]`) se enteraban de que el backend acababa de
+   * cambiar. Prueba que las dos quedan marcadas `stale` (que es lo que
+   * dispara su refetch en cualquier consulta activa) tras un éxito.
+   */
+  it('invalida las consultas de order y order-history ante un éxito', async () => {
+    const seed = buildOrder({ status: 'accepted' });
+    const updated = { ...seed, status: 'ready' as const };
+    mockReadyResponse(updated);
+
+    const { result, queryClient } = renderWithClient(TOKEN);
+    queryClient.setQueryData(KITCHEN_QUEUE_KEY, [seed]);
+    queryClient.setQueryData(['order', seed.id], seed);
+    queryClient.setQueryData(['order-history', TOKEN, { limit: 50, offset: 0 }], { orders: [seed], total: 1 });
+
+    await act(async () => {
+      await result.current.run(() => Promise.resolve(updated), seed.id);
+    });
+
+    expect(queryClient.getQueryState(['order', seed.id])?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(['order-history', TOKEN, { limit: 50, offset: 0 }])?.isInvalidated,
+    ).toBe(true);
+  });
+
+  /** Mismo invariante que arriba, pero por el camino del 409 (Review Focus 1): el estado real del servidor también tiene que alcanzar al detalle y al historial, no solo a la cola. */
+  it('invalida las consultas de order y order-history ante un 409', async () => {
+    const stale = buildOrder({ id: 'order-1', status: 'accepted' });
+    const real = buildOrder({ id: 'order-1', status: 'ready' });
+    const message = 'No se puede pasar de "ready" a "ready"';
+    server.use(
+      http.post('*/admin/orders/:id/ready', () => HttpResponse.json({ message }, { status: 409 })),
+      http.get('*/admin/orders', () => HttpResponse.json([real])),
+    );
+
+    const { result, queryClient } = renderWithClient(TOKEN);
+    queryClient.setQueryData(KITCHEN_QUEUE_KEY, [stale]);
+    queryClient.setQueryData(['order', stale.id], stale);
+    queryClient.setQueryData(['order-history', TOKEN, { limit: 50, offset: 0 }], { orders: [stale], total: 1 });
+
+    await act(async () => {
+      await result.current.run(() => markReady(TOKEN, stale.id), stale.id);
+    });
+
+    expect(result.current.error?.message).toBe(message);
+    expect(queryClient.getQueryState(['order', stale.id])?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(['order-history', TOKEN, { limit: 50, offset: 0 }])?.isInvalidated,
+    ).toBe(true);
+  });
+
   it('dismissError limpia el mensaje expuesto', async () => {
     const order = buildOrder();
     server.use(
