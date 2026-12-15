@@ -136,15 +136,24 @@ describe('useOrderAction', () => {
   });
 
   it('ante un 409 muestra el mensaje del backend y refresca el pedido', async () => {
-    // Review Focus 1: markReady devuelve 409 'No se puede pasar de "ready" a "ready"';
-    // el mensaje queda visible y la cola se refetchea (el estado real gana).
-    const stale = buildOrder({ id: 'order-1', status: 'ready' });
-    const real = buildOrder({ id: 'order-1', status: 'ready' });
+    // Review Focus 1: dos personas tocan el mismo pedido. Este cliente todavía
+    // cree que el pedido sigue en 'accepted' (no se enteró del cambio ajeno)
+    // y manda 'ready' igual; el backend ya lo tiene en 'ready' por la otra
+    // persona y devuelve 409. `stale` y `real` difieren a propósito en
+    // `status` (y en `totalCents`, por las dudas) para que este test NO
+    // pueda pasar si se borrara el refetch: si el código no refetcheara, la
+    // caché seguiría siendo `[stale]`, no `[real]`.
+    const stale = buildOrder({ id: 'order-1', status: 'accepted', totalCents: 1200 });
+    const real = buildOrder({ id: 'order-1', status: 'ready', totalCents: 1500 });
     const message = 'No se puede pasar de "ready" a "ready"';
+    let queueCalls = 0;
     server.use(
       http.post('*/admin/orders/:id/ready', () => HttpResponse.json({ message }, { status: 409 })),
+      http.get('*/admin/orders', () => {
+        queueCalls += 1;
+        return HttpResponse.json([real]);
+      }),
     );
-    mockQueueResponse([real]);
 
     const { result, queryClient } = renderWithClient(TOKEN);
     queryClient.setQueryData(KITCHEN_QUEUE_KEY, [stale]);
@@ -154,6 +163,9 @@ describe('useOrderAction', () => {
     });
 
     expect(result.current.error?.message).toBe(message);
+    // Prueba POSITIVA de que el refetch ocurrió (no solo que el resultado
+    // final coincide con `real` por casualidad).
+    expect(queueCalls).toBe(1);
     expect(queryClient.getQueryData(KITCHEN_QUEUE_KEY)).toEqual([real]);
   });
 
