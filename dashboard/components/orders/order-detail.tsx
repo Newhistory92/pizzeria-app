@@ -16,12 +16,30 @@ interface OrderDetailProps {
 }
 
 /**
+ * Orden de visualización de una mitad — nunca el orden en que llegó en el
+ * array. El backend (`loadOrderDtos` en
+ * `backend/src/modules/orders/orders.service.ts`) ordena
+ * `order_item_halves` por `order by id asc`, y `id` es un UUID v4 aleatorio
+ * (ver la migración `1795898950700-orders-and-payments.ts`) que no
+ * correlaciona con `half` ni con el orden de inserción: en producción puede
+ * llegar `right` antes que `left` más o menos la mitad de las veces. Por
+ * eso cada lugar que necesita "left antes que right" ordena explícitamente
+ * con este mapa en vez de confiar en la posición del array.
+ */
+const HALF_ORDER: Record<PricedHalf['half'], number> = { full: 0, left: 0, right: 1 };
+
+/** Copia de `halves` ordenada para mostrar: `left` (o la única `full`) antes que `right`. */
+function orderedHalves(halves: PricedHalf[]): PricedHalf[] {
+  return [...halves].sort((a, b) => HALF_ORDER[a.half] - HALF_ORDER[b.half]);
+}
+
+/**
  * Nombre(s) de producto de un ítem, listos para mostrar. Una pizza entera
  * (una sola mitad `'full'`) muestra solo su nombre, sin la etiqueta
  * "Mitad:" — esa etiqueta solo tiene sentido cuando hay dos productos
  * distintos que distinguir. Una pizza partida siempre junta sus dos mitades
- * en el orden `left` → `right`, que es el orden en que el backend ya las
- * manda (`PricedItem.halves`), así que no hace falta ordenar por mano acá.
+ * en el orden `left` → `right`, ya ordenadas por quien llama con
+ * `orderedHalves` — nunca el orden posicional del array que llegó.
  */
 function productSummary(halves: PricedHalf[]): string {
   if (halves.length === 1) {
@@ -36,6 +54,8 @@ function modifierLabel(modifier: PricedHalf['modifiers'][number]): string {
 }
 
 function OrderItemRow({ item }: { item: PricedItem }) {
+  const halves = orderedHalves(item.halves);
+
   return (
     <li className="flex flex-col gap-2 border-b border-[color:var(--color-line)] py-3 last:border-b-0">
       <div className="flex items-center justify-between gap-2">
@@ -48,11 +68,11 @@ function OrderItemRow({ item }: { item: PricedItem }) {
       </div>
 
       <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
-        {productSummary(item.halves)}
+        {productSummary(halves)}
       </span>
 
       <ul className="flex flex-col gap-1 pl-3">
-        {item.halves.map((half) => (
+        {halves.map((half) => (
           <li key={half.half} className="flex flex-col gap-0.5">
             {item.halves.length > 1 && (
               <span className="text-[length:var(--font-size-xs)] font-semibold text-[color:var(--color-text-secondary)]">

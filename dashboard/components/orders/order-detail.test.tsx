@@ -114,6 +114,30 @@ describe('OrderDetail', () => {
     expect(await screen.findByText('Mitad: Muzzarella / Napolitana')).toBeInTheDocument();
   });
 
+  it('ordena las mitades left-antes-que-right aunque el backend las mande al revés', async () => {
+    // El backend ordena `order_item_halves` por `id asc` (un UUID v4
+    // aleatorio, ver `orders.service.ts` / la migración de la tabla), que no
+    // correlaciona con `half`: en producción puede llegar `right` antes que
+    // `left`. Este fixture simula justamente ese caso — el array trae
+    // primero la mitad derecha — para que el test deje de depender de que
+    // el fixture ya venga "bien" ordenado.
+    mockOrder(
+      buildOrder({
+        items: [
+          buildItem({
+            halves: [
+              buildHalf({ half: 'right', productNameSnapshot: 'Napolitana' }),
+              buildHalf({ half: 'left', productNameSnapshot: 'Muzzarella' }),
+            ],
+          }),
+        ],
+      }),
+    );
+    renderDetail();
+
+    expect(await screen.findByText('Mitad: Muzzarella / Napolitana')).toBeInTheDocument();
+  });
+
   it('muestra los ingredientes quitados y los extras, cada uno bajo la mitad que corresponde', async () => {
     mockOrder(
       buildOrder({
