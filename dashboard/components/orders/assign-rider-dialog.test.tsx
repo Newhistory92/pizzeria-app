@@ -163,6 +163,38 @@ describe('AssignRiderDialog', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  it('si assign-rider sale bien pero on-the-way falla, el pedido queda con el repartidor asignado y el diálogo abierto con el error', async () => {
+    // Nota de diseño del brief: "Si la asignación anda y la transición
+    // falla, el pedido queda en LISTOS con el repartidor ya asignado y el
+    // error a la vista". A diferencia de los tests de 409 de arriba (que
+    // fallan en `assign-rider` y nunca llegan a `on-the-way`), este test
+    // deja que `assign-rider` salga bien y hace fallar `on-the-way` después
+    // — el otro camino de falla que describe la nota de diseño, y que
+    // ningún test cubría todavía.
+    mockRiders([buildRider({ userId: 'rider-1', name: 'Juan Pérez' })]);
+    const message = 'Error de servidor';
+    let assignCalls = 0;
+    server.use(
+      http.post('*/admin/orders/order-1/assign-rider', () => {
+        assignCalls += 1;
+        return HttpResponse.json({ ok: true });
+      }),
+      http.post('*/admin/orders/order-1/on-the-way', () =>
+        HttpResponse.json({ message }, { status: 500 }),
+      ),
+    );
+    const { onClose } = renderDialog(buildOrder());
+
+    fireEvent.click(await screen.findByRole('radio', { name: /Juan Pérez/ }));
+    fireEvent.click(screen.getByRole('button', { name: /confirmar/i }));
+
+    await waitFor(() => expect(screen.getByText(message)).toBeInTheDocument());
+    // `assign-rider` sí se llegó a llamar (y salió bien) — es la diferencia
+    // con los tests de 409 de arriba.
+    expect(assignCalls).toBe(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('no renderiza nada si no está abierto', () => {
     mockRiders([buildRider()]);
     const { container } = (() => {
