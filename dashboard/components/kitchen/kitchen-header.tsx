@@ -48,19 +48,49 @@ export function KitchenHeader({ token, role, connection }: KitchenHeaderProps) {
   const statusQuery = useQuery({
     queryKey: STORE_STATUS_KEY,
     queryFn: () => fetchStoreStatus(token),
+    // Revisión final (Minor, finding 5): sin esto, una tablet que queda
+    // abierta cruzando el límite del horario comercial, o un
+    // pausado/reanudado hecho desde OTRO dispositivo, nunca se reflejaba
+    // acá hasta un reload manual — se traía una sola vez y listo.
+    refetchInterval: 60_000,
   });
 
   const status = statusQuery.data;
   const canToggle = CAN_TOGGLE_ACCEPTING.has(role);
 
+  // Revisión final (Minor, finding 5): "la falla queda a la vista" — antes
+  // una falla de `pauseOrders`/`resumeOrders` quedaba como una promesa
+  // rechazada sin manejar, sin nada en pantalla y sin deshabilitar el botón
+  // mientras el pedido está en vuelo. Estado local propio (no
+  // `useOrderAction`, que es del dominio de acciones de PEDIDO, no de
+  // estado de TIENDA): alcanza con un booleano y un mensaje acá.
+  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [togglePending, setTogglePending] = useState(false);
+
   async function handlePause() {
-    await pauseOrders(token);
-    await queryClient.refetchQueries({ queryKey: STORE_STATUS_KEY });
+    setToggleError(null);
+    setTogglePending(true);
+    try {
+      await pauseOrders(token);
+      await queryClient.refetchQueries({ queryKey: STORE_STATUS_KEY });
+    } catch (error) {
+      setToggleError(error instanceof Error ? error.message : 'No se pudo pausar la toma de pedidos.');
+    } finally {
+      setTogglePending(false);
+    }
   }
 
   async function handleResume() {
-    await resumeOrders(token);
-    await queryClient.refetchQueries({ queryKey: STORE_STATUS_KEY });
+    setToggleError(null);
+    setTogglePending(true);
+    try {
+      await resumeOrders(token);
+      await queryClient.refetchQueries({ queryKey: STORE_STATUS_KEY });
+    } catch (error) {
+      setToggleError(error instanceof Error ? error.message : 'No se pudo reanudar la toma de pedidos.');
+    } finally {
+      setTogglePending(false);
+    }
   }
 
   function handleExit() {
@@ -95,11 +125,18 @@ export function KitchenHeader({ token, role, connection }: KitchenHeaderProps) {
         {status && canToggle && (
           <button
             type="button"
+            disabled={togglePending}
             onClick={() => void (status.acceptingOrders ? handlePause() : handleResume())}
-            className="rounded-[var(--radius-sm)] bg-[color:var(--color-card-overlay-soft)] px-3 py-1.5 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
+            className="rounded-[var(--radius-sm)] bg-[color:var(--color-card-overlay-soft)] px-3 py-1.5 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             {status.acceptingOrders ? 'Pausar' : 'Reanudar'}
           </button>
+        )}
+
+        {toggleError && (
+          <span role="alert" className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-danger)]">
+            {toggleError}
+          </span>
         )}
       </div>
 

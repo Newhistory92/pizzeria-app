@@ -172,4 +172,41 @@ describe('KitchenHeader', () => {
 
     expect(redirectSpy).toHaveBeenCalledWith('/login');
   });
+
+  /**
+   * Revisión final (Minor, finding 5): antes de este fix, una falla de
+   * `pauseOrders` era una promesa rechazada sin manejar — nada en pantalla,
+   * contra la regla del proyecto de que "la falla queda a la vista". Prueba
+   * el camino de error: el mensaje del backend aparece y el botón se
+   * deshabilita mientras el pedido está en vuelo.
+   */
+  it('muestra un error inline si pausar falla, y deshabilita el botón mientras está en vuelo', async () => {
+    mockStoreStatus({ open: true, acceptingOrders: true, minOrderAmountCents: 500000 });
+    let resolvePause: (value: unknown) => void = () => {};
+    const pausePromise = new Promise((resolve) => {
+      resolvePause = resolve;
+    });
+    server.use(
+      http.post('*/admin/orders/pause', async () => {
+        await pausePromise;
+        return HttpResponse.json({ message: 'No se pudo pausar la tienda' }, { status: 500 });
+      }),
+    );
+
+    renderHeader();
+    const pauseButton = await screen.findByRole('button', { name: 'Pausar' });
+
+    act(() => {
+      pauseButton.click();
+    });
+
+    await waitFor(() => expect(pauseButton).toBeDisabled());
+
+    act(() => {
+      resolvePause(undefined);
+    });
+
+    expect(await screen.findByText('No se pudo pausar la tienda')).toBeInTheDocument();
+    await waitFor(() => expect(pauseButton).not.toBeDisabled());
+  });
 });
