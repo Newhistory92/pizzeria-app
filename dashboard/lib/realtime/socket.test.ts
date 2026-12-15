@@ -162,6 +162,33 @@ describe('connectKitchenSocket', () => {
     expect(handlers.onConnectionChange).toHaveBeenCalledWith('disconnected');
   });
 
+  // Ruling del controller: contra el backend real, un token vencido/
+  // inválido/revocado nunca dispara `connect_error` — `handleConnection`
+  // corre después de que el handshake ya completó y corta con
+  // `socket.disconnect(true)`, que el cliente ve como `disconnect` con la
+  // razón fija de Socket.IO `'io server disconnect'` (sólo se da cuando es
+  // el SERVIDOR el que cuelga). Confirmado leyendo los cinco
+  // `socket.disconnect(true)` del gateway (los tres de `handleConnection` y
+  // el del sweep `disconnectRevokedStaff`): los cinco son rechazo de
+  // auth/rol, ninguno benigno.
+  it('reporta rejected cuando el disconnect viene del servidor (token/rol rechazado)', () => {
+    const handlers = makeHandlers();
+    connectKitchenSocket('token-vencido', handlers);
+
+    trigger('disconnect', 'io server disconnect');
+
+    expect(handlers.onConnectionChange).toHaveBeenCalledWith('rejected');
+  });
+
+  it('reporta disconnected cuando el disconnect NO viene del servidor', () => {
+    const handlers = makeHandlers();
+    connectKitchenSocket('token-abc', handlers);
+
+    trigger('disconnect', 'ping timeout');
+
+    expect(handlers.onConnectionChange).toHaveBeenCalledWith('disconnected');
+  });
+
   it('desconecta y deja de notificar al limpiar', () => {
     const handlers = makeHandlers();
     const cleanup = connectKitchenSocket('token-abc', handlers);

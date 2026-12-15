@@ -43,12 +43,27 @@ interface SubscribeAck {
  * autenticación (token vencido/inválido/ausente), no un problema de red
  * transitorio. Sólo importa si el backend llega a validar el handshake con
  * un middleware de Socket.IO (`io.use`) que corte la conexión antes de que
- * complete — hoy `OrdersGateway.handleConnection` no usa ese mecanismo: lee
- * el token ya con la conexión establecida y, si es inválido, corta con
- * `socket.disconnect(true)` (ver `disconnect` más abajo), así que esta rama
- * es forward-looking más que algo que el backend actual dispare.
+ * complete — hoy `OrdersGateway.handleConnection` no usa ese mecanismo (ver
+ * más abajo), así que esta rama es forward-looking más que algo que el
+ * backend actual dispare.
  */
 const AUTH_ERROR_PATTERN = /auth|token|jwt/i;
+
+/**
+ * Razón fija que Socket.IO (no este backend) le pasa al handler `disconnect`
+ * del cliente cuando es el SERVIDOR el que llama `socket.disconnect()` —
+ * nunca cuando la conexión se cae sola. Ruling del controller, confirmado
+ * leyendo los cinco `socket.disconnect(true)` de
+ * `OrdersGateway.handleConnection` (sin token, token inválido, rol
+ * revocado) y de `disconnectRevokedStaff` (sweep periódico de personal dado
+ * de baja): los cinco son, sin excepción, un rechazo de autenticación o
+ * autorización — no hay ningún `disconnect(true)` del lado servidor por un
+ * motivo benigno en ese archivo. Por eso esta razón sí es una señal
+ * confiable de `'rejected'`, a diferencia de cualquier otra razón
+ * (`'transport close'`, `'ping timeout'`, `'io client disconnect'`, etc.),
+ * que es caída de red o cierre del propio cliente.
+ */
+const SERVER_DISCONNECT_REASON = 'io server disconnect';
 
 /**
  * Conecta al gateway de pedidos (`backend/src/modules/realtime/orders.gateway.ts`),
@@ -62,23 +77,25 @@ const AUTH_ERROR_PATTERN = /auth|token|jwt/i;
  * - `connected`: el handshake conectó Y el ack de `subscribe:kitchen`
  *   aceptó (`{ ok: true }`).
  * - `rejected`: el ack de `subscribe:kitchen` rechazó (`{ ok: false }` —
- *   rol sin acceso a la sala, p. ej. `customer`/`rider`), o un
- *   `connect_error` cuyo mensaje es de autenticación (`AUTH_ERROR_PATTERN`).
- *   En cualquier caso implica re-loguear, no reintentar.
- * - `disconnected`: un `disconnect` (plano, cualquiera sea la razón) o un
+ *   rol sin acceso a la sala, p. ej. `customer`/`rider`); un `connect_error`
+ *   cuyo mensaje es de autenticación (`AUTH_ERROR_PATTERN`, forward-looking,
+ *   ver más arriba); o un `disconnect` con razón
+ *   `SERVER_DISCONNECT_REASON` — hoy, contra el backend real, ésta es la
+ *   única forma en que un token vencido/inválido/revocado se ve del lado
+ *   cliente (ver nota más abajo). En cualquier caso implica re-loguear, no
+ *   reintentar.
+ * - `disconnected`: un `disconnect` con cualquier otra razón, o un
  *   `connect_error` que no matchea `AUTH_ERROR_PATTERN` — red caída u otro
  *   problema transitorio, se reintenta.
  *
- * Nota de discrepancia (ver reporte de la Task 3): el backend actual NO
- * emite `connect_error` para un token inválido/vencido/ausente —
- * `OrdersGateway.handleConnection` corre después de que el handshake ya
- * completó, y corta con `socket.disconnect(true)`, que el cliente ve como
- * `disconnect` (razón `'io server disconnect'`), no como `connect_error`.
- * Esta función NO trata esa razón de `disconnect` como `rejected` porque el
- * plan de esta task especifica "disconnect` (plano) → `disconnected`"
- * (ver brief/self-review de la Task 3) — tratarla distinto sería asumir un
- * contrato que el plan no pidió. Queda documentado para que el controller
- * decida si hace falta ajustar el backend o el plan.
+ * Nota de discrepancia (ver reporte de la Task 3, y el ruling del
+ * controller tras esa nota): el backend actual NO emite `connect_error`
+ * para un token inválido/vencido/ausente — `OrdersGateway.handleConnection`
+ * corre después de que el handshake ya completó, y corta con
+ * `socket.disconnect(true)`. Eso es exactamente lo que
+ * `SERVER_DISCONNECT_REASON` capta: Socket.IO le pasa al cliente la razón
+ * fija `'io server disconnect'` sólo cuando es el servidor el que cuelga
+ * la conexión, nunca en una caída de red.
  */
 export function connectKitchenSocket(
   token: string,
@@ -99,8 +116,8 @@ export function connectKitchenSocket(
     handlers.onConnectionChange(AUTH_ERROR_PATTERN.test(error?.message ?? '') ? 'rejected' : 'disconnected');
   }
 
-  function handleDisconnect(): void {
-    handlers.onConnectionChange('disconnected');
+  function handleDisconnect(reason: string): void {
+    handlers.onConnectionChange(reason === SERVER_DISCONNECT_REASON ? 'rejected' : 'disconnected');
   }
 
   function handleOrderNew(order: OrderDto): void {
