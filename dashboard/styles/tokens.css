@@ -1,0 +1,84 @@
+/*
+ * Tokens de diseño del dashboard.
+ *
+ * Copiados tal cual de la tabla "Dirección visual" en
+ * docs/superpowers/specs/2026-12-14-dashboard-design.md — no redondear ni
+ * aproximar estos valores. Tema único, solo oscuro, sin toggle.
+ */
+
+:root {
+  /* Fondo */
+  --color-bg: #130c0f;
+  --gradient-ambient: linear-gradient(
+    160deg,
+    #1b0d13,
+    #170f14 40%,
+    #18110c 72%,
+    #0c1119
+  );
+
+  /* Tarjeta */
+  --color-card: #231a1e;
+  --color-card-overlay-soft: #ffffff0f;
+  --color-card-overlay-strong: #ffffff17;
+
+  /* Acento */
+  --color-accent: #ff7ba1;
+  --color-accent-hover: #ff95b4;
+  --color-accent-text: #ff9ebb;
+  --color-accent-soft: #ff7ba124;
+
+  /* Semánticos: bien / mal / aviso / info, con variante suave al 14% */
+  --color-success: #6fd09a;
+  --color-success-soft: #6fd09a24;
+  --color-danger: #f48a80;
+  --color-danger-soft: #f48a8024;
+  --color-warning: #ecbb62;
+  --color-warning-soft: #ecbb6224;
+  --color-info: #8cbdf0;
+  --color-info-soft: #8cbdf024;
+
+  /* Series de datos */
+  --color-series-1: #ff7ba1;
+  --color-series-2: #f2b04e;
+  --color-series-3: #7fb2f0;
+
+  /* Texto: principal / secundario / apagado */
+  --color-text-primary: #f6eef0;
+  --color-text-secondary: #ddd0d4;
+  --color-text-muted: #bba9ae;
+
+  /* Líneas: bordes y separadores */
+  --color-line: #fae8ee17;
+  --color-line-strong: #fae8ee2b;
+
+  /* Radios: sm / md / lg / xl */
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-xl: 26px;
+
+  /* Tipografía: única familia */
+  --font-family: "Urbanist", sans-serif;
+
+  /* Escala tipográfica: de etiqueta a display */
+  --font-size-2xs: 11px;
+  --font-size-xs: 12px;
+  --font-size-sm: 12.5px;
+  --font-size-base-sm: 13.5px;
+  --font-size-base: 14px;
+  --font-size-md: 15px;
+  --font-size-lg: 17px;
+  --font-size-xl: 20px;
+  --font-size-2xl: 22px;
+  --font-size-3xl: 26px;
+  --font-size-display: 34px;
+
+  /* Layout del shell */
+  --layout-sidebar-width: 252px;
+  --layout-max-width: 1480px;
+  --layout-gap: 18px;
+
+  /* Easing: todas las transiciones */
+  --easing-standard: cubic-bezier(0.22, 1, 0.36, 1);
+}

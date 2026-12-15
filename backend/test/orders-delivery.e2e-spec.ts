@@ -75,7 +75,7 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
     return rows[0].id;
   };
 
-  const whitelistStaff = async (email: string, role: 'admin' | 'staff'): Promise<void> => {
+  const whitelistStaff = async (email: string, role: 'admin' | 'staff' | 'rider'): Promise<void> => {
     staffEmails.push(email);
     await dataSource.query(
       `insert into staff_allowed_emails (email, role, active)
@@ -203,6 +203,14 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
     customerToken = signToken(customerId, UserRole.CUSTOMER, 'cliente-delivery@gmail.com');
     staffToken = signToken(staffUserId, UserRole.STAFF, 'staff-delivery@pizzeria.com');
     await whitelistStaff('staff-delivery@pizzeria.com', 'staff');
+    // Revisión final (Important, finding 4): `OrdersService.assignRider`
+    // ahora exige que el repartidor siga activo en `staff_allowed_emails`
+    // (mismo criterio que `RidersService.create`/`list()`) — este rider se
+    // siembra insertando directo en `riders`, no vía `RidersService.create`
+    // (que ya hubiera exigido esto), así que sin esta línea quedaba en un
+    // estado que en la vida real no puede darse: repartidor con fila en
+    // `riders` pero sin whitelist.
+    await whitelistStaff('rider-delivery@pizzeria.com', 'rider');
 
     await dataSource.query(
       `insert into riders (user_id, vehicle_type, available) values ($1, 'moto', true)`,

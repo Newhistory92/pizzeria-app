@@ -1,0 +1,25 @@
+@import "tailwindcss";
+@import "../styles/tokens.css";
+
+@theme inline {
+  --color-background: var(--color-bg);
+  --color-foreground: var(--color-text-primary);
+  --font-sans: var(--font-urbanist);
+}
+
+/*
+ * Tema único, solo oscuro — sin media query de prefers-color-scheme ni
+ * toggle. El degradado ambiente es el fondo de toda la app.
+ */
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-bg);
+  background-image: var(--gradient-ambient);
+  background-attachment: fixed;
+  color: var(--color-text-primary);
+  font-family: var(--font-family), var(--font-urbanist), sans-serif;
+}

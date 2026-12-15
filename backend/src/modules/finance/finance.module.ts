@@ -15,10 +15,17 @@ import { FinanceService } from './finance.service';
  * `dataSource.query`, ver el comentario de cada uno), y `@InjectDataSource()`
  * no depende de que ningún módulo registre `forFeature` — mismo caso que
  * `PricingModule`.
+ *
+ * `FinanceService` se exporta (Task 1 del plan de fundaciones del
+ * dashboard): `OrdersModule` la importa para que `OrdersService.findHistory`
+ * reuse `resolveBusinessDayWindowUtc` (el helper de día comercial de este
+ * módulo) en vez de reimplementar esa aritmética. `FinanceModule` nunca
+ * importa `OrdersModule` de vuelta, así que no hace falta `forwardRef`.
  */
 @Module({
   imports: [AuthModule],
   controllers: [FinanceAdminController],
   providers: [ExpensesService, FinanceService],
+  exports: [FinanceService],
 })
 export class FinanceModule {}

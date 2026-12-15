@@ -73,7 +73,8 @@ const STORE_SETTINGS_ID = 1;
  */
 const SALE_STATUSES_SQL = `('accepted', 'ready', 'on_the_way', 'delivered')`;
 
-interface WindowBounds {
+/** Exportado para `resolveBusinessDayWindowUtc` (ver su comentario): el tipo de retorno que otros módulos consumen. */
+export interface WindowBounds {
   /** Instante INCLUSIVO de inicio del día comercial `from` de la ventana. */
   start: Date;
   /** Instante EXCLUSIVO de fin del día comercial `to` de la ventana (el `to` + 1 día, al corte). */
@@ -161,6 +162,26 @@ export class FinanceService {
       .plus({ days: 1 })
       .set({ hour: cutoffHour, minute: 0, second: 0, millisecond: 0 });
     return { start: start.toJSDate(), end: end.toJSDate() };
+  }
+
+  /**
+   * Versión pública de `windowBounds`, para módulos fuera de `finance` que
+   * necesitan traducir un rango de días comerciales (`from`/`to`,
+   * `YYYY-MM-DD`, inclusive) a un rango de instantes `[start, end)` sin
+   * reimplementar esta aritmética (Task 1 del plan de fundaciones del
+   * dashboard: `OrdersService.findHistory` filtra `orders.created_at` por
+   * día comercial, igual que este service filtra sus propias líneas).
+   * Carga la configuración REAL de `store_settings` (zona horaria + hora de
+   * corte) con `loadSettings`, igual que `report` — nunca un valor fijo.
+   * `kind` es irrelevante para `windowBounds` (sólo mira `from`/`to`), así
+   * que se arma con un valor cualquiera del catálogo (`'daily'`).
+   */
+  async resolveBusinessDayWindowUtc(
+    from: string,
+    to: string,
+  ): Promise<WindowBounds> {
+    const { timezone, cutoffHour } = await this.loadSettings();
+    return this.windowBounds({ kind: 'daily', from, to }, timezone, cutoffHour);
   }
 
   private async reportForWindow(
