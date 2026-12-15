@@ -357,6 +357,123 @@ describe('/cocina', () => {
     await waitFor(() => expect(columna.className).not.toMatch(/animate-pulse/));
   });
 
+  /**
+   * Revisión final (Critical): antes de este fix, "sin acusar" se derivaba
+   * de `lastNewOrderId` (solo lo fija el handler `onOrderNew` del socket) —
+   * un pedido pendiente que llega por CUALQUIER otro camino (el refetch
+   * completo al reconectar, el polling de respaldo cada 10s, o uno que ya
+   * estaba pendiente al montar la página) nunca encendía el sonido ni el
+   * pulso. Este test fuerza ese otro camino: el pedido nuevo entra a la
+   * caché vía el refetch de reconexión (`connection` pasando a
+   * `'connected'`), nunca vía `onOrderNew`.
+   */
+  it('un pedido pendiente que llega por un refetch de la cola (no por kitchen:order-new) también enciende la alerta', async () => {
+    saveSession(aSession());
+    mockQueue([]);
+    mockPlayer.unlock.mockResolvedValue(true);
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+    const columna = screen.getByTestId('kitchen-column-pending_acceptance');
+
+    const activar = await screen.findByRole('button', { name: 'Activar sonido' });
+    await act(async () => {
+      activar.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(columna.className).not.toMatch(/animate-pulse/);
+
+    // El servidor ahora tiene un pedido pendiente nuevo — se entera por el
+    // refetch completo que dispara una transición a 'connected', nunca por
+    // `onOrderNew`.
+    mockQueue([buildOrder({ id: 'via-refetch', status: 'pending_acceptance' })]);
+    act(() => {
+      latestHandlers().onConnectionChange('disconnected');
+    });
+    act(() => {
+      latestHandlers().onConnectionChange('connected');
+    });
+
+    await within(columna).findByText('#1043');
+    await waitFor(() => expect(columna.className).toMatch(/animate-pulse/));
+    expect(await screen.findByRole('button', { name: 'Acusar recibo' })).toBeInTheDocument();
+  });
+
+  /**
+   * Revisión final, hallazgo plegado (Minor 1 del reviewer): el spec pide
+   * que la alerta calle "hasta que alguien toca la tarjeta O la acepta" —
+   * tocar una tarjeta tiene que acusar recibo de ESE pedido puntual, sin
+   * tocar el estado de las demás tarjetas pendientes que siguen sin abrirse.
+   */
+  it('abrir una tarjeta acusa recibo de ese pedido sin silenciar a los demás pendientes', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'a', orderNumber: 2001, status: 'pending_acceptance' }),
+      buildOrder({ id: 'b', orderNumber: 2002, status: 'pending_acceptance' }),
+    ]);
+    mockPlayer.unlock.mockResolvedValue(true);
+    server.use(
+      http.get('*/orders/a', () =>
+        HttpResponse.json(buildOrder({ id: 'a', orderNumber: 2001, status: 'pending_acceptance' })),
+      ),
+    );
+    renderPage();
+
+    const columna = screen.getByTestId('kitchen-column-pending_acceptance');
+    const tarjetaA = await screen.findByRole('button', { name: 'Pedido #2001' });
+
+    const activar = await screen.findByRole('button', { name: 'Activar sonido' });
+    await act(async () => {
+      activar.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    // Los dos pedidos ya estaban pendientes al montar la página — los dos empiezan sin acusar.
+    await waitFor(() => expect(columna.className).toMatch(/animate-pulse/));
+    expect(await screen.findByRole('button', { name: 'Acusar recibo' })).toBeInTheDocument();
+
+    act(() => {
+      tarjetaA.click();
+    });
+
+    // El pedido 'b' sigue sin acusar: ni el pulso ni "Acusar recibo" desaparecen.
+    expect(await screen.findByText('Pedido #2001')).toBeInTheDocument();
+    expect(columna.className).toMatch(/animate-pulse/);
+    expect(screen.getByRole('button', { name: 'Acusar recibo' })).toBeInTheDocument();
+  });
+
+  it('"Acusar recibo" silencia de una vez a todos los pedidos pendientes actuales', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'a', orderNumber: 3101, status: 'pending_acceptance' }),
+      buildOrder({ id: 'b', orderNumber: 3102, status: 'pending_acceptance' }),
+    ]);
+    mockPlayer.unlock.mockResolvedValue(true);
+    renderPage();
+
+    const columna = screen.getByTestId('kitchen-column-pending_acceptance');
+
+    const activar = await screen.findByRole('button', { name: 'Activar sonido' });
+    await act(async () => {
+      activar.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(columna.className).toMatch(/animate-pulse/));
+
+    const acusar = await screen.findByRole('button', { name: 'Acusar recibo' });
+    act(() => {
+      acusar.click();
+    });
+
+    await waitFor(() => expect(columna.className).not.toMatch(/animate-pulse/));
+    expect(screen.queryByRole('button', { name: 'Acusar recibo' })).not.toBeInTheDocument();
+  });
+
   it('abre el detalle del pedido correcto al tocar su tarjeta', async () => {
     saveSession(aSession());
     mockQueue([

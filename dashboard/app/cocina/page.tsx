@@ -22,16 +22,6 @@ import type { OrderDto, OrderStatus } from '../../lib/orders/types';
 const REEVALUATE_INTERVAL_MS = 30_000;
 
 /**
- * Pausa mínima antes de reabrir el socket tras un `rejected` reconciliado
- * como falso positivo (revisión posterior a la primera entrega de esta
- * tarea — ver el comentario de `reconnectSocket` en `use-kitchen-queue.ts`).
- * No es un backoff sofisticado: alcanza con que la reconexión, en el caso
- * patológico de una falla persistente del lado del backend, no sea un loop
- * síncrono sin ninguna pausa entre intentos.
- */
-const RECONNECT_DELAY_MS = 1_000;
-
-/**
  * Cada cuánto se refresca el `now` que consumen `OrderColumns`/las tarjetas
  * para calcular la antigüedad de cada pedido — las edades se muestran en
  * minutos enteros, así que cada 30s alcanza de sobra. Es un reloj
@@ -71,9 +61,12 @@ function evaluateSession(): GateStatus {
  * transitorio de base de datos al revalidar el rol — y el cliente no puede
  * distinguir los dos casos solo con el evento de desconexión. Por eso acá
  * `connection === 'rejected'` NUNCA bloquea por sí solo: dispara una
- * repregunta a `GET /auth/me` (ver el efecto de reconciliación en
- * `CocinaBoard`) y solo si ESA llamada confirma 401/403 se llega al mismo
- * bloqueo que un vencimiento por reloj. Mismo resto del criterio que
+ * repregunta a `GET /auth/me` (ver el efecto de reconciliación dentro de
+ * `useKitchenQueue`, en `use-kitchen-queue.ts` — revisión final, finding 2:
+ * se movió ahí porque `/pedidos` lo necesita igual) y solo si ESA llamada
+ * confirma 401/403 se llega al mismo bloqueo que un vencimiento por reloj,
+ * a través del `revoked` que el hook expone y que `CocinaBoard` reenvía acá
+ * vía `onSessionRevoked`. Mismo resto del criterio que
  * `SessionGate`: sin sesión → `/login`; vencida por reloj → bloqueo total
  * con `ExpiryOverlay`; los 30 minutos previos al vencimiento → franja, no
  * modal (no tapa el tablero).
@@ -127,11 +120,11 @@ export default function CocinaPage() {
   // el foco ni la visibilidad en todo un turno (el caso real de cocina, con
   // todo llegando por socket). Backstop post-revisión: cada tick TAMBIÉN
   // repregunta `/auth/me` (igual que el timer combinado de `session-gate.tsx`)
-  // — la reconciliación disparada por un `rejected` del socket (en
-  // `CocinaBoard`) sigue siendo el camino rápido, pero si esa reconciliación
-  // revive el socket con éxito, puede que nunca vuelva a rechazar, y sin
-  // este backstop la revocación real quedaría sin ninguna forma de
-  // detectarse hasta que el usuario recargue la pantalla.
+  // — la reconciliación disparada por un `rejected` del socket (dentro de
+  // `useKitchenQueue`) sigue siendo el camino rápido, pero si esa
+  // reconciliación revive el socket con éxito, puede que nunca vuelva a
+  // rechazar, y sin este backstop la revocación real quedaría sin ninguna
+  // forma de detectarse hasta que el usuario recargue la pantalla.
   useEffect(() => {
     const interval = setInterval(() => {
       reevaluate();
@@ -236,25 +229,34 @@ interface CocinaBoardProps {
  * confirme que hay sesión.
  */
 function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) {
-  const { orders, connection, lastNewOrderId, stockAlerts, dismissStockAlerts, reconnectSocket } = useKitchenQueue(
+  const { orders, connection, stockAlerts, dismissStockAlerts, revoked } = useKitchenQueue(
     session.accessToken,
   );
 
-  // "Acusado" vuelve a `false` cada vez que `lastNewOrderId` cambia a un
-  // valor nuevo (brief, Step 4) — tanto el pulso de la columna como el
-  // sonido de `NewOrderAlert` dependen de este mismo estado, nunca de dos
-  // relojes de verdad separados.
-  const [acknowledged, setAcknowledged] = useState(true);
-  const previousNewOrderIdRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (lastNewOrderId !== null && lastNewOrderId !== previousNewOrderIdRef.current) {
-      setAcknowledged(false);
-    }
-    previousNewOrderIdRef.current = lastNewOrderId;
-  }, [lastNewOrderId]);
+  // Revisión final (Critical): "sin acusar" se deriva de los pedidos
+  // PENDIENTES reales, nunca del id del último `kitchen:order-new` — ese
+  // evento es solo uno de varios caminos por los que un pedido pendiente
+  // puede llegar a `orders` (también por el polling de respaldo cada 10s,
+  // por el refetch completo al reconectar, o porque ya estaba pendiente
+  // cuando se montó la página). Atarse solo al evento de socket dejaba
+  // exactamente esos otros caminos sin sonido ni pulso — el "pedido perdido
+  // en silencio" que esta pantalla existe para evitar.
+  const [acknowledgedIds, setAcknowledgedIds] = useState<Set<string>>(new Set());
 
-  const pendingCount = orders.filter((order) => order.status === 'pending_acceptance').length;
-  const pulsingColumn: OrderStatus | null = pendingCount > 0 && !acknowledged ? 'pending_acceptance' : null;
+  const pendingOrders = orders.filter((order) => order.status === 'pending_acceptance');
+  const pendingCount = pendingOrders.length;
+  const unacknowledgedCount = pendingOrders.filter((order) => !acknowledgedIds.has(order.id)).length;
+  const acknowledged = unacknowledgedCount === 0;
+  const pulsingColumn: OrderStatus | null =
+    pendingOrders.length > 0 && unacknowledgedCount > 0 ? 'pending_acceptance' : null;
+
+  // No memoizado a propósito: necesita los `pendingOrders` MÁS RECIENTES en
+  // el momento del click (no los que existían cuando se montó el componente
+  // o se creó un callback estable), y solo se usa como handler de un botón,
+  // nunca como dependencia de otro efecto.
+  function acknowledgeAllPending() {
+    setAcknowledgedIds((prev) => new Set([...prev, ...pendingOrders.map((order) => order.id)]));
+  }
 
   // Único reloj de esta página para la antigüedad de los pedidos (brief,
   // Step 4): ni `OrderColumns` ni `OrderCard` corren su propio timer.
@@ -264,67 +266,35 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
     return () => clearInterval(interval);
   }, []);
 
-  // Reconciliación de un `rejected` del socket (ver el comentario de
-  // `CocinaPage`): dispara apenas `connection` pasa a `'rejected'`, nunca
-  // espera al timer de 30s del gate. Un 401/403 es la señal autoritativa de
-  // vencimiento/revocación. `reconcilingRef` evita relanzar una segunda
-  // consulta mientras la primera sigue en vuelo si `connection` sigue en
-  // `'rejected'` entre renders.
-  //
-  // Revisión posterior a la primera entrega (Critical): un 200 NO significa
-  // "no hace falta hacer nada". `socket.io-client` destruye el socket ante
-  // un `disconnect(true)` iniciado por el servidor y NO lo reconecta solo
-  // (a diferencia de una caída de red común) — así que sin forzar una
-  // conexión nueva, un `rejected` que termina siendo el hiccup transitorio
-  // de base de datos de la Task 3 dejaría el feed en vivo muerto en
-  // silencio por el resto del turno, exactamente lo que esta pantalla existe
-  // para evitar. Por eso el 200 agenda `reconnectSocket()` (con una pausa
-  // mínima, `RECONNECT_DELAY_MS`, para no entrar en un loop síncrono si el
-  // problema de fondo persiste) en vez de no hacer nada.
-  const reconcilingRef = useRef(false);
-  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
+  // La reconciliación de un `rejected` del socket contra `/auth/me` (y, si
+  // confirma 200, la reapertura del socket) ahora vive en
+  // `useKitchenQueue` (revisión final, finding 2) — `/pedidos` la necesita
+  // igual que `/cocina`, así que dejó de ser código propio de esta página.
+  // Acá solo queda reaccionar a `revoked` cuando el hook confirma una
+  // revocación real. `revokedHandledRef` evita invocar `onSessionRevoked`
+  // más de una vez para la misma revocación (p. ej. si `revoked` se
+  // mantiene en el mismo valor entre renders).
+  const revokedHandledRef = useRef<'expired' | 'forbidden' | null>(null);
   useEffect(() => {
-    return () => {
-      if (reconnectTimeoutRef.current !== null) {
-        clearTimeout(reconnectTimeoutRef.current);
-      }
-    };
-  }, []);
-
-  useEffect(() => {
-    if (connection !== 'rejected' || reconcilingRef.current) {
-      return;
+    if (revoked !== null && revokedHandledRef.current !== revoked) {
+      revokedHandledRef.current = revoked;
+      onSessionRevoked(revoked);
     }
-    reconcilingRef.current = true;
-    void (async () => {
-      try {
-        await apiFetch('/auth/me', { token: session.accessToken });
-        // 200: no fue una revocación real (p. ej. el hiccup de base de
-        // datos que encontró el reviewer de la Task 3) — pero el socket SÍ
-        // quedó muerto, así que hay que abrir uno nuevo a mano.
-        reconnectTimeoutRef.current = setTimeout(() => {
-          reconnectSocket();
-        }, RECONNECT_DELAY_MS);
-      } catch (error) {
-        if (error instanceof ForbiddenError) {
-          onSessionRevoked('forbidden');
-        } else if (error instanceof SessionExpiredError) {
-          onSessionRevoked('expired');
-        }
-        // Cualquier otro error (de red, por ejemplo) se ignora: la próxima
-        // vez que `connection` vuelva a `'rejected'` se reintenta solo. El
-        // backstop del timer periódico de `CocinaPage` (`pollAuthMe`) sigue
-        // corriendo en paralelo por si este camino nunca vuelve a dispararse.
-      } finally {
-        reconcilingRef.current = false;
-      }
-    })();
-  }, [connection, session.accessToken, onSessionRevoked, reconnectSocket]);
+  }, [revoked, onSessionRevoked]);
 
   const [assignRiderOrder, setAssignRiderOrder] = useState<OrderDto | null>(null);
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);
   const openOrder = openOrderId ? orders.find((order) => order.id === openOrderId) ?? null : null;
+
+  // "Abrir una tarjeta" también acusa recibo de ESE pedido puntual (spec:
+  // la alerta calla "hasta que alguien toca la tarjeta o la acepta") — sin
+  // tocar el estado de las demás tarjetas pendientes que siguen sin abrirse.
+  // Agregar el id de un pedido que no está pendiente es inofensivo: nunca
+  // contaba como "sin acusar", así que no hace falta filtrar por estado acá.
+  function openOrderAndAcknowledge(orderId: string) {
+    setAcknowledgedIds((prev) => new Set(prev).add(orderId));
+    setOpenOrderId(orderId);
+  }
 
   function renderActions(order: OrderDto) {
     return (
@@ -344,7 +314,7 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
       <ConnectionBanner connection={connection} />
       <StockAlert alerts={stockAlerts} onDismiss={dismissStockAlerts} />
       <div className="px-4 pt-4">
-        <NewOrderAlert pendingCount={pendingCount} acknowledged={acknowledged} onAcknowledge={() => setAcknowledged(true)} />
+        <NewOrderAlert pendingCount={pendingCount} acknowledged={acknowledged} onAcknowledge={acknowledgeAllPending} />
       </div>
 
       <div className="flex-1 overflow-hidden px-4 py-4">
@@ -352,7 +322,7 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
           orders={orders}
           now={now}
           renderActions={renderActions}
-          onOpen={setOpenOrderId}
+          onOpen={openOrderAndAcknowledge}
           pulsingColumn={pulsingColumn}
         />
       </div>
