@@ -223,6 +223,44 @@ describe('/cocina', () => {
     expect(screen.getByText('NUEVOS')).toBeInTheDocument();
   });
 
+  /**
+   * Revisión post-entrega (Critical): el test de arriba solo probaba que la
+   * pantalla no se bloqueaba, nunca que el feed en vivo seguía vivo de
+   * verdad. `socket.io-client` destruye el socket ante un
+   * `disconnect(true)` del servidor y NO lo reconecta solo (a diferencia de
+   * una caída de red común) — sin `reconnectSocket()`, un 200 de
+   * `/auth/me` dejaba la pantalla "viva pero muerta": sin bloqueo, pero
+   * también sin ningún evento más por el resto del turno. Acá se verifica
+   * el round-trip completo: tras el 200, `connectKitchenSocket` se llama
+   * una SEGUNDA vez (conexión nueva, no una resurrección de la vieja) y un
+   * `onOrderNew` de ESA conexión nueva sí actualiza la cola en pantalla.
+   */
+  it('tras un 200 de /auth/me, reabre el socket y el feed vuelve a recibir pedidos', async () => {
+    saveSession(aSession());
+    mockQueue([]);
+    mockAuthMe(200);
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+    expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      latestHandlers().onConnectionChange('rejected');
+    });
+    await waitFor(() => expect(authMeCallCount).toBe(1));
+
+    // La reconexión tiene una pausa mínima a propósito (no es un loop
+    // síncrono) — hay que esperarla con timers reales.
+    await waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+
+    act(() => {
+      latestHandlers().onOrderNew(buildOrder({ id: 'tras-reconexion', orderNumber: 2050 }));
+    });
+
+    const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
+    expect(await within(nuevos).findByText('#2050')).toBeInTheDocument();
+  }, 10_000);
+
   it('bloquea cuando /auth/me confirma el rechazo', async () => {
     saveSession(aSession());
     mockQueue([]);
@@ -317,6 +355,49 @@ describe('/cocina', () => {
     });
 
     await waitFor(() => expect(columna.className).not.toMatch(/animate-pulse/));
+  });
+
+  it('abre el detalle del pedido correcto al tocar su tarjeta', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'a', orderNumber: 1001, status: 'pending_acceptance' }),
+      buildOrder({ id: 'b', orderNumber: 1002, status: 'accepted' }),
+    ]);
+    server.use(
+      http.get('*/orders/b', () =>
+        HttpResponse.json(buildOrder({ id: 'b', orderNumber: 1002, status: 'accepted' })),
+      ),
+    );
+    renderPage();
+
+    const tarjetaB = await screen.findByRole('button', { name: 'Pedido #1002' });
+    act(() => {
+      tarjetaB.click();
+    });
+
+    // El detalle muestra el pedido tocado, no el otro que también está en pantalla.
+    expect(await screen.findByText('Pedido #1002')).toBeInTheDocument();
+    expect(screen.queryByText('Pedido #1001')).not.toBeInTheDocument();
+  });
+
+  it('abre el diálogo de asignar repartidor para el pedido correcto, no para el primero de la columna', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'r1', orderNumber: 3001, status: 'ready' }),
+      buildOrder({ id: 'r2', orderNumber: 3002, status: 'ready' }),
+    ]);
+    server.use(http.get('*/admin/riders', () => HttpResponse.json([])));
+    renderPage();
+
+    const asignarButtons = await screen.findAllByRole('button', { name: 'Asignar repartidor' });
+    expect(asignarButtons).toHaveLength(2);
+
+    act(() => {
+      asignarButtons[1].click();
+    });
+
+    expect(await screen.findByText('Asignar repartidor al pedido #3002')).toBeInTheDocument();
+    expect(screen.queryByText('Asignar repartidor al pedido #3001')).not.toBeInTheDocument();
   });
 
   it('el primer render no depende de localStorage (equivalente a SSR vs. primer pintado del cliente)', () => {

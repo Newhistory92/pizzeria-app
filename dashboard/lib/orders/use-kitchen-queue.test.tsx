@@ -277,6 +277,52 @@ describe('useKitchenQueue', () => {
     expect(fetchCount).toBe(2);
   });
 
+  /**
+   * Task 10, el hallazgo que motivó agregar `reconnectSocket`: tras un
+   * `disconnect(true)` iniciado por el servidor (que es como llega un
+   * `'rejected'`), `socket.io-client` destruye el socket y NO lo reconecta
+   * solo — a diferencia de una caída de red común. Sin esta función, un
+   * `'rejected'` que termina siendo un falso positivo (hiccup transitorio
+   * de base de datos, Task 3) dejaría el feed en vivo muerto en silencio
+   * por el resto del turno. Acá se verifica que llamarla tira el socket
+   * viejo y abre uno nuevo — una conexión nueva, no una resurrección de la
+   * anterior (`connectKitchenSocket` se llama una segunda vez).
+   */
+  it('reconnectSocket tira el socket actual y abre uno nuevo', async () => {
+    mockQueueResponse([]);
+    const { result } = renderQueue(TOKEN);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1));
+
+    const firstCleanup = latestCleanup();
+
+    act(() => {
+      result.current.reconnectSocket();
+    });
+
+    expect(firstCleanup).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(2));
+    // Mismo token, mismo tipo de llamada — es una conexión nueva, no un reintento con otros parámetros.
+    expect(connectKitchenSocketMock.mock.calls[1][0]).toBe(TOKEN);
+  });
+
+  it('el feed vuelve a recibir eventos tras reconnectSocket', async () => {
+    mockQueueResponse([]);
+    const { result } = renderQueue(TOKEN);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      result.current.reconnectSocket();
+    });
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(2));
+
+    const fresh = buildOrder({ id: 'post-reconnect' });
+    act(() => {
+      latestHandlers().onOrderNew(fresh);
+    });
+
+    await waitFor(() => expect(result.current.orders).toEqual([fresh]));
+  });
+
   it('limpia la conexión de socket cuando el token cambia', async () => {
     mockQueueResponse([]);
     const { rerender } = renderQueue(TOKEN);

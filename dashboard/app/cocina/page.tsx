@@ -14,12 +14,22 @@ import { StockAlert } from '../../components/kitchen/stock-alert';
 import { ExpiryOverlay } from '../../components/session/expiry-overlay';
 import { clearSession, loadSession, sessionState } from '../../lib/auth/session';
 import type { Session } from '../../lib/auth/session';
-import { apiFetch } from '../../lib/api/client';
+import { apiFetch, onApiAuthError } from '../../lib/api/client';
 import { ForbiddenError, SessionExpiredError } from '../../lib/api/errors';
 import type { OrderDto, OrderStatus } from '../../lib/orders/types';
 
 /** Mismo intervalo que `SessionGate` (`REEVALUATE_INTERVAL_MS`) para la reevaluación del reloj local — no hace falta que coincida, pero reusar el valor evita inventar un segundo número mágico. */
 const REEVALUATE_INTERVAL_MS = 30_000;
+
+/**
+ * Pausa mínima antes de reabrir el socket tras un `rejected` reconciliado
+ * como falso positivo (revisión posterior a la primera entrega de esta
+ * tarea — ver el comentario de `reconnectSocket` en `use-kitchen-queue.ts`).
+ * No es un backoff sofisticado: alcanza con que la reconexión, en el caso
+ * patológico de una falla persistente del lado del backend, no sea un loop
+ * síncrono sin ninguna pausa entre intentos.
+ */
+const RECONNECT_DELAY_MS = 1_000;
 
 /**
  * Cada cuánto se refresca el `now` que consumen `OrderColumns`/las tarjetas
@@ -61,12 +71,22 @@ function evaluateSession(): GateStatus {
  * transitorio de base de datos al revalidar el rol — y el cliente no puede
  * distinguir los dos casos solo con el evento de desconexión. Por eso acá
  * `connection === 'rejected'` NUNCA bloquea por sí solo: dispara una
- * repregunta a `GET /auth/me` (ver `reconcileRejection` en `CocinaBoard`) y
- * solo si ESA llamada confirma 401/403 se llega al mismo bloqueo que un
- * vencimiento por reloj. Mismo resto del criterio que `SessionGate`: sin
- * sesión → `/login`; vencida por reloj → bloqueo total con `ExpiryOverlay`;
- * los 30 minutos previos al vencimiento → franja, no modal (no tapa el
- * tablero).
+ * repregunta a `GET /auth/me` (ver el efecto de reconciliación en
+ * `CocinaBoard`) y solo si ESA llamada confirma 401/403 se llega al mismo
+ * bloqueo que un vencimiento por reloj. Mismo resto del criterio que
+ * `SessionGate`: sin sesión → `/login`; vencida por reloj → bloqueo total
+ * con `ExpiryOverlay`; los 30 minutos previos al vencimiento → franja, no
+ * modal (no tapa el tablero).
+ *
+ * **Backstop post-revisión (ya no alcanza con esperar a que el socket
+ * vuelva a `'rejected'`):** si la reconciliación de un `rejected` revive el
+ * socket con éxito (ver `reconnectSocket` en `use-kitchen-queue.ts`), puede
+ * que el socket no vuelva a rechazar nunca más — y con él, la única vía
+ * para detectar una revocación real DESPUÉS de ese punto desaparecería. Por
+ * eso este gate, igual que `SessionGate`, también repregunta `/auth/me` en
+ * cada tick del timer periódico (`pollAuthMe` más abajo) y se suscribe al
+ * canal compartido de 401 (`onApiAuthError`) para no depender solo del
+ * camino del socket.
  *
  * Mismo cuidado de hidratación que `session-gate.tsx` (Finding 3 de esa
  * revisión): el estado inicial es el literal `loading`, nunca el resultado
@@ -105,13 +125,54 @@ export default function CocinaPage() {
 
   // Timer periódico: relee el reloj local para una pantalla que nunca pierde
   // el foco ni la visibilidad en todo un turno (el caso real de cocina, con
-  // todo llegando por socket). La repregunta a `/auth/me` ante un `rejected`
-  // del socket vive en `CocinaBoard`, disparada por ESE estado, no por este
-  // timer — ver el comentario de arriba.
+  // todo llegando por socket). Backstop post-revisión: cada tick TAMBIÉN
+  // repregunta `/auth/me` (igual que el timer combinado de `session-gate.tsx`)
+  // — la reconciliación disparada por un `rejected` del socket (en
+  // `CocinaBoard`) sigue siendo el camino rápido, pero si esa reconciliación
+  // revive el socket con éxito, puede que nunca vuelva a rechazar, y sin
+  // este backstop la revocación real quedaría sin ninguna forma de
+  // detectarse hasta que el usuario recargue la pantalla.
   useEffect(() => {
-    const interval = setInterval(reevaluate, REEVALUATE_INTERVAL_MS);
+    const interval = setInterval(() => {
+      reevaluate();
+      void pollAuthMe();
+    }, REEVALUATE_INTERVAL_MS);
     return () => clearInterval(interval);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [reevaluate]);
+
+  async function pollAuthMe(): Promise<void> {
+    const session = loadSession();
+    if (!session) {
+      return;
+    }
+    try {
+      await apiFetch('/auth/me', { token: session.accessToken });
+    } catch (error) {
+      // Un 403 de ESTA llamada puntual es la señal autoritativa de
+      // revocación, igual que en `session-gate.tsx` — se decide acá mismo,
+      // no por el canal compartido, porque solo este poll sabe que el 403
+      // vino de `/auth/me`. Un 401 ya viaja por `onApiAuthError` (abajo) y
+      // deja `expired` igual; cualquier otro error (de red) se ignora, el
+      // próximo tick reintenta.
+      if (error instanceof ForbiddenError) {
+        setStatus({ kind: 'forbidden' });
+      }
+    }
+  }
+
+  // Canal compartido de 401 (mismo que consume `SessionGate`): un 401 de
+  // CUALQUIER llamado (incluido el `pollAuthMe` de arriba) fuerza `expired`
+  // sin esperar al próximo tick.
+  useEffect(
+    () =>
+      onApiAuthError((error) => {
+        if (error instanceof SessionExpiredError) {
+          setStatus({ kind: 'expired' });
+        }
+      }),
+    [],
+  );
 
   useEffect(() => {
     if (status.kind === 'none') {
@@ -175,7 +236,7 @@ interface CocinaBoardProps {
  * confirme que hay sesión.
  */
 function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) {
-  const { orders, connection, lastNewOrderId, stockAlerts, dismissStockAlerts } = useKitchenQueue(
+  const { orders, connection, lastNewOrderId, stockAlerts, dismissStockAlerts, reconnectSocket } = useKitchenQueue(
     session.accessToken,
   );
 
@@ -205,14 +266,32 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
 
   // Reconciliación de un `rejected` del socket (ver el comentario de
   // `CocinaPage`): dispara apenas `connection` pasa a `'rejected'`, nunca
-  // espera al timer de 30s del gate. Un 200 de `/auth/me` dice "no fue una
-  // revocación" y NO hace nada (el socket sigue solo con su propio loop de
-  // reconexión, y mientras tanto la pantalla se ve exactamente como un
-  // `'disconnected'` cualquiera); un 401/403 sí es la señal autoritativa de
+  // espera al timer de 30s del gate. Un 401/403 es la señal autoritativa de
   // vencimiento/revocación. `reconcilingRef` evita relanzar una segunda
   // consulta mientras la primera sigue en vuelo si `connection` sigue en
   // `'rejected'` entre renders.
+  //
+  // Revisión posterior a la primera entrega (Critical): un 200 NO significa
+  // "no hace falta hacer nada". `socket.io-client` destruye el socket ante
+  // un `disconnect(true)` iniciado por el servidor y NO lo reconecta solo
+  // (a diferencia de una caída de red común) — así que sin forzar una
+  // conexión nueva, un `rejected` que termina siendo el hiccup transitorio
+  // de base de datos de la Task 3 dejaría el feed en vivo muerto en
+  // silencio por el resto del turno, exactamente lo que esta pantalla existe
+  // para evitar. Por eso el 200 agenda `reconnectSocket()` (con una pausa
+  // mínima, `RECONNECT_DELAY_MS`, para no entrar en un loop síncrono si el
+  // problema de fondo persiste) en vez de no hacer nada.
   const reconcilingRef = useRef(false);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (reconnectTimeoutRef.current !== null) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (connection !== 'rejected' || reconcilingRef.current) {
       return;
@@ -222,8 +301,11 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
       try {
         await apiFetch('/auth/me', { token: session.accessToken });
         // 200: no fue una revocación real (p. ej. el hiccup de base de
-        // datos que encontró el reviewer de la Task 3) — nada que hacer,
-        // el socket reintenta solo.
+        // datos que encontró el reviewer de la Task 3) — pero el socket SÍ
+        // quedó muerto, así que hay que abrir uno nuevo a mano.
+        reconnectTimeoutRef.current = setTimeout(() => {
+          reconnectSocket();
+        }, RECONNECT_DELAY_MS);
       } catch (error) {
         if (error instanceof ForbiddenError) {
           onSessionRevoked('forbidden');
@@ -231,12 +313,14 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
           onSessionRevoked('expired');
         }
         // Cualquier otro error (de red, por ejemplo) se ignora: la próxima
-        // vez que `connection` vuelva a `'rejected'` se reintenta solo.
+        // vez que `connection` vuelva a `'rejected'` se reintenta solo. El
+        // backstop del timer periódico de `CocinaPage` (`pollAuthMe`) sigue
+        // corriendo en paralelo por si este camino nunca vuelve a dispararse.
       } finally {
         reconcilingRef.current = false;
       }
     })();
-  }, [connection, session.accessToken, onSessionRevoked]);
+  }, [connection, session.accessToken, onSessionRevoked, reconnectSocket]);
 
   const [assignRiderOrder, setAssignRiderOrder] = useState<OrderDto | null>(null);
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);

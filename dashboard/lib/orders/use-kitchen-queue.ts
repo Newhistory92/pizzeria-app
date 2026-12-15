@@ -20,6 +20,24 @@ export interface UseKitchenQueueResult {
   /** Los `stock:low` acumulados del turno — los consume el aviso visual de la Task 10. */
   stockAlerts: StockLowEvent[];
   dismissStockAlerts(): void;
+  /**
+   * Cierra el socket actual (si quedó vivo) y abre uno nuevo de cero.
+   *
+   * Hace falta porque un `'rejected'` que termina siendo un falso positivo
+   * (Task 10, el hallazgo de la Task 3: un hiccup transitorio de base de
+   * datos en `resolveRole` también dispara `socket.disconnect(true)`) deja
+   * el socket realmente MUERTO, no "reintentando solo": `socket.io-client`
+   * llama a `this.destroy()` ante un `disconnect(true)` iniciado por el
+   * servidor (ver el comentario de `connectKitchenSocket` en
+   * `realtime/socket.ts` y la doc de la librería: "the disconnection was
+   * initiated by the server, you need to manually reconnect"). El
+   * reconector automático del `Manager` nunca entra en juego en ese
+   * camino — a diferencia de una caída de red común, donde sí reintenta
+   * solo. Por eso esto no resucita el socket viejo (la librería no lo
+   * permite) sino que fuerza que el efecto de abajo lo tire y abra uno
+   * nuevo.
+   */
+  reconnectSocket(): void;
 }
 
 /**
@@ -40,6 +58,9 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
   const [connection, setConnection] = useState<ConnectionState>('connecting');
   const [lastNewOrderId, setLastNewOrderId] = useState<string | null>(null);
   const [stockAlerts, setStockAlerts] = useState<StockLowEvent[]>([]);
+  // Cambiar este contador es la única señal que el efecto de abajo necesita
+  // para tirar el socket actual y abrir uno nuevo — ver `reconnectSocket`.
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   const query = useQuery({
     queryKey: KITCHEN_QUEUE_KEY,
@@ -100,10 +121,18 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
     });
 
     return cleanup;
-  }, [token, queryClient]);
+    // `reconnectNonce` no cambia nunca el token ni el query client: solo
+    // está acá para forzar que este efecto se limpie (tira el socket
+    // actual) y vuelva a correr (abre uno nuevo) cuando alguien llama a
+    // `reconnectSocket()`.
+  }, [token, queryClient, reconnectNonce]);
 
   const dismissStockAlerts = useCallback(() => {
     setStockAlerts([]);
+  }, []);
+
+  const reconnectSocket = useCallback(() => {
+    setReconnectNonce((n) => n + 1);
   }, []);
 
   return {
@@ -114,5 +143,6 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
     lastNewOrderId,
     stockAlerts,
     dismissStockAlerts,
+    reconnectSocket,
   };
 }
