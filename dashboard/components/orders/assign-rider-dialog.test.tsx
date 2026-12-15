@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { AssignRiderDialog } from './assign-rider-dialog';
+import { OrderDetail } from './order-detail';
 import type { OrderDto, RiderDto } from '../../lib/orders/types';
 
 const TOKEN = 't0k3n';
@@ -217,5 +218,45 @@ describe('AssignRiderDialog', () => {
 
     fireEvent.click(screen.getByRole('radio', { name: /Juan Pérez/ }));
     expect(screen.getByRole('button', { name: /confirmar/i })).not.toBeDisabled();
+  });
+
+  /**
+   * Revisión final (Important, finding 3): `AssignRiderDialog` y
+   * `OrderDetail` son los dos `fixed inset-0` a pantalla completa de esta
+   * pantalla, y pueden estar montados a la vez (abrir "Asignar repartidor"
+   * desde dentro del detalle abierto). Con los dos en el mismo z-index, el
+   * que pinta encima depende solo del orden en el árbol JSX — este test no
+   * puede simular el stacking visual real bajo jsdom, pero sí puede
+   * verificar la causa estructural: el diálogo tiene que declarar un
+   * z-index numéricamente mayor al de `OrderDetail`, sin importar cuál de
+   * los dos aparece antes en el árbol.
+   */
+  it('declara un z-index mayor al de OrderDetail para no quedar tapado cuando los dos están montados', async () => {
+    mockRiders([buildRider({ userId: 'rider-1', name: 'Juan Pérez' })]);
+    const order = buildOrder();
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <OrderDetail orderId={order.id} token={TOKEN} onClose={vi.fn()} actions={null} />
+        <AssignRiderDialog order={order} token={TOKEN} open onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const detailNode = container.querySelector('.z-50');
+    const dialogNode = screen.getByRole('dialog');
+
+    expect(detailNode).not.toBeNull();
+    expect(dialogNode.className).toMatch(/z-\[60\]/);
+
+    function zIndexOf(className: string): number {
+      const bracketMatch = className.match(/z-\[(\d+)\]/);
+      if (bracketMatch) {
+        return Number(bracketMatch[1]);
+      }
+      const plainMatch = className.match(/z-(\d+)/);
+      return plainMatch ? Number(plainMatch[1]) : -Infinity;
+    }
+
+    expect(zIndexOf(dialogNode.className)).toBeGreaterThan(zIndexOf(detailNode!.className));
   });
 });

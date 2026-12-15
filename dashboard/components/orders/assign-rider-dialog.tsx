@@ -112,7 +112,17 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      // `z-[60]`, no `z-50`: revisión final (Important, finding 3). Este
+      // diálogo y `OrderDetail` son los dos `fixed inset-0` a pantalla
+      // completa de esta pantalla, y ambos pueden estar montados a la vez
+      // (abrir "Asignar repartidor" desde dentro del detalle abierto). Con
+      // los dos en `z-50`, cuál pinta encima dependía del orden en el árbol
+      // JSX — en las dos páginas que usan este diálogo (`/cocina` y
+      // `/pedidos`) el diálogo se monta ANTES que el detalle, así que el
+      // detalle (opaco) pintaba por encima y el diálogo quedaba invisible
+      // debajo. Subir el z-index acá, en el componente que reusan las dos
+      // páginas, arregla las dos de una vez sin depender del orden del JSX.
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
     >
       <div className="flex w-full max-w-md flex-col gap-4 rounded-[var(--radius-lg)] bg-[color:var(--color-card)] p-4">
         <h2 id={titleId} className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
