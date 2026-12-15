@@ -432,17 +432,20 @@ El corazón del plan: lo que hace que un pedido no se pierda.
 - Test: `dashboard/lib/orders/use-kitchen-queue.test.tsx`
 
 **Interfaces:**
-- Consumes: `fetchKitchenQueue` (Task 2), `connectKitchenSocket` y
-  `ConnectionState` (Task 3).
+- Consumes: `fetchKitchenQueue` (Task 2), `connectKitchenSocket`,
+  `ConnectionState` y `StockLowEvent` (Task 3).
 - Produces:
   - `applyOrderEvent(queue: OrderDto[], order: OrderDto): OrderDto[]` — puro:
     reemplaza por `id` si está, lo agrega al final si es activo y no está, y lo
     **saca** si su estado ya no es de cocina. Mantiene el orden por
     `createdAt asc`.
-  - `useKitchenQueue(token: string): { orders: OrderDto[]; connection: ConnectionState; isLoading: boolean; error: Error | null; reload(): void; lastNewOrderId: string | null; stockAlerts: StockLowEvent[]; dismissStockAlerts(): void }`
+  - `useKitchenQueue(token: string): { orders: OrderDto[]; connection: ConnectionState; isLoading: boolean; error: Error | null; lastNewOrderId: string | null; stockAlerts: StockLowEvent[]; dismissStockAlerts(): void }`
     — `lastNewOrderId` es lo que consume la alerta de la Task 6;
     `stockAlerts` acumula los `stock:low` del turno para el aviso visual de la
-    Task 10 (este hook es el único que tiene el socket abierto).
+    Task 10 (este hook es el único que tiene el socket abierto). Sin `reload`:
+    nada lo consume (la reconexión ya dispara su propio refetch único, y no
+    hay botón de "reintentar" manual en el diseño) y un método sin test propio
+    es superficie muerta.
   - `KITCHEN_QUEUE_KEY = ['kitchen-queue'] as const` (clave de React Query).
 
 - [ ] **Step 1: Escribir los tests del reducer puro**
@@ -670,8 +673,14 @@ git commit -m "feat(dashboard): alerta sonora persistente de pedido nuevo"
     — mientras hay una acción en vuelo para un pedido, sus botones quedan
     deshabilitados; cuando termina, parchea la caché con el `OrderDto` que
     devolvió el backend (o refetchea si devolvió `void`).
-  - `<OrderActions order={OrderDto} role={Role} token={string} />` — los
+  - `<OrderActions order={OrderDto} role={Role} token={string} onAssignRider?={(order: OrderDto) => void} />` — los
     botones de la columna que corresponde al estado del pedido.
+    `onAssignRider` es opcional y aditivo (ruling del controller tras la
+    Task 7: sin algún gancho así, el botón "Asignar repartidor" de la
+    columna `ready` quedaría muerto hasta la Task 10, y no hay forma más
+    simple dentro de un `OrderActions` por tarjeta de avisarle al padre
+    "este pedido quiere asignar repartidor"); la Task 10 lo pasa para
+    abrir el `AssignRiderDialog` de la Task 8 con el pedido clickeado.
 
 - [ ] **Step 1: Escribir los tests que fallan**
 
@@ -866,8 +875,16 @@ it('muestra el banner mientras está desconectado y lo saca al reconectar', asyn
   // 'Sin conexión — reintentando'
 });
 it('bloquea la pantalla entera cuando la sesión vence', async () => { /* 'Sesión vencida' */ });
-it('bloquea la pantalla cuando el socket rechaza el handshake', async () => {
-  // connection === 'rejected' lleva al mismo bloqueo aunque el reloj local diga otra cosa
+it('ante un rechazo del socket, reconcilia contra /auth/me antes de bloquear', async () => {
+  // connection === 'rejected' dispara un GET /auth/me; si responde 200 (el
+  // usuario sigue siendo válido) NO bloquea — fue un disconnect(true) del
+  // backend por otra causa (ver Task 3, hallazgo del reviewer: un hiccup de
+  // base de datos en `resolveRole` también dispara `disconnect(true)`, y el
+  // socket no puede distinguirlo de una revocación real)
+});
+it('bloquea cuando /auth/me confirma el rechazo', async () => {
+  // connection === 'rejected' + GET /auth/me responde 401/403 => mismo
+  // bloqueo que 'Sesión vencida'
 });
 it('avisa 30 minutos antes de que venza el token sin tapar el tablero', async () => { /* aviso + columnas visibles */ });
 it('muestra el stock bajo como aviso visual y sin sonido', async () => {
@@ -895,8 +912,17 @@ y "Salir" que hace `clearSession()` y manda a `/login`.
 - [ ] **Step 4: Implementar `/cocina`**
 
 Tiene su propio bloqueo de sesión en vez del `SessionGate` del shell: mismo
-criterio —`expired` tapa todo con "Sesión vencida — volvé a entrar"— y además
-`connection === 'rejected'` entra al mismo estado. El aviso de los 30 minutos
+criterio —`expired` tapa todo con "Sesión vencida — volvé a entrar"—, pero
+`connection === 'rejected'` **no bloquea directo**: dispara un `GET /auth/me`
+con el token actual (mismo endpoint que ya usa `SessionGate` para distinguir
+revocación de un 403 cualquiera) y recién si esa llamada responde 401/403
+entra al mismo bloqueo. Si responde 200, el rechazo del socket era por otra
+causa —el reviewer de la Task 3 encontró que uno de los cinco
+`disconnect(true)` del backend (`handleConnection`, catch de `resolveRole`)
+también dispara ante un error transitorio de base de datos al revalidar el
+rol, indistinguible en el cliente de una revocación real— y la pantalla sigue
+viva mientras el socket reintenta la conexión, tratándolo como `'disconnected'`
+en la práctica. El aviso de los 30 minutos
 previos es una franja, no un modal. El `now` que consumen las tarjetas sale de
 un único `setInterval` de esta página (cada 30s alcanza: el contador se muestra
 en minutos). `pulsingColumn` es `'pending_acceptance'` mientras haya pedidos
@@ -931,7 +957,12 @@ git commit -m "feat(dashboard): modo cocina a pantalla completa"
 
 **Interfaces:**
 - Consumes: `useKitchenQueue` (4), `OrderColumns` (5), `OrderActions` (7),
-  `OrderDetail` (9), `fetchOrderHistory` (2), `OrderStatusChip` (5).
+  `AssignRiderDialog` (8), `OrderDetail` (9), `fetchOrderHistory` (2),
+  `OrderStatusChip` (5). `AssignRiderDialog` faltaba en esta lista (hueco de
+  redacción del plan, corregido durante la ejecución de la Task 11): la
+  sección Architecture (línea 16-18) ya decía que la asignación de
+  repartidor es el mismo componente en `/cocina` y en `/pedidos` — "cambia
+  el layout, no el dominio".
 - Produces: la ruta `/pedidos` dentro del shell, con dos pestañas: "Tablero"
   (el mismo kanban, sin la alerta sonora: esto se usa sentado) e "Historial".
 
