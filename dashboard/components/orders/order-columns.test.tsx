@@ -1,0 +1,91 @@
+import { render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import { OrderColumns } from './order-columns';
+import type { OrderDto, OrderStatus } from '../../lib/orders/types';
+
+const AHORA = new Date('2026-12-14T20:00:00.000Z');
+
+function pedido(id: string, status: OrderStatus, overrides: Partial<OrderDto> = {}): OrderDto {
+  return {
+    id,
+    orderNumber: 1000,
+    status,
+    paymentMethod: 'cash',
+    paymentStatus: 'pending',
+    subtotalCents: 1_000_000,
+    deliveryFeeCents: 0,
+    discountTotalCents: 0,
+    totalCents: 1_000_000,
+    etaMinMinutes: 15,
+    etaMaxMinutes: 25,
+    address: { formattedAddress: 'Calle Falsa 123', referenceNote: null },
+    items: [],
+    discounts: [],
+    createdAt: AHORA.toISOString(),
+    ...overrides,
+  };
+}
+
+describe('OrderColumns', () => {
+  it('reparte los pedidos en las cuatro columnas con su contador', () => {
+    const orders = [
+      pedido('a', 'pending_acceptance'),
+      pedido('b', 'pending_acceptance'),
+      pedido('c', 'accepted'),
+      pedido('d', 'ready'),
+      pedido('e', 'on_the_way'),
+    ];
+
+    render(
+      <OrderColumns orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />,
+    );
+
+    expect(screen.getByText('NUEVOS')).toBeInTheDocument();
+    expect(screen.getByText('2', { selector: '[data-column-count="pending_acceptance"]' })).toBeInTheDocument();
+    expect(screen.getByText('1', { selector: '[data-column-count="accepted"]' })).toBeInTheDocument();
+    expect(screen.getByText('1', { selector: '[data-column-count="ready"]' })).toBeInTheDocument();
+    expect(screen.getByText('1', { selector: '[data-column-count="on_the_way"]' })).toBeInTheDocument();
+  });
+
+  it('muestra la dirección solo en LISTOS y EN CAMINO', () => {
+    const orders = [
+      pedido('a', 'pending_acceptance'),
+      pedido('b', 'accepted'),
+      pedido('c', 'ready'),
+      pedido('d', 'on_the_way'),
+    ];
+
+    render(
+      <OrderColumns orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />,
+    );
+
+    const direcciones = screen.getAllByText('Calle Falsa 123');
+    expect(direcciones).toHaveLength(2);
+  });
+
+  it('muestra el vacío de cada columna sin pedidos', () => {
+    render(<OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />);
+
+    const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
+    const enCocina = screen.getByTestId('kitchen-column-accepted');
+    const listos = screen.getByTestId('kitchen-column-ready');
+    const enCamino = screen.getByTestId('kitchen-column-on_the_way');
+
+    expect(within(nuevos).getByText('No hay pedidos nuevos')).toBeInTheDocument();
+    expect(within(enCocina).getByText('Nada en cocina')).toBeInTheDocument();
+    expect(within(listos).getByText('Nada listo')).toBeInTheDocument();
+    expect(within(enCamino).getByText('Nadie en camino')).toBeInTheDocument();
+  });
+
+  it('pulsa la columna indicada', () => {
+    render(
+      <OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn="pending_acceptance" />,
+    );
+
+    const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
+    expect(nuevos.className).toMatch(/animate-pulse/);
+
+    const enCocina = screen.getByTestId('kitchen-column-accepted');
+    expect(enCocina.className).not.toMatch(/animate-pulse/);
+  });
+});
