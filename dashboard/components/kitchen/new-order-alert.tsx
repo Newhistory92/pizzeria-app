@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { createAlertPlayer, type AlertPlayer } from '../../lib/audio/alert';
+import { ALERT_INTERVAL_MS, createAlertPlayer, type AlertPlayer } from '../../lib/audio/alert';
 
 /** Servido desde `dashboard/public/` — ver Step 3 del brief de la Task 6. */
 const ALERT_SRC = '/alerta-pedido.wav';
@@ -61,6 +61,25 @@ export function NewOrderAlert({ pendingCount, acknowledged, onAcknowledge }: New
       player.stop();
     }
   }, [ready, shouldSound]);
+
+  // `blocked` sólo se fija al tocar (`handleActivate`) salvo por este efecto:
+  // `alert.ts` actualiza su propio `isBlocked()` en cada `play()` del loop
+  // (no sólo en el `unlock()` inicial), así que un play() que empieza a
+  // fallar recién a mitad de la tanda de pedidos quedaría invisible si acá
+  // no se lo volviera a consultar. Por eso este efecto sondea
+  // `isBlocked()` con la misma cadencia del loop (`ALERT_INTERVAL_MS`)
+  // mientras haya algo que debería estar sonando — una cocina que CREE que
+  // va a sonar y no suena es peor que una que sabe que no suena.
+  useEffect(() => {
+    if (!ready || !(pendingCount > 0 && !acknowledged)) {
+      return;
+    }
+    const player = getPlayer();
+    const timer = setInterval(() => {
+      setBlocked(player.isBlocked());
+    }, ALERT_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [ready, pendingCount, acknowledged]);
 
   // Si el componente se desmonta mientras suena (navegación, etc.), no debe
   // quedar un intervalo huérfano sonando de fondo.

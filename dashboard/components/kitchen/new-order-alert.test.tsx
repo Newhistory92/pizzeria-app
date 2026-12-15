@@ -1,5 +1,6 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ALERT_INTERVAL_MS } from '../../lib/audio/alert';
 import { NewOrderAlert } from './new-order-alert';
 
 /**
@@ -85,5 +86,53 @@ describe('NewOrderAlert', () => {
 
     await waitFor(() => expect(mockPlayer.unlock).toHaveBeenCalled());
     expect(mockPlayer.start).not.toHaveBeenCalled();
+  });
+
+  it('deja de sonar cuando no quedan pedidos sin acusar (pendingCount pasa a 0)', async () => {
+    mockPlayer.unlock.mockResolvedValue(true);
+    const { rerender } = render(<NewOrderAlert pendingCount={1} acknowledged={false} onAcknowledge={vi.fn()} />);
+
+    activar();
+    await waitFor(() => expect(mockPlayer.start).toHaveBeenCalled());
+
+    rerender(<NewOrderAlert pendingCount={0} acknowledged={false} onAcknowledge={vi.fn()} />);
+
+    await waitFor(() => expect(mockPlayer.stop).toHaveBeenCalled());
+  });
+
+  it('vuelve a leer isBlocked() en cada tick del loop y muestra la advertencia si el audio se bloquea después del unlock() inicial', async () => {
+    vi.useFakeTimers();
+    try {
+      mockPlayer.unlock.mockResolvedValue(true);
+      mockPlayer.isBlocked.mockReturnValue(false);
+
+      render(<NewOrderAlert pendingCount={1} acknowledged={false} onAcknowledge={vi.fn()} />);
+
+      await act(async () => {
+        activar();
+        // Deja resolver la promesa de unlock() (microtask, no depende del reloj falso).
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(mockPlayer.start).toHaveBeenCalled();
+      expect(screen.queryByText('El sonido está bloqueado', { exact: false })).not.toBeInTheDocument();
+
+      // El audio recién se bloquea en un play() posterior del loop, ya
+      // pasado el unlock() inicial — esto es lo que alert.ts haría solo si
+      // ese play() rechaza.
+      mockPlayer.isBlocked.mockReturnValue(true);
+
+      await act(async () => {
+        vi.advanceTimersByTime(ALERT_INTERVAL_MS);
+        await Promise.resolve();
+      });
+
+      expect(screen.getByText('El sonido está bloqueado', { exact: false })).toBeInTheDocument();
+      // La detección fue por sondeo de isBlocked(), no por un segundo toque.
+      expect(mockPlayer.unlock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
