@@ -78,6 +78,37 @@ describe('OrderCard', () => {
     expect(screen.getByText('1 ítem')).toBeInTheDocument();
   });
 
+  it('suma las cantidades de cada línea, no la cantidad de líneas', () => {
+    // Una línea con `quantity: 2` son dos pizzas idénticas, no un ítem más
+    // chico — el conteo tiene que reflejar cuántas pizzas arma cocina.
+    const conVariasUnidades = pedido(8, {
+      items: [
+        {
+          sizeId: 'size-1',
+          sizeNameSnapshot: 'Grande',
+          crustId: 'crust-1',
+          crustNameSnapshot: 'Tradicional',
+          quantity: 1,
+          unitPriceCents: 1_000_000,
+          lineTotalCents: 1_000_000,
+          halves: [],
+        },
+        {
+          sizeId: 'size-2',
+          sizeNameSnapshot: 'Mediana',
+          crustId: 'crust-1',
+          crustNameSnapshot: 'Tradicional',
+          quantity: 2,
+          unitPriceCents: 800_000,
+          lineTotalCents: 1_600_000,
+          halves: [],
+        },
+      ],
+    });
+    render(<OrderCard order={conVariasUnidades} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />);
+    expect(screen.getByText('3 ítems')).toBeInTheDocument();
+  });
+
   it('muestra la dirección solo cuando se le pide', () => {
     const { rerender } = render(
       <OrderCard order={pedido(8)} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />,

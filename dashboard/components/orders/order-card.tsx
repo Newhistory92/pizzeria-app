@@ -69,7 +69,11 @@ interface OrderCardProps {
  */
 export function OrderCard({ order, now, showAddress, onOpen, actions }: OrderCardProps) {
   const delay = delayLevel(order, now);
-  const itemCount = order.items.length;
+  // Suma de `quantity` de cada línea, no la cantidad de líneas: una sola
+  // línea puede representar varias pizzas idénticas
+  // (`lineTotalCents = unitPriceCents * quantity` en el backend). Cocina
+  // necesita saber cuántas pizzas arma, no cuántas líneas distintas hay.
+  const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const isPaid = order.paymentStatus === 'approved';
 
   function handleOpen() {
