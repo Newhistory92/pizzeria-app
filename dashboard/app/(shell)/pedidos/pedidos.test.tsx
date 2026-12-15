@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -171,5 +171,36 @@ describe('/pedidos', () => {
     expect(mockPlayer.start).not.toHaveBeenCalled();
     expect(mockPlayer.unlock).not.toHaveBeenCalled();
     expect(screen.queryByText('Activar sonido')).not.toBeInTheDocument();
+  });
+
+  /**
+   * Ruling del controller (el brief de la Task 11 se olvidó de listar
+   * `AssignRiderDialog` en "Consumes", pero el plan, sección Architecture,
+   * es explícito en que tarjeta/acciones/detalle/asignación de repartidor
+   * son el mismo dominio en `/cocina` y en `/pedidos` — solo cambia el
+   * layout). Mismo test que `cocina.test.tsx`: dos pedidos en LISTOS, el
+   * botón "Asignar repartidor" de cada tarjeta tiene que abrir el diálogo
+   * para SU pedido, no para el primero de la columna.
+   */
+  it('abre el diálogo de asignar repartidor para el pedido correcto, no para el primero de la columna', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'r1', orderNumber: 3001, status: 'ready' }),
+      buildOrder({ id: 'r2', orderNumber: 3002, status: 'ready' }),
+    ]);
+    mockHistory({ orders: [], total: 0 });
+    server.use(http.get('*/admin/riders', () => HttpResponse.json([])));
+
+    renderPage();
+
+    const asignarButtons = await screen.findAllByRole('button', { name: 'Asignar repartidor' });
+    expect(asignarButtons).toHaveLength(2);
+
+    act(() => {
+      asignarButtons[1].click();
+    });
+
+    expect(await screen.findByText('Asignar repartidor al pedido #3002')).toBeInTheDocument();
+    expect(screen.queryByText('Asignar repartidor al pedido #3001')).not.toBeInTheDocument();
   });
 });

@@ -6,6 +6,7 @@ import { useKitchenQueue } from '../../../lib/orders/use-kitchen-queue';
 import { OrderColumns } from '../../../components/orders/order-columns';
 import { OrderActions } from '../../../components/orders/order-actions';
 import { OrderDetail } from '../../../components/orders/order-detail';
+import { AssignRiderDialog } from '../../../components/orders/assign-rider-dialog';
 import { OrderHistory } from './order-history';
 import type { Session } from '../../../lib/auth/session';
 import type { OrderDto } from '../../../lib/orders/types';
@@ -87,12 +88,17 @@ interface PedidosBoardProps {
 }
 
 /**
- * Pestaña "Tablero": el mismo `OrderColumns` + `OrderActions` que `/cocina`,
- * vía el mismo `useKitchenQueue`. Deliberadamente SIN `NewOrderAlert` (brief,
- * Task 11): este tablero se mira sentado en un escritorio, no parado en la
- * cocina esperando el próximo pedido — no hace falta la alerta sonora, y
- * tampoco el pulso de columna que existía solo para acompañarla en
- * `/cocina` (acá no hay ningún "acusar recibo" que journalear). Sin
+ * Pestaña "Tablero": el mismo `OrderColumns` + `OrderActions` +
+ * `AssignRiderDialog` que `/cocina`, vía el mismo `useKitchenQueue` — el
+ * plan (sección Architecture) es explícito en que tarjeta, acciones,
+ * detalle Y asignación de repartidor son el mismo dominio en las dos
+ * pantallas; lo único que cambia acá es el layout (pestañas dentro del
+ * shell en vez de pantalla completa), no qué componentes se reusan.
+ * Deliberadamente SIN `NewOrderAlert` (brief, Task 11): este tablero se
+ * mira sentado en un escritorio, no parado en la cocina esperando el
+ * próximo pedido — no hace falta la alerta sonora, y tampoco el pulso de
+ * columna que existía solo para acompañarla en `/cocina` (acá no hay
+ * ningún "acusar recibo" que journalear). Sin
  * `KitchenHeader`/`ConnectionBanner`/`StockAlert` tampoco: esa es la
  * cabecera propia de la pantalla de cocina — acá ya está la topbar del
  * shell.
@@ -100,6 +106,7 @@ interface PedidosBoardProps {
 function PedidosBoard({ session }: PedidosBoardProps) {
   const { orders } = useKitchenQueue(session.accessToken);
   const [openOrderId, setOpenOrderId] = useState<string | null>(null);
+  const [assignRiderOrder, setAssignRiderOrder] = useState<OrderDto | null>(null);
   const openOrder = openOrderId ? orders.find((order) => order.id === openOrderId) ?? null : null;
 
   // Único reloj de esta pestaña para la antigüedad de los pedidos — ni
@@ -112,12 +119,28 @@ function PedidosBoard({ session }: PedidosBoardProps) {
   }, []);
 
   function renderActions(order: OrderDto) {
-    return <OrderActions order={order} role={session.user.role} token={session.accessToken} />;
+    return (
+      <OrderActions
+        order={order}
+        role={session.user.role}
+        token={session.accessToken}
+        onAssignRider={setAssignRiderOrder}
+      />
+    );
   }
 
   return (
     <div className="h-full overflow-hidden px-4 py-4">
       <OrderColumns orders={orders} now={now} renderActions={renderActions} onOpen={setOpenOrderId} pulsingColumn={null} />
+
+      {assignRiderOrder && (
+        <AssignRiderDialog
+          order={assignRiderOrder}
+          token={session.accessToken}
+          open={assignRiderOrder !== null}
+          onClose={() => setAssignRiderOrder(null)}
+        />
+      )}
 
       {openOrderId && (
         <OrderDetail
