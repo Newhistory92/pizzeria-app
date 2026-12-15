@@ -59,6 +59,14 @@ export class Order {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  // Task 1 (plan dashboard modo cocina y pedidos): número correlativo y
+  // legible ("#1043") para que cocina identifique un pedido en voz alta sin
+  // usar el UUID. Respaldado por la secuencia `orders_order_number_seq`
+  // (migración `OrdersOrderNumber`) vía `default nextval(...)`: el write va
+  // por SQL crudo como el resto de `orders`, así que nunca se asigna acá.
+  @Column({ name: 'order_number', type: 'int' })
+  orderNumber: number;
+
   @Column({ name: 'user_id', type: 'uuid' })
   userId: string;
 
