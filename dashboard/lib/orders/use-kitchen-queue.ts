@@ -6,9 +6,31 @@ import { fetchKitchenQueue } from './api';
 import { applyOrderEvent } from './queue';
 import type { OrderDto } from './types';
 import { connectKitchenSocket, type ConnectionState, type StockLowEvent } from '../realtime/socket';
+import { apiFetch } from '../api/client';
+import { ForbiddenError, SessionExpiredError } from '../api/errors';
 
 /** Clave de React Query para la cola de cocina — un único lugar que la nombra. */
 export const KITCHEN_QUEUE_KEY = ['kitchen-queue'] as const;
+
+/**
+ * Pausa mínima antes de reabrir el socket tras un `rejected` reconciliado
+ * como falso positivo (ver el comentario de `reconnectSocket` más abajo).
+ * No es un backoff sofisticado: alcanza con que la reconexión, en el caso
+ * patológico de una falla persistente del lado del backend, no sea un loop
+ * síncrono sin ninguna pausa entre intentos.
+ *
+ * Revisión final (Important, finding 2): este valor vivía en
+ * `app/cocina/page.tsx`, junto con todo el efecto de reconciliación —
+ * movido acá porque `/pedidos` (`PedidosBoard`) usa el mismo
+ * `useKitchenQueue` y tenía exactamente el mismo agujero (un `rejected` del
+ * socket dejaba el feed muerto sin reconectar nunca, sin aviso visible más
+ * allá de lo que el propio `connection` ya reporta). El plan es explícito en
+ * que este tipo de comportamiento es el mismo dominio en las dos pantallas
+ * ("cambia el layout, no el dominio") — por eso la reconciliación pasa a
+ * vivir acá, una sola vez, y cualquier consumidor de este hook la hereda
+ * automáticamente.
+ */
+export const RECONNECT_DELAY_MS = 1_000;
 
 export interface UseKitchenQueueResult {
   orders: OrderDto[];
@@ -38,6 +60,17 @@ export interface UseKitchenQueueResult {
    * nuevo.
    */
   reconnectSocket(): void;
+  /**
+   * `null` mientras no hay ninguna revocación confirmada. Se fija a
+   * `'forbidden'`/`'expired'` cuando la reconciliación de un `rejected`
+   * repregunta `GET /auth/me` y esa llamada puntual devuelve 403/401 — la
+   * única señal autoritativa de que el `rejected` del socket SÍ era una
+   * revocación real (y no, por ejemplo, el hiccup transitorio de base de
+   * datos que encontró el reviewer de la Task 3). Quien consuma este hook
+   * decide qué hacer con la revocación (bloquear la pantalla, redirigir,
+   * etc.) — este hook solo la detecta y la expone.
+   */
+  revoked: 'expired' | 'forbidden' | null;
 }
 
 /**
@@ -61,6 +94,10 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
   // Cambiar este contador es la única señal que el efecto de abajo necesita
   // para tirar el socket actual y abrir uno nuevo — ver `reconnectSocket`.
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  // `null` hasta que la reconciliación de un `rejected` confirme una
+  // revocación real contra `/auth/me` — ver `revoked` en
+  // `UseKitchenQueueResult`.
+  const [revoked, setRevoked] = useState<'expired' | 'forbidden' | null>(null);
 
   const query = useQuery({
     queryKey: KITCHEN_QUEUE_KEY,
@@ -135,6 +172,62 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
     setReconnectNonce((n) => n + 1);
   }, []);
 
+  // Reconciliación de un `rejected` del socket (movida acá desde
+  // `app/cocina/page.tsx` — revisión final, finding 2): dispara apenas
+  // `connection` pasa a `'rejected'`, nunca espera a que quien use este hook
+  // reaccione por su cuenta. Un 401/403 de ESTA llamada puntual a
+  // `/auth/me` es la señal autoritativa de vencimiento/revocación.
+  // `reconcilingRef` evita relanzar una segunda consulta mientras la primera
+  // sigue en vuelo si `connection` sigue en `'rejected'` entre renders.
+  //
+  // Un 200 NO significa "no hace falta hacer nada": `socket.io-client`
+  // destruye el socket ante un `disconnect(true)` iniciado por el servidor y
+  // NO lo reconecta solo (a diferencia de una caída de red común) — así que
+  // sin forzar una conexión nueva, un `rejected` que termina siendo un
+  // hiccup transitorio de base de datos (Task 3) dejaría el feed en vivo
+  // muerto en silencio por el resto del turno. Por eso el 200 agenda
+  // `reconnectSocket()` (con una pausa mínima, `RECONNECT_DELAY_MS`, para no
+  // entrar en un loop síncrono si el problema de fondo persiste) en vez de
+  // no hacer nada.
+  const reconcilingRef = useRef(false);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (reconnectTimeoutRef.current !== null) {
+        clearTimeout(reconnectTimeoutRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (connection !== 'rejected' || reconcilingRef.current) {
+      return;
+    }
+    reconcilingRef.current = true;
+    void (async () => {
+      try {
+        await apiFetch('/auth/me', { token });
+        // 200: no fue una revocación real (p. ej. el hiccup de base de
+        // datos que encontró el reviewer de la Task 3) — pero el socket SÍ
+        // quedó muerto, así que hay que abrir uno nuevo a mano.
+        reconnectTimeoutRef.current = setTimeout(() => {
+          reconnectSocket();
+        }, RECONNECT_DELAY_MS);
+      } catch (error) {
+        if (error instanceof ForbiddenError) {
+          setRevoked('forbidden');
+        } else if (error instanceof SessionExpiredError) {
+          setRevoked('expired');
+        }
+        // Cualquier otro error (de red, por ejemplo) se ignora: la próxima
+        // vez que `connection` vuelva a `'rejected'` se reintenta solo.
+      } finally {
+        reconcilingRef.current = false;
+      }
+    })();
+  }, [connection, token, reconnectSocket]);
+
   return {
     orders: query.data ?? [],
     connection,
@@ -144,5 +237,6 @@ export function useKitchenQueue(token: string): UseKitchenQueueResult {
     stockAlerts,
     dismissStockAlerts,
     reconnectSocket,
+    revoked,
   };
 }

@@ -203,4 +203,57 @@ describe('/pedidos', () => {
     expect(await screen.findByText('Asignar repartidor al pedido #3002')).toBeInTheDocument();
     expect(screen.queryByText('Asignar repartidor al pedido #3001')).not.toBeInTheDocument();
   });
+
+  /**
+   * Revisión final (Important, finding 2): este tablero embebido usa el
+   * mismo `useKitchenQueue` que `/cocina`, pero antes del fix no mostraba
+   * ningún indicio de que el feed en vivo estaba caído — el mismo
+   * hallazgo de la Task 10, reaparecido acá porque el primer fix solo
+   * tocó `/cocina`. Prueba que `ConnectionBanner` aparece con la conexión
+   * caída/rechazada y desaparece cuando el feed se recupera, igual que en
+   * `cocina.test.tsx`.
+   */
+  it('muestra el banner de conexión y el feed se recupera tras un rejected reconciliado', async () => {
+    saveSession(aSession());
+    mockQueue([]);
+    mockHistory({ orders: [], total: 0 });
+    server.use(
+      http.get('*/auth/me', () => HttpResponse.json({ ok: true })),
+    );
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+
+    const call = connectKitchenSocketMock.mock.calls.at(-1) as [string, KitchenSocketHandlers] | undefined;
+    expect(call).toBeDefined();
+
+    // Arranca 'conectado' (el estado real previo a la caída) para que la
+    // franja que importa a este test sea la que dispara la desconexión de
+    // abajo, no el `'connecting'` inicial del hook.
+    act(() => {
+      call![1].onConnectionChange('connected');
+    });
+    await waitFor(() => expect(screen.queryByText('Sin conexión — reintentando')).not.toBeInTheDocument());
+
+    act(() => {
+      call![1].onConnectionChange('disconnected');
+    });
+    expect(await screen.findByText('Sin conexión — reintentando')).toBeInTheDocument();
+
+    // Un `rejected` reconciliado como falso positivo (200 de /auth/me)
+    // reconecta el socket solo — la franja desaparece apenas la conexión
+    // nueva confirma `'connected'`.
+    act(() => {
+      call![1].onConnectionChange('rejected');
+    });
+
+    await waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+
+    const newHandlers = connectKitchenSocketMock.mock.calls.at(-1)![1] as KitchenSocketHandlers;
+    act(() => {
+      newHandlers.onConnectionChange('connected');
+    });
+
+    await waitFor(() => expect(screen.queryByText('Sin conexión — reintentando')).not.toBeInTheDocument());
+  }, 10_000);
 });

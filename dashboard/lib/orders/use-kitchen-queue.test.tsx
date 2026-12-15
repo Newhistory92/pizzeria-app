@@ -86,8 +86,24 @@ function mockQueueResponse(orders: OrderDto[]) {
   );
 }
 
+let authMeCallCount = 0;
+
+/** Mismo helper que usaba `app/cocina/cocina.test.tsx` antes de que la reconciliación se mudara acá (revisión final, finding 2). */
+function mockAuthMe(status: 200 | 401 | 403) {
+  server.use(
+    http.get('*/auth/me', () => {
+      authMeCallCount += 1;
+      if (status === 200) {
+        return HttpResponse.json({ ok: true });
+      }
+      return new HttpResponse(null, { status });
+    }),
+  );
+}
+
 beforeEach(() => {
   fetchCount = 0;
+  authMeCallCount = 0;
   connectKitchenSocketMock.mockReset();
   connectKitchenSocketMock.mockImplementation(() => vi.fn());
 });
@@ -345,5 +361,71 @@ describe('useKitchenQueue', () => {
     unmount();
 
     expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Revisión final (Important, finding 2): esta reconciliación vivía
+   * entera en `app/cocina/page.tsx` (`CocinaBoard`), así que `/pedidos`
+   * (que usa el mismo hook) se quedaba con el feed muerto en silencio tras
+   * un `rejected` falso positivo. Movida acá, la prueba es la misma que
+   * tenía `cocina.test.tsx`: un 200 de `/auth/me` no alcanza con no
+   * bloquear — hace falta el round-trip completo (`connectKitchenSocket`
+   * una segunda vez, y un evento de ESA conexión nueva actualizando
+   * `orders`) para probar que el feed en vivo realmente sigue vivo.
+   */
+  it('ante un rejected del socket, reconcilia contra /auth/me y reabre el socket si confirma 200', async () => {
+    mockQueueResponse([]);
+    mockAuthMe(200);
+    const { result } = renderQueue(TOKEN);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      latestHandlers().onConnectionChange('rejected');
+    });
+
+    await waitFor(() => expect(authMeCallCount).toBe(1));
+    expect(result.current.revoked).toBeNull();
+
+    // La reconexión tiene una pausa mínima a propósito (no es un loop
+    // síncrono) — hay que esperarla con timers reales.
+    await waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+
+    const fresh = buildOrder({ id: 'tras-reconexion' });
+    act(() => {
+      latestHandlers().onOrderNew(fresh);
+    });
+
+    await waitFor(() => expect(result.current.orders).toEqual([fresh]));
+  }, 10_000);
+
+  it('expone revoked: "forbidden" cuando /auth/me responde 403 ante un rejected', async () => {
+    mockQueueResponse([]);
+    mockAuthMe(403);
+    const { result } = renderQueue(TOKEN);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1));
+
+    expect(result.current.revoked).toBeNull();
+
+    act(() => {
+      latestHandlers().onConnectionChange('rejected');
+    });
+
+    await waitFor(() => expect(result.current.revoked).toBe('forbidden'));
+    // Un 403 nunca reconecta: no fue un falso positivo, es una revocación real.
+    expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('expone revoked: "expired" cuando /auth/me responde 401 ante un rejected', async () => {
+    mockQueueResponse([]);
+    mockAuthMe(401);
+    const { result } = renderQueue(TOKEN);
+    await vi.waitFor(() => expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      latestHandlers().onConnectionChange('rejected');
+    });
+
+    await waitFor(() => expect(result.current.revoked).toBe('expired'));
+    expect(connectKitchenSocketMock).toHaveBeenCalledTimes(1);
   });
 });
