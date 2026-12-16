@@ -1,6 +1,7 @@
 'use client';
 
 import type { KeyboardEvent, ReactNode } from 'react';
+import { useDraggable } from '@dnd-kit/core';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { formatRelativeMinutes } from '../../lib/format/time';
 import type { OrderDto, PaymentMethod } from '../../lib/orders/types';
@@ -71,6 +72,8 @@ interface OrderCardProps {
   onOpen: (id: string) => void;
   /** Botonera de la columna (aceptar/rechazar, listo, asignar repartidor, etc.), provista por quien la usa. */
   actions: ReactNode;
+  /** Si esta tarjeta se puede arrastrar (tablero de cocina, Task 6) — `false` por defecto en las otras vistas que reusan esta tarjeta (detalle, historial). */
+  draggable?: boolean;
 }
 
 /**
@@ -80,7 +83,7 @@ interface OrderCardProps {
  * que en el mockup del spec — así un toque sobre un botón de acción nunca
  * dispara también `onOpen` (no son el mismo elemento ni están anidados).
  */
-export function OrderCard({ order, now, showAddress, onOpen, actions }: OrderCardProps) {
+export function OrderCard({ order, now, showAddress, onOpen, actions, draggable = false }: OrderCardProps) {
   const delay = delayLevel(order, now);
   // Suma de `quantity` de cada línea, no la cantidad de líneas: una sola
   // línea puede representar varias pizzas idénticas
@@ -88,6 +91,13 @@ export function OrderCard({ order, now, showAddress, onOpen, actions }: OrderCar
   // necesita saber cuántas pizzas arma, no cuántas líneas distintas hay.
   const itemCount = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const isPaid = order.paymentStatus === 'approved';
+
+  // Llamado siempre (las reglas de hooks no admiten condicionarlo a
+  // `draggable`); sus `attributes`/`listeners` sólo se aplican al cuerpo
+  // clickeable más abajo cuando `draggable` es `true` — sin eso, una tarjeta
+  // no arrastrable (detalle, historial) queda igual que antes.
+  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: order.id });
+  const travelling = draggable && isDragging;
 
   function handleOpen() {
     onOpen(order.id);
@@ -102,9 +112,13 @@ export function OrderCard({ order, now, showAddress, onOpen, actions }: OrderCar
 
   return (
     <article
-      className={`flex flex-col gap-3 rounded-[var(--radius-lg)] border ${SURFACE_RAISED_FILL} ${DELAY_BORDER_CLASS[delay]}`}
+      ref={draggable ? setNodeRef : undefined}
+      className={`flex flex-col gap-3 rounded-[var(--radius-lg)] border ${SURFACE_RAISED_FILL} ${
+        travelling ? 'border-[color:var(--border-glass-strong)] opacity-50' : DELAY_BORDER_CLASS[delay]
+      }`}
     >
       <div
+        {...(draggable ? { ...attributes, ...listeners } : {})}
         role="button"
         tabIndex={0}
         aria-label={`Pedido #${order.orderNumber}`}

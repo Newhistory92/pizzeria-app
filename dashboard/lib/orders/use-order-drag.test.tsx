@@ -1,0 +1,281 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactNode } from 'react';
+import type { DragEndEvent } from '@dnd-kit/core';
+import { useOrderDrag } from './use-order-drag';
+import { OrderActionProvider } from './order-action-context';
+import { useSharedOrderAction } from './order-action-context';
+import { acceptOrder, assignRider, markOnTheWay, markReady } from './api';
+import { ApiError } from '../api/errors';
+import type { OrderDto, OrderStatus, RiderDto } from './types';
+
+const TOKEN = 't0k3n';
+
+// Mockea el módulo entero: `use-order-action.ts` importa de este mismo
+// `./api` (misma ruta resuelta, ya que ambos archivos viven en
+// `lib/orders/`), así que el `run()` compartido también usa estas mismas
+// funciones mockeadas — no hace falta levantar MSW para este hook: todo lo
+// que le interesa a estos tests es QUÉ función de la API se llamó, con qué
+// argumentos, y en qué orden.
+vi.mock('./api', () => ({
+  acceptOrder: vi.fn(),
+  rejectOrder: vi.fn(),
+  markReady: vi.fn(),
+  markOnTheWay: vi.fn(),
+  markDelivered: vi.fn(),
+  cancelOrder: vi.fn(),
+  assignRider: vi.fn(),
+  markCashCollected: vi.fn(),
+  fetchRiders: vi.fn(),
+  // Nunca se llama desde este hook, pero `useOrderAction.run()` SÍ la llama
+  // sola ante un 409 (camino que el test del fallo de auto-asignación
+  // ejercita) — resuelta siempre para que ese refetch interno no dispare una
+  // request de red real.
+  fetchKitchenQueue: vi.fn().mockResolvedValue([]),
+  fetchOrder: vi.fn(),
+  fetchOrderHistory: vi.fn(),
+  fetchStoreStatus: vi.fn(),
+  pauseOrders: vi.fn(),
+  resumeOrders: vi.fn(),
+}));
+
+function buildOrder(overrides: Partial<OrderDto> = {}): OrderDto {
+  return {
+    id: 'a',
+    orderNumber: 1043,
+    status: 'pending_acceptance',
+    paymentMethod: 'cash',
+    paymentStatus: 'pending',
+    subtotalCents: 1000,
+    deliveryFeeCents: 200,
+    discountTotalCents: 0,
+    totalCents: 1200,
+    etaMinMinutes: 20,
+    etaMaxMinutes: 40,
+    address: { formattedAddress: 'Calle Falsa 123', referenceNote: null },
+    items: [],
+    discounts: [],
+    createdAt: '2026-12-01T00:00:00.000Z',
+    ...overrides,
+  };
+}
+
+function buildRider(overrides: Partial<RiderDto> = {}): RiderDto {
+  return {
+    userId: 'r1',
+    name: 'Juan Pérez',
+    email: 'juan@example.com',
+    vehicleType: 'moto',
+    available: true,
+    ...overrides,
+  };
+}
+
+/** Evento sintético mínimo — la nota de diseño del brief aclara que estos tests no simulan el gesto real de dnd-kit (necesita geometría que jsdom no da), sólo llaman `onDragEnd` a mano. */
+function dragEvent(activeId: string, overId: string): DragEndEvent {
+  return {
+    active: { id: activeId, data: { current: undefined }, rect: { current: { initial: null, translated: null } } },
+    over: { id: overId, disabled: false, data: { current: undefined }, rect: {} },
+    collisions: null,
+    delta: { x: 0, y: 0 },
+    activatorEvent: {},
+  } as unknown as DragEndEvent;
+}
+
+/** Monta `useOrderDrag` junto con `useSharedOrderAction` bajo el MISMO `OrderActionProvider` — así los tests pueden leer `isPending`/`errorFor` del mismo dueño de acciones que el hook usa internamente, igual que pasaría en la pantalla real. */
+function renderDrag(orders: OrderDto[], token = TOKEN) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  });
+  const { result } = renderHook(
+    () => {
+      const drag = useOrderDrag({ orders, token });
+      const action = useSharedOrderAction();
+      return {
+        ...drag,
+        errorFor: (orderId: string) => action?.errorFor(orderId) ?? null,
+        isPending: (orderId: string) => action?.isPending(orderId) ?? false,
+      };
+    },
+    {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          <OrderActionProvider token={token}>{children}</OrderActionProvider>
+        </QueryClientProvider>
+      ),
+    },
+  );
+  return { result, queryClient };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+afterEach(() => {
+  vi.mocked(acceptOrder).mockReset();
+  vi.mocked(markReady).mockReset();
+  vi.mocked(assignRider).mockReset();
+  vi.mocked(markOnTheWay).mockReset();
+});
+
+describe('useOrderDrag', () => {
+  it('soltar en la columna siguiente dispara la acción y marca el viaje', async () => {
+    const order = buildOrder({ id: 'a', status: 'pending_acceptance' });
+    const accepted: OrderDto = { ...order, status: 'accepted' as OrderStatus };
+    vi.mocked(acceptOrder).mockResolvedValueOnce(accepted);
+
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+
+    expect(result.current.pendingMove).toEqual({ orderId: 'a', toStatus: 'accepted' });
+    expect(acceptOrder).toHaveBeenCalledWith(TOKEN, 'a');
+
+    await waitFor(() => expect(result.current.isPending('a')).toBe(false));
+  });
+
+  it('la marca se borra cuando la acción termina', async () => {
+    const order = buildOrder({ id: 'a', status: 'pending_acceptance' });
+    const accepted: OrderDto = { ...order, status: 'accepted' as OrderStatus };
+    vi.mocked(acceptOrder).mockResolvedValueOnce(accepted);
+
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+    expect(result.current.pendingMove).not.toBeNull();
+
+    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+  });
+
+  it('un soltado inválido no llama al backend y muestra el mensaje en la tarjeta', async () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+
+    expect(acceptOrder).not.toHaveBeenCalled();
+    expect(markReady).not.toHaveBeenCalled();
+    expect(result.current.errorFor('a')?.message).toBe('No se puede pasar de LISTOS a EN COCINA.');
+    expect(result.current.pendingMove).toBeNull();
+  });
+
+  it('ignora el soltado de un pedido que ya tiene una acción en vuelo', async () => {
+    const order = buildOrder({ id: 'a', status: 'pending_acceptance' });
+    let resolveAccept: (value: OrderDto) => void = () => {};
+    const pending = new Promise<OrderDto>((resolve) => {
+      resolveAccept = resolve;
+    });
+    vi.mocked(acceptOrder).mockReturnValueOnce(pending);
+
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+    await waitFor(() => expect(result.current.isPending('a')).toBe(true));
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+
+    expect(acceptOrder).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAccept({ ...order, status: 'accepted' as OrderStatus });
+      await pending;
+    });
+  });
+
+  it('ignora el soltado de un pedido que ya no está en la cola', () => {
+    const { result } = renderDrag([]);
+
+    expect(() => {
+      act(() => {
+        result.current.onDragEnd(dragEvent('z', 'accepted'));
+      });
+    }).not.toThrow();
+
+    expect(acceptOrder).not.toHaveBeenCalled();
+    expect(markReady).not.toHaveBeenCalled();
+    expect(assignRider).not.toHaveBeenCalled();
+    expect(markOnTheWay).not.toHaveBeenCalled();
+  });
+
+  it('con un solo repartidor disponible asigna sin preguntar', async () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    vi.mocked(assignRider).mockResolvedValueOnce(undefined);
+    const movedOrder: OrderDto = { ...order, status: 'on_the_way' as OrderStatus };
+    vi.mocked(markOnTheWay).mockResolvedValueOnce(movedOrder);
+
+    const { result, queryClient } = renderDrag([order]);
+    queryClient.setQueryData(['riders'], [buildRider({ userId: 'r1', available: true })]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'on_the_way'));
+    });
+
+    await waitFor(() => expect(markOnTheWay).toHaveBeenCalledWith(TOKEN, 'a'));
+    expect(assignRider).toHaveBeenCalledWith(TOKEN, 'a', 'r1');
+    expect(result.current.riderPrompt).toBeNull();
+    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+  });
+
+  it('con dos repartidores disponibles abre el diálogo y no llama al backend', () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    const { result, queryClient } = renderDrag([order]);
+    queryClient.setQueryData(
+      ['riders'],
+      [buildRider({ userId: 'r1', available: true }), buildRider({ userId: 'r2', available: true })],
+    );
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'on_the_way'));
+    });
+
+    expect(result.current.riderPrompt).toEqual(order);
+    expect(assignRider).not.toHaveBeenCalled();
+    expect(result.current.pendingMove).toBeNull();
+  });
+
+  it('sin repartidores disponibles devuelve la tarjeta con el aviso', () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    const { result, queryClient } = renderDrag([order]);
+    queryClient.setQueryData(['riders'], []);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'on_the_way'));
+    });
+
+    expect(result.current.errorFor('a')?.message).toBe('No hay repartidores disponibles.');
+    expect(result.current.pendingMove).toBeNull();
+    expect(assignRider).not.toHaveBeenCalled();
+  });
+
+  it('si la asignación automática falla, refresca la lista de repartidores', async () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    const message = 'El repartidor ya no está disponible';
+    vi.mocked(assignRider).mockRejectedValueOnce(new ApiError(409, message));
+
+    const { result, queryClient } = renderDrag([order]);
+    queryClient.setQueryData(['riders'], [buildRider({ userId: 'r1', available: true })]);
+    const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'on_the_way'));
+    });
+
+    await waitFor(() => expect(result.current.errorFor('a')?.message).toBe(message));
+    expect(markOnTheWay).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['riders'] });
+    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+  });
+});

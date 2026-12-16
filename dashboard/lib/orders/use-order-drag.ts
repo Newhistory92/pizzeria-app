@@ -1,0 +1,169 @@
+'use client';
+
+import { useCallback, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import {
+  KeyboardSensor,
+  MouseSensor,
+  TouchSensor,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import { acceptOrder, assignRider, markOnTheWay, markReady } from './api';
+import { decideRider, resolveDrop } from './drag';
+import { useSharedOrderAction } from './order-action-context';
+import type { OrderDto, OrderStatus, RiderDto } from './types';
+
+/** La tarjeta que está "viajando": sigue en `orders` con su estado del servidor, pero se muestra en la columna destino mientras la acción sigue en vuelo. */
+export interface PendingMove {
+  orderId: string;
+  toStatus: OrderStatus;
+}
+
+interface UseOrderDragArgs {
+  orders: OrderDto[];
+  token: string;
+}
+
+export interface UseOrderDragResult {
+  pendingMove: PendingMove | null;
+  onDragEnd(event: DragEndEvent): void;
+  /** El pedido para el que hay que preguntar repartidor (2+ disponibles, o la lista de `['riders']` todavía no cargó) — `null` si no hay ninguno pendiente. */
+  riderPrompt: OrderDto | null;
+  closeRiderPrompt(): void;
+  sensors: ReturnType<typeof useSensors>;
+}
+
+/** Misma clave que usa `AssignRiderDialog` para cachear la lista de repartidores — este hook sólo LEE lo que ya haya ahí, nunca la puebla ni la refetchea por su cuenta (salvo para invalidarla ante un fallo, más abajo). */
+const RIDERS_QUERY_KEY = ['riders'];
+
+/**
+ * Traduce el soltado de una tarjeta del tablero en la acción de backend que
+ * corresponde, apoyándose en las funciones puras de `resolveDrop`/
+ * `decideRider` (Task 5) para decidir QUÉ hacer y en el dueño de acciones
+ * compartido (`useSharedOrderAction`, Task 4) para EJECUTARLO — el mismo
+ * canal que usan los botones propios de cada tarjeta, así que un arrastre y
+ * un click comparten el mismo "en vuelo"/error por pedido (ninguno puede
+ * pisar al otro).
+ *
+ * `pendingMove` es una marca puramente visual, nunca la fuente de verdad del
+ * estado del pedido: se prende ANTES de arrancar la acción (para que la
+ * tarjeta salte a la columna destino mientras la request sigue en el aire,
+ * incluso si un evento de socket o un refetch siguen reportando el estado
+ * viejo del servidor — ver el test "la marca de viaje gana sobre el estado
+ * que trae la cola" en `order-columns.test.tsx`) y se apaga siempre en un
+ * `finally`, haya salido bien o mal la acción. Un soltado `noop` o
+ * `invalid` nunca la prende, porque ninguno de los dos dispara una acción.
+ *
+ * Sin `OrderActionProvider` en el árbol (`useSharedOrderAction()` devuelve
+ * `null`), este hook no tiene dónde ejecutar nada ni dónde mostrar un error:
+ * `onDragEnd` corta de entrada. En la práctica siempre hay un provider (lo
+ * monta la pantalla que use este hook), pero el hook no asume que sea así.
+ */
+export function useOrderDrag({ orders, token }: UseOrderDragArgs): UseOrderDragResult {
+  const queryClient = useQueryClient();
+  const sharedAction = useSharedOrderAction();
+  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
+  const [riderPrompt, setRiderPrompt] = useState<OrderDto | null>(null);
+
+  const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 8 } });
+  const touchSensor = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } });
+  const keyboardSensor = useSensor(KeyboardSensor);
+  const sensors = useSensors(mouseSensor, touchSensor, keyboardSensor);
+
+  const closeRiderPrompt = useCallback(() => setRiderPrompt(null), []);
+
+  /** Prende `pendingMove`, corre `fn` a través del dueño compartido, y lo apaga pase lo que pase. */
+  const runMove = useCallback(
+    (orderId: string, toStatus: OrderStatus, fn: () => Promise<OrderDto | void>) => {
+      if (!sharedAction) {
+        return;
+      }
+      setPendingMove({ orderId, toStatus });
+      void sharedAction.run(fn, orderId).finally(() => {
+        setPendingMove((current) => (current?.orderId === orderId ? null : current));
+      });
+    },
+    [sharedAction],
+  );
+
+  const onDragEnd = useCallback(
+    (event: DragEndEvent) => {
+      if (!sharedAction) {
+        return;
+      }
+      const { active, over } = event;
+      if (!over) {
+        return;
+      }
+      const orderId = String(active.id);
+      const toStatus = over.id as OrderStatus;
+
+      // Un pedido que ya no está en la cola (otra persona lo sacó, un evento
+      // de socket, un refetch) no tiene `from` del cual partir: no rompe, no
+      // hace nada.
+      const order = orders.find((candidate) => candidate.id === orderId);
+      if (!order) {
+        return;
+      }
+      // Mientras la acción PROPIA de este pedido sigue en vuelo (un click o
+      // un arrastre anterior todavía sin resolver), un nuevo soltado se
+      // descarta sin más.
+      if (sharedAction.isPending(orderId)) {
+        return;
+      }
+
+      const outcome = resolveDrop(order.status, toStatus);
+
+      switch (outcome.kind) {
+        case 'noop':
+          return;
+        case 'invalid':
+          sharedAction.showError(orderId, outcome.message);
+          return;
+        case 'accept':
+          runMove(orderId, toStatus, () => acceptOrder(token, orderId));
+          return;
+        case 'ready':
+          runMove(orderId, toStatus, () => markReady(token, orderId));
+          return;
+        case 'rider': {
+          const riders = queryClient.getQueryData<RiderDto[]>(RIDERS_QUERY_KEY);
+          const decision = decideRider(riders);
+          switch (decision.kind) {
+            case 'auto':
+              runMove(orderId, toStatus, async () => {
+                try {
+                  await assignRider(token, orderId, decision.riderId);
+                  return await markOnTheWay(token, orderId);
+                } catch (error) {
+                  // La decisión de asignar sin preguntar se tomó con la
+                  // lista de repartidores que ya estaba cacheada. Si de
+                  // todos modos falló (p. ej. 409 porque dejó de estar
+                  // disponible justo antes), esa caché quedó vieja: el
+                  // próximo intento tiene que partir de datos frescos.
+                  void queryClient.invalidateQueries({ queryKey: RIDERS_QUERY_KEY });
+                  throw error;
+                }
+              });
+              return;
+            // Sin datos todavía (`unknown`) se trata igual que "preguntar":
+            // mejor mostrar el diálogo (que dispara su propia carga) que
+            // arriesgarse a decidir con información que no existe.
+            case 'ask':
+            case 'unknown':
+              setRiderPrompt(order);
+              return;
+            case 'none':
+              sharedAction.showError(orderId, 'No hay repartidores disponibles.');
+              return;
+          }
+        }
+      }
+    },
+    [orders, queryClient, runMove, sharedAction, token],
+  );
+
+  return { pendingMove, onDragEnd, riderPrompt, closeRiderPrompt, sensors };
+}

@@ -95,4 +95,29 @@ describe('OrderColumns', () => {
     const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
     expect(nuevos.className).toContain('var(--surface-sunken)');
   });
+
+  it('la marca de viaje gana sobre el estado que trae la cola', () => {
+    // Review Focus 2: el pedido sigue en `accepted` según el servidor (un
+    // evento de socket o un refetch puede confirmarlo en pleno viaje) y aun
+    // así se muestra en LISTOS hasta que la acción termine.
+    const orders = [pedido('a', 'accepted')];
+    render(
+      <OrderColumns
+        orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()}
+        pulsingColumn={null} draggable={false} pendingMove={{ orderId: 'a', toStatus: 'ready' }}
+      />,
+    );
+
+    const listos = screen.getByTestId('kitchen-column-ready');
+    expect(within(listos).getByText('#1000')).toBeInTheDocument();
+    expect(screen.getByText('1', { selector: '[data-column-count="ready"]' })).toBeInTheDocument();
+    expect(within(screen.getByTestId('kitchen-column-accepted')).getByText('Nada en cocina')).toBeInTheDocument();
+  });
+
+  it('cada columna también es una zona de soltado identificada por su estado', () => {
+    render(<OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />);
+
+    const listos = screen.getByTestId('kitchen-column-ready');
+    expect(listos.getAttribute('data-droppable-id')).toBe('ready');
+  });
 });
