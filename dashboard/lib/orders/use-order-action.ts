@@ -13,7 +13,17 @@ export interface UseOrderActionResult {
   /** El id del pedido cuya acción está en vuelo — `null` si ninguna. Sirve para deshabilitar SOLO los botones de esa tarjeta, no los de las demás. */
   pendingOrderId: string | null;
   error: Error | null;
+  /** El id del pedido al que pertenece `error` — `null` si no hay error. Con un `useOrderAction` compartido entre varias tarjetas (Task 4), es lo que permite mostrar el banner solo en la tarjeta correcta. */
+  errorOrderId: string | null;
   dismissError(): void;
+  /**
+   * Expone un error SIN tocar el backend ni la caché — el canal para un
+   * rechazo que nace del lado del cliente (p. ej. un arrastre hacia una
+   * columna inválida, Task 5+). Comparte el mismo `error`/`errorOrderId`
+   * que `run()` para que haya un único lugar donde una tarjeta muestra sus
+   * errores, sea cual sea su origen.
+   */
+  showError(orderId: string, message: string): void;
 }
 
 /**
@@ -52,6 +62,7 @@ export function useOrderAction(token: string): UseOrderActionResult {
   const queryClient = useQueryClient();
   const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
   const [error, setError] = useState<Error | null>(null);
+  const [errorOrderId, setErrorOrderId] = useState<string | null>(null);
 
   const refetchQueue = useCallback(async () => {
     const orders = await fetchKitchenQueue(token);
@@ -62,6 +73,7 @@ export function useOrderAction(token: string): UseOrderActionResult {
     async (fn: () => Promise<OrderDto | void>, orderId: string) => {
       setPendingOrderId(orderId);
       setError(null);
+      setErrorOrderId(null);
       try {
         const result = await fn();
         if (result) {
@@ -91,6 +103,7 @@ export function useOrderAction(token: string): UseOrderActionResult {
         void queryClient.invalidateQueries({ queryKey: ['order-history'] });
       } catch (caught) {
         setError(caught instanceof Error ? caught : new Error(String(caught)));
+        setErrorOrderId(orderId);
         if (caught instanceof ApiError && caught.status === 409) {
           try {
             await refetchQueue();
@@ -113,7 +126,15 @@ export function useOrderAction(token: string): UseOrderActionResult {
     [queryClient, refetchQueue],
   );
 
-  const dismissError = useCallback(() => setError(null), []);
+  const dismissError = useCallback(() => {
+    setError(null);
+    setErrorOrderId(null);
+  }, []);
 
-  return { run, pendingOrderId, error, dismissError };
+  const showError = useCallback((orderId: string, message: string) => {
+    setError(new Error(message));
+    setErrorOrderId(orderId);
+  }, []);
+
+  return { run, pendingOrderId, error, errorOrderId, dismissError, showError };
 }

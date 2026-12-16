@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useKitchenQueue } from '../../lib/orders/use-kitchen-queue';
+import { OrderActionProvider } from '../../lib/orders/order-action-context';
 import { OrderColumns } from '../../components/orders/order-columns';
 import { OrderActions } from '../../components/orders/order-actions';
 import { AssignRiderDialog } from '../../components/orders/assign-rider-dialog';
@@ -317,33 +318,45 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
         <NewOrderAlert pendingCount={pendingCount} acknowledged={acknowledged} onAcknowledge={acknowledgeAllPending} />
       </div>
 
-      <div className="flex-1 overflow-hidden px-4 py-4">
-        <OrderColumns
-          orders={orders}
-          now={now}
-          renderActions={renderActions}
-          onOpen={openOrderAndAcknowledge}
-          pulsingColumn={pulsingColumn}
-        />
-      </div>
+      {/*
+        Un solo dueño de acciones para todo el tablero (Task 4): `OrderColumns`
+        (con sus tarjetas, cada una con su propio `<OrderActions>`),
+        `AssignRiderDialog` y `OrderDetail` (que también monta `<OrderActions>`
+        para el pedido abierto) comparten la MISMA instancia de
+        `useOrderAction` — necesario para que un futuro gesto de arrastre
+        (Task 5+) comparta `pendingOrderId`/`error` con los botones propios de
+        la tarjeta. `order-history.tsx` queda deliberadamente afuera de este
+        provider (no se toca en esta tarea).
+      */}
+      <OrderActionProvider token={session.accessToken}>
+        <div className="flex-1 overflow-hidden px-4 py-4">
+          <OrderColumns
+            orders={orders}
+            now={now}
+            renderActions={renderActions}
+            onOpen={openOrderAndAcknowledge}
+            pulsingColumn={pulsingColumn}
+          />
+        </div>
 
-      {assignRiderOrder && (
-        <AssignRiderDialog
-          order={assignRiderOrder}
-          token={session.accessToken}
-          open={assignRiderOrder !== null}
-          onClose={() => setAssignRiderOrder(null)}
-        />
-      )}
+        {assignRiderOrder && (
+          <AssignRiderDialog
+            order={assignRiderOrder}
+            token={session.accessToken}
+            open={assignRiderOrder !== null}
+            onClose={() => setAssignRiderOrder(null)}
+          />
+        )}
 
-      {openOrderId && (
-        <OrderDetail
-          orderId={openOrderId}
-          token={session.accessToken}
-          onClose={() => setOpenOrderId(null)}
-          actions={openOrder ? renderActions(openOrder) : null}
-        />
-      )}
+        {openOrderId && (
+          <OrderDetail
+            orderId={openOrderId}
+            token={session.accessToken}
+            onClose={() => setOpenOrderId(null)}
+            actions={openOrder ? renderActions(openOrder) : null}
+          />
+        )}
+      </OrderActionProvider>
     </div>
   );
 }

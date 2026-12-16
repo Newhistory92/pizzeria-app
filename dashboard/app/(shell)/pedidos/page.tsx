@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useGateSession } from '../../../components/session/session-gate';
 import { useKitchenQueue } from '../../../lib/orders/use-kitchen-queue';
+import { OrderActionProvider } from '../../../lib/orders/order-action-context';
 import { OrderColumns } from '../../../components/orders/order-columns';
 import { OrderActions } from '../../../components/orders/order-actions';
 import { OrderDetail } from '../../../components/orders/order-detail';
@@ -143,27 +144,30 @@ function PedidosBoard({ session }: PedidosBoardProps) {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <ConnectionBanner connection={connection} />
-      <div className="flex-1 overflow-hidden px-4 py-4">
-        <OrderColumns orders={orders} now={now} renderActions={renderActions} onOpen={setOpenOrderId} pulsingColumn={null} />
-      </div>
+      {/* Mismo dueño único de acciones que `/cocina` (Task 4) — ver el comentario allí. */}
+      <OrderActionProvider token={session.accessToken}>
+        <div className="flex-1 overflow-hidden px-4 py-4">
+          <OrderColumns orders={orders} now={now} renderActions={renderActions} onOpen={setOpenOrderId} pulsingColumn={null} />
+        </div>
 
-      {assignRiderOrder && (
-        <AssignRiderDialog
-          order={assignRiderOrder}
-          token={session.accessToken}
-          open={assignRiderOrder !== null}
-          onClose={() => setAssignRiderOrder(null)}
-        />
-      )}
+        {assignRiderOrder && (
+          <AssignRiderDialog
+            order={assignRiderOrder}
+            token={session.accessToken}
+            open={assignRiderOrder !== null}
+            onClose={() => setAssignRiderOrder(null)}
+          />
+        )}
 
-      {openOrderId && (
-        <OrderDetail
-          orderId={openOrderId}
-          token={session.accessToken}
-          onClose={() => setOpenOrderId(null)}
-          actions={openOrder ? renderActions(openOrder) : null}
-        />
-      )}
+        {openOrderId && (
+          <OrderDetail
+            orderId={openOrderId}
+            token={session.accessToken}
+            onClose={() => setOpenOrderId(null)}
+            actions={openOrder ? renderActions(openOrder) : null}
+          />
+        )}
+      </OrderActionProvider>
     </div>
   );
 }

@@ -3,6 +3,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import { acceptOrder, cancelOrder, markCashCollected, markDelivered, markReady, rejectOrder } from '../../lib/orders/api';
 import { useOrderAction } from '../../lib/orders/use-order-action';
+import { useSharedOrderAction } from '../../lib/orders/order-action-context';
 import type { OrderDto, OrderStatus } from '../../lib/orders/types';
 import type { Role } from '../../lib/auth/session';
 
@@ -49,7 +50,14 @@ interface OrderActionsProps {
  * tarjeta creía).
  */
 export function OrderActions({ order, role, token, onAssignRider }: OrderActionsProps) {
-  const { run, pendingOrderId, error, dismissError } = useOrderAction(token);
+  // SIEMPRE se llama (nunca condicionalmente, las reglas de hooks lo
+  // exigen): `order-history.tsx` monta `OrderActions` sin un
+  // `OrderActionProvider` alrededor, así que esta instancia propia es su
+  // única fuente de estado. Donde SÍ hay un provider (los dos tableros),
+  // `shared` gana y esta instancia propia queda sin usar.
+  const own = useOrderAction(token);
+  const shared = useSharedOrderAction();
+  const { run, pendingOrderId, error, errorOrderId, dismissError } = shared ?? own;
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
   const [cancelReason, setCancelReason] = useState('');
   const reasonInputId = useId();
@@ -92,7 +100,11 @@ export function OrderActions({ order, role, token, onAssignRider }: OrderActions
     closeConfirm();
   }
 
-  const errorBanner = error && (
+  // Con una instancia compartida entre varias tarjetas (Task 4), `error` por
+  // sí solo ya no identifica a ESTA tarjeta — sin el chequeo de
+  // `errorOrderId`, el error de un pedido se mostraría duplicado en todas
+  // las demás que comparten el mismo `OrderActionProvider`.
+  const errorBanner = error && errorOrderId === order.id && (
     <div className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] bg-[color:var(--color-danger-soft)] px-2 py-1.5 text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
       <span>{error.message}</span>
       <button

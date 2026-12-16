@@ -268,4 +268,47 @@ describe('useOrderAction', () => {
     });
     expect(result.current.error).toBeNull();
   });
+
+  it('el error recuerda de qué pedido fue', async () => {
+    const order = buildOrder({ id: 'a' });
+    const message = 'No se puede pasar de "ready" a "ready"';
+    server.use(
+      http.post('*/admin/orders/:id/ready', () => HttpResponse.json({ message }, { status: 409 })),
+      http.get('*/admin/orders', () => HttpResponse.json([order])),
+    );
+
+    const { result } = renderWithClient(TOKEN);
+
+    await act(async () => {
+      await result.current.run(() => markReady(TOKEN, order.id), order.id);
+    });
+
+    expect(result.current.error).not.toBeNull();
+    expect(result.current.errorOrderId).toBe('a');
+  });
+
+  it('showError expone un error propio del cliente para un pedido', () => {
+    const { result } = renderWithClient(TOKEN);
+
+    act(() => {
+      result.current.showError('b', 'No se puede pasar de LISTOS a EN COCINA.');
+    });
+
+    expect(result.current.error?.message).toBe('No se puede pasar de LISTOS a EN COCINA.');
+    expect(result.current.errorOrderId).toBe('b');
+  });
+
+  it('dismissError también limpia el pedido del error', () => {
+    const { result } = renderWithClient(TOKEN);
+
+    act(() => {
+      result.current.showError('b', 'No se puede pasar de LISTOS a EN COCINA.');
+    });
+    act(() => {
+      result.current.dismissError();
+    });
+
+    expect(result.current.error).toBeNull();
+    expect(result.current.errorOrderId).toBeNull();
+  });
 });

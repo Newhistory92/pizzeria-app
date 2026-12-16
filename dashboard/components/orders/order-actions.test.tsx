@@ -2,8 +2,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { useEffect } from 'react';
 import { server } from '../../test/msw/server';
 import { OrderActions } from './order-actions';
+import { OrderActionProvider, useSharedOrderAction } from '../../lib/orders/order-action-context';
 import type { OrderDto } from '../../lib/orders/types';
 import type { Role } from '../../lib/auth/session';
 
@@ -211,5 +213,50 @@ describe('OrderActions', () => {
       </QueryClientProvider>,
     );
     expect(container).toBeEmptyDOMElement();
+  });
+
+  /** Dispara `showError` sobre el pedido indicado apenas se monta, usando la instancia compartida del `OrderActionProvider` que lo envuelve. */
+  function ErrorInjector({ orderId, message }: { orderId: string; message: string }) {
+    const shared = useSharedOrderAction();
+    useEffect(() => {
+      shared?.showError(orderId, message);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return null;
+  }
+
+  it('con provider, el error solo aparece en la tarjeta a la que pertenece', () => {
+    const orderA = buildOrder({ id: 'a', status: 'accepted' });
+    const orderB = buildOrder({ id: 'b', status: 'accepted' });
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <OrderActionProvider token={TOKEN}>
+          <ErrorInjector orderId="a" message="No se puede pasar de LISTOS a EN COCINA." />
+          <OrderActions order={orderA} role="staff" token={TOKEN} />
+          <OrderActions order={orderB} role="staff" token={TOKEN} />
+        </OrderActionProvider>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getAllByLabelText('Descartar error')).toHaveLength(1);
+    expect(screen.getByText('No se puede pasar de LISTOS a EN COCINA.')).toBeInTheDocument();
+  });
+
+  it('sin provider sigue funcionando con su propia instancia', async () => {
+    const order = buildOrder({ status: 'pending_acceptance' });
+    let acceptCalled = false;
+    server.use(
+      http.post('*/admin/orders/order-1/accept', () => {
+        acceptCalled = true;
+        return HttpResponse.json({ ...order, status: 'accepted' });
+      }),
+    );
+    renderActions(order);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Aceptar' }));
+
+    await waitFor(() => expect(acceptCalled).toBe(true));
   });
 });
