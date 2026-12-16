@@ -20,9 +20,19 @@ const ALLOWED_DROPS: ReadonlyArray<{ from: OrderStatus; to: OrderStatus; outcome
   { from: 'ready', to: 'on_the_way', outcome: { kind: 'rider' } },
 ];
 
+/** Etiquetas en español para los estados que no tienen columna en el tablero. */
+const STATUS_LABELS: Partial<Record<OrderStatus, string>> = {
+  pending_payment: 'PENDIENTE DE PAGO',
+  delivered: 'ENTREGADO',
+  rejected: 'RECHAZADO',
+  cancelled: 'CANCELADO',
+  expired: 'EXPIRADO',
+};
+
 function labelOf(status: OrderStatus): string {
   const column = KITCHEN_COLUMNS.find((c) => c.status === status);
-  return column ? column.label : status;
+  if (column) return column.label;
+  return STATUS_LABELS[status] ?? status;
 }
 
 export function resolveDrop(from: OrderStatus, to: OrderStatus): DropOutcome {

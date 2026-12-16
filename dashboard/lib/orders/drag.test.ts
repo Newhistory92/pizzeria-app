@@ -32,8 +32,18 @@ describe('resolveDrop', () => {
     });
   });
 
+  it('volver atrás desde EN CAMINO es inválido', () => {
+    expect(resolveDrop('on_the_way', 'ready')).toEqual({
+      kind: 'invalid',
+      message: 'No se puede pasar de EN CAMINO a LISTOS.',
+    });
+  });
+
   it('un pedido que ya salió del tablero es inválido', () => {
-    expect(resolveDrop('delivered', 'on_the_way').kind).toBe('invalid');
+    expect(resolveDrop('delivered', 'on_the_way')).toEqual({
+      kind: 'invalid',
+      message: 'No se puede pasar de ENTREGADO a EN CAMINO.',
+    });
   });
 });
 
@@ -56,5 +66,11 @@ describe('decideRider', () => {
 
   it('con dos o más disponibles, pregunta', () => {
     expect(decideRider([repartidor('a', true), repartidor('b', true)])).toEqual({ kind: 'ask' });
+  });
+
+  it('con dos o más disponibles mezclados con no disponibles, pregunta', () => {
+    expect(
+      decideRider([repartidor('a', true), repartidor('b', false), repartidor('c', true)]),
+    ).toEqual({ kind: 'ask' });
   });
 });
