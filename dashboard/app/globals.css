@@ -23,3 +23,13 @@ body {
   color: var(--color-text-primary);
   font-family: var(--font-family), var(--font-urbanist), sans-serif;
 }
+
+/* Capa de resplandor ambiente: fija, sin eventos, detrás del contenido */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background-image: var(--glow-ambient);
+}
