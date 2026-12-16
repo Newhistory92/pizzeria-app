@@ -1,4 +1,5 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { DndContext, KeyboardCode, KeyboardSensor, useSensor, useSensors } from '@dnd-kit/core';
 import { describe, expect, it, vi } from 'vitest';
 import { delayLevel, OrderCard } from './order-card';
 import type { OrderDto } from '../../lib/orders/types';
@@ -175,5 +176,78 @@ describe('OrderCard', () => {
     screen.getByRole('button', { name: 'Aceptar' }).click();
 
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('la tarjeta usa la superficie elevada, sin blur', () => {
+    render(<OrderCard order={pedido(8)} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />);
+
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('var(--surface-raised)');
+    expect(article.className).toContain('var(--shadow-raised)');
+    expect(article.className).not.toMatch(/backdrop-blur/);
+  });
+
+  it('un pedido demorado conserva su borde de aviso sobre el de vidrio', () => {
+    const demorado = pedido(30, { etaMaxMinutes: 25 });
+    render(<OrderCard order={demorado} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />);
+
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('var(--color-warning)');
+    expect(article.className).not.toContain('var(--border-glass)');
+  });
+
+  /**
+   * Revisión final (Minor 6): antes, Enter abría el detalle SIEMPRE que la
+   * tarjeta tuviera el foco, sin mirar si ya había un arrastre por teclado
+   * en curso sobre ella misma (levantado con Espacio — ver `KEYBOARD_CODES`
+   * en `use-order-drag.ts`). Abrir un modal encima de un gesto todavía sin
+   * confirmar ni cancelar es el bug: este test monta la tarjeta dentro de un
+   * `DndContext` real con el `KeyboardSensor` de dnd-kit, levanta el
+   * arrastre de verdad con Espacio, y comprueba que Enter ya no dispara
+   * `onOpen` mientras ese arrastre sigue activo.
+   */
+  it('Enter no abre el detalle mientras hay un arrastre por teclado en curso', () => {
+    const onOpen = vi.fn();
+
+    function DraggableBoard() {
+      const sensors = useSensors(useSensor(KeyboardSensor));
+      return (
+        <DndContext sensors={sensors}>
+          <OrderCard order={pedido(8)} now={AHORA} showAddress={false} onOpen={onOpen} actions={null} draggable />
+        </DndContext>
+      );
+    }
+
+    render(<DraggableBoard />);
+
+    const tarjeta = screen.getByRole('button', { name: /Pedido #1043/ });
+    tarjeta.focus();
+
+    fireEvent.keyDown(tarjeta, { key: ' ', code: KeyboardCode.Space });
+    expect(tarjeta).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.keyDown(tarjeta, { key: 'Enter', code: 'Enter' });
+    expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  it('Enter sigue abriendo el detalle cuando no hay ningún arrastre en curso', () => {
+    const onOpen = vi.fn();
+
+    function DraggableBoard() {
+      const sensors = useSensors(useSensor(KeyboardSensor));
+      return (
+        <DndContext sensors={sensors}>
+          <OrderCard order={pedido(8)} now={AHORA} showAddress={false} onOpen={onOpen} actions={null} draggable />
+        </DndContext>
+      );
+    }
+
+    render(<DraggableBoard />);
+
+    const tarjeta = screen.getByRole('button', { name: /Pedido #1043/ });
+    tarjeta.focus();
+
+    fireEvent.keyDown(tarjeta, { key: 'Enter', code: 'Enter' });
+    expect(onOpen).toHaveBeenCalledWith('order-1');
   });
 });

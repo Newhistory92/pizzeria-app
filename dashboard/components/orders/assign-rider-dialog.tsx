@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { assignRider, fetchRiders, markOnTheWay } from '../../lib/orders/api';
 import { useOrderAction } from '../../lib/orders/use-order-action';
 import type { OrderDto } from '../../lib/orders/types';
+import { SURFACE_CHROME, SURFACE_SCRIM } from '../../lib/ui/surface';
 
 interface AssignRiderDialogProps {
   order: OrderDto;
@@ -31,22 +32,31 @@ interface AssignRiderDialogProps {
  *
  * Cierre "solo si las dos salieron bien": `useOrderAction.run()` nunca le
  * tira el error de vuelta a quien lo llama (lo guarda en su propio estado
- * `error`), así que no alcanza con cerrar después de un `await run(...)` —
- * eso cerraría también cuando falló. En cambio, un efecto mira la
- * transición de `pendingOrderId` de "esta orden está en vuelo" a "ya no", y
- * cierra sólo si en ESE momento `error` sigue en `null`. Es carrera-segura
- * porque, dentro de `run()`, el `catch` (incluido cualquier `await` adentro,
- * como el refetch ante un 409) siempre termina de ejecutarse — y por lo
- * tanto `setError` ya se aplicó — antes de que el `finally` limpie
- * `pendingOrderId`. No importa si React junta esos dos `setState` en el
- * mismo render o no: para cuando este efecto lee `pendingOrderId === null`,
- * el valor de `error` que lee en ESE MISMO render ya refleja si hubo
- * falla o no. Un error de una tanda anterior no puede "colarse" en una
- * tanda posterior porque ambos estados viven en la misma instancia del hook
- * y se actualizan en el orden en que se encolaron.
+ * interno, consultable con `errorFor(orderId)`), así que no alcanza con
+ * cerrar después de un `await run(...)` — eso cerraría también cuando
+ * falló. En cambio, un efecto mira la transición de `isPending(order.id)`
+ * de "esta orden está en vuelo" a "ya no", y cierra sólo si en ESE momento
+ * `errorFor(order.id)` sigue en `null`. Es carrera-segura porque, dentro de
+ * `run()`, el `catch` (incluido cualquier `await` adentro, como el refetch
+ * ante un 409) siempre termina de ejecutarse — y por lo tanto el error de
+ * ESTE pedido ya quedó registrado — antes de que el `finally` lo saque de
+ * "en vuelo". No importa si React junta esos dos cambios de estado en el
+ * mismo render o no: para cuando este efecto lee `isPending(order.id) ===
+ * false`, el `error` que lee en ESE MISMO render ya refleja si hubo falla o
+ * no. Un error de una tanda anterior no puede "colarse" en una tanda
+ * posterior porque ambos estados viven en la misma instancia del hook y se
+ * actualizan en el orden en que se encolaron.
  */
 export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDialogProps) {
-  const { run, pendingOrderId, error, dismissError } = useOrderAction(token);
+  // Instancia propia, no compartida (este diálogo no usa
+  // `useSharedOrderAction`): la Task 4 cambió la superficie pública de
+  // `useOrderAction` de campos escalares (`pendingOrderId`, `error`,
+  // `dismissError()`) a consultas por pedido (`isPending(orderId)`,
+  // `errorFor(orderId)`, `dismissError(orderId)`) para que un hook
+  // COMPARTIDO entre varias tarjetas pueda tener más de un pedido en vuelo
+  // a la vez sin que uno pise el estado del otro — acá, con una instancia
+  // propia de un solo pedido, el comportamiento es idéntico al de antes.
+  const { run, isPending: isActionPending, errorFor, dismissError } = useOrderAction(token);
   const [selectedRiderId, setSelectedRiderId] = useState<string | null>(null);
   const titleId = useId();
   const wasPendingRef = useRef(false);
@@ -57,7 +67,8 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
     enabled: open,
   });
 
-  const isPending = pendingOrderId === order.id;
+  const isPending = isActionPending(order.id);
+  const error = errorFor(order.id);
 
   // Arranca cada apertura con la pizarra limpia: ningún repartidor elegido
   // de la vez anterior. Ajustar estado mientras se renderiza (no en un
@@ -122,9 +133,9 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
       // detalle (opaco) pintaba por encima y el diálogo quedaba invisible
       // debajo. Subir el z-index acá, en el componente que reusan las dos
       // páginas, arregla las dos de una vez sin depender del orden del JSX.
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      className={`fixed inset-0 z-[60] flex items-center justify-center p-4 ${SURFACE_SCRIM}`}
     >
-      <div className="flex w-full max-w-md flex-col gap-4 rounded-[var(--radius-lg)] bg-[color:var(--color-card)] p-4">
+      <div className={`flex w-full max-w-md flex-col gap-4 rounded-[var(--radius-lg)] p-4 ${SURFACE_CHROME}`}>
         <h2 id={titleId} className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
           Asignar repartidor al pedido #{order.orderNumber}
         </h2>
@@ -179,7 +190,7 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
             <span>{error.message}</span>
             <button
               type="button"
-              onClick={dismissError}
+              onClick={() => dismissError(order.id)}
               aria-label="Descartar error"
               className="font-semibold leading-none"
             >

@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { exchangeGoogleToken, renderGoogleSignInButton } from '../../lib/auth/google';
 import { saveSession } from '../../lib/auth/session';
 import type { Role } from '../../lib/auth/session';
+import { SURFACE_CHROME } from '../../lib/ui/surface';
 
 /** Único acceso al dashboard: un `customer` o `rider` nunca entra, aunque el login con Google haya salido bien. */
 const DASHBOARD_ROLES: ReadonlySet<Role> = new Set(['admin', 'staff']);
@@ -67,29 +68,31 @@ export default function LoginPage() {
   }, [router]);
 
   return (
-    <main className="flex min-h-screen flex-col items-center justify-center gap-8 px-6 text-center">
-      <div className="flex flex-col items-center gap-2">
-        <span className="text-[length:var(--font-size-display)] font-semibold text-[color:var(--color-text-primary)]">
-          Pizzería
-        </span>
-        <p className="text-[length:var(--font-size-base)] text-[color:var(--color-text-muted)]">
-          Panel administrativo
-        </p>
+    <main className="flex min-h-screen flex-col items-center justify-center px-6 text-center">
+      <div className={`flex flex-col items-center gap-8 rounded-[var(--radius-lg)] px-10 py-12 ${SURFACE_CHROME}`}>
+        <div className="flex flex-col items-center gap-2">
+          <span className="text-[length:var(--font-size-display)] font-semibold text-[color:var(--color-text-primary)]">
+            Pizzería
+          </span>
+          <p className="text-[length:var(--font-size-base)] text-[color:var(--color-text-muted)]">
+            Panel administrativo
+          </p>
+        </div>
+
+        <div ref={buttonContainerRef} aria-label="Iniciar sesión con Google" />
+
+        {isLoading && (
+          <p role="status" className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
+            Iniciando sesión…
+          </p>
+        )}
+
+        {error && (
+          <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+            {error}
+          </p>
+        )}
       </div>
-
-      <div ref={buttonContainerRef} aria-label="Iniciar sesión con Google" />
-
-      {isLoading && (
-        <p role="status" className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
-          Iniciando sesión…
-        </p>
-      )}
-
-      {error && (
-        <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
-          {error}
-        </p>
-      )}
     </main>
   );
 }

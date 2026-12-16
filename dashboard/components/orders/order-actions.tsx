@@ -3,6 +3,7 @@
 import { useId, useState, type ReactNode } from 'react';
 import { acceptOrder, cancelOrder, markCashCollected, markDelivered, markReady, rejectOrder } from '../../lib/orders/api';
 import { useOrderAction } from '../../lib/orders/use-order-action';
+import { useSharedOrderAction } from '../../lib/orders/order-action-context';
 import type { OrderDto, OrderStatus } from '../../lib/orders/types';
 import type { Role } from '../../lib/auth/session';
 
@@ -49,12 +50,20 @@ interface OrderActionsProps {
  * tarjeta creía).
  */
 export function OrderActions({ order, role, token, onAssignRider }: OrderActionsProps) {
-  const { run, pendingOrderId, error, dismissError } = useOrderAction(token);
+  // SIEMPRE se llama (nunca condicionalmente, las reglas de hooks lo
+  // exigen): `order-history.tsx` monta `OrderActions` sin un
+  // `OrderActionProvider` alrededor, así que esta instancia propia es su
+  // única fuente de estado. Donde SÍ hay un provider (los dos tableros),
+  // `shared` gana y esta instancia propia queda sin usar.
+  const own = useOrderAction(token);
+  const shared = useSharedOrderAction();
+  const { run, isPending: isOrderPending, errorFor, dismissError } = shared ?? own;
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
   const [cancelReason, setCancelReason] = useState('');
   const reasonInputId = useId();
 
-  const isPending = pendingOrderId === order.id;
+  const isPending = isOrderPending(order.id);
+  const error = errorFor(order.id);
   const canCancel = role === 'admin' && CANCELLABLE_STATUSES.has(order.status);
 
   function closeConfirm() {
@@ -92,12 +101,16 @@ export function OrderActions({ order, role, token, onAssignRider }: OrderActions
     closeConfirm();
   }
 
+  // Con una instancia compartida entre varias tarjetas (Task 4), el error ya
+  // no es un campo escalar: `errorFor(order.id)` solo devuelve el de ESTE
+  // pedido puntual, así que nunca se muestra el error de otra tarjeta que
+  // comparta el mismo `OrderActionProvider`.
   const errorBanner = error && (
     <div className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] bg-[color:var(--color-danger-soft)] px-2 py-1.5 text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
       <span>{error.message}</span>
       <button
         type="button"
-        onClick={dismissError}
+        onClick={() => dismissError(order.id)}
         aria-label="Descartar error"
         className="font-semibold leading-none"
       >

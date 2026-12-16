@@ -517,6 +517,65 @@ describe('/cocina', () => {
     expect(screen.queryByText('Asignar repartidor al pedido #3001')).not.toBeInTheDocument();
   });
 
+  /**
+   * Task 7, Step 1: la precarga de repartidores (`useQuery` sin `enabled` en
+   * `CocinaBoardTablero`) tiene que dispararse al MONTAR el tablero, sin que
+   * nadie haya abierto `AssignRiderDialog` todavía — así, cuando alguien
+   * suelta una tarjeta sobre EN CAMINO, `decideRider` ya tiene datos.
+   */
+  it('precarga los repartidores al montar el tablero', async () => {
+    saveSession(aSession());
+    mockQueue([]);
+    const ridersSpy = vi.fn();
+    server.use(
+      http.get('*/admin/riders', () => {
+        ridersSpy();
+        return HttpResponse.json([]);
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+
+    await waitFor(() => expect(ridersSpy).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  /**
+   * Task 7, Step 1: el tablero tiene que quedar montado dentro de un
+   * `DndContext` real. El `data-droppable-id` de cada columna por sí solo no
+   * alcanza para probarlo (`OrderColumns`/Task 6 ya lo expone siempre,
+   * incluso sin ningún `DndContext` alrededor) — lo que sí distingue "hay
+   * arrastre de verdad montado" es que las tarjetas queden arrastrables:
+   * dnd-kit marca el cuerpo clickeable con `aria-roledescription` sólo
+   * cuando `OrderColumns` recibe `draggable` — en español
+   * (`'tarjeta arrastrable'`, revisión final Important 4), no el default en
+   * inglés de dnd-kit.
+   */
+  it('el tablero queda dentro de un contexto de arrastre', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'a', orderNumber: 4001, status: 'pending_acceptance' }),
+      buildOrder({ id: 'b', orderNumber: 4002, status: 'accepted' }),
+      buildOrder({ id: 'c', orderNumber: 4003, status: 'ready' }),
+      buildOrder({ id: 'd', orderNumber: 4004, status: 'on_the_way' }),
+    ]);
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+
+    expect(screen.getByTestId('kitchen-column-pending_acceptance')).toHaveAttribute(
+      'data-droppable-id',
+      'pending_acceptance',
+    );
+    expect(screen.getByTestId('kitchen-column-accepted')).toHaveAttribute('data-droppable-id', 'accepted');
+    expect(screen.getByTestId('kitchen-column-ready')).toHaveAttribute('data-droppable-id', 'ready');
+    expect(screen.getByTestId('kitchen-column-on_the_way')).toHaveAttribute('data-droppable-id', 'on_the_way');
+
+    const tarjeta = await screen.findByRole('button', { name: 'Pedido #4001' });
+    expect(tarjeta).toHaveAttribute('aria-roledescription', 'tarjeta arrastrable');
+  });
+
   it('el primer render no depende de localStorage (equivalente a SSR vs. primer pintado del cliente)', () => {
     saveSession(aSession());
     const queryClientA = new QueryClient({ defaultOptions: { queries: { retry: false } } });

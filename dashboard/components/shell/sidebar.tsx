@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import { SURFACE_CHROME } from '../../lib/ui/surface';
 import { NAV_SECTIONS, type NavRole } from './nav-items';
 
 interface SidebarProps {
@@ -28,7 +29,7 @@ export function Sidebar({ role, pathname }: SidebarProps) {
   return (
     <nav
       aria-label="Navegación principal"
-      className="flex h-full w-[var(--layout-sidebar-width)] flex-shrink-0 flex-col gap-6 border-r border-[color:var(--color-line)] bg-[color:var(--color-card)] px-4 py-6"
+      className={`flex h-full w-[var(--layout-sidebar-width)] flex-shrink-0 flex-col gap-6 rounded-[var(--radius-xl)] px-4 py-6 ${SURFACE_CHROME}`}
     >
       {sections.map((section) => (
         <div key={section.label} className="flex flex-col gap-1.5">

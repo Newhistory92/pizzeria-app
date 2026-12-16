@@ -88,4 +88,60 @@ describe('OrderColumns', () => {
     const enCocina = screen.getByTestId('kitchen-column-accepted');
     expect(enCocina.className).not.toMatch(/animate-pulse/);
   });
+
+  it('cada columna se lee como un carril hundido', () => {
+    render(<OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />);
+
+    const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
+    expect(nuevos.className).toContain('var(--surface-sunken)');
+  });
+
+  it('la marca de viaje gana sobre el estado que trae la cola', () => {
+    // Review Focus 2: el pedido sigue en `accepted` según el servidor (un
+    // evento de socket o un refetch puede confirmarlo en pleno viaje) y aun
+    // así se muestra en LISTOS hasta que la acción termine.
+    const orders = [pedido('a', 'accepted')];
+    render(
+      <OrderColumns
+        orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()}
+        pulsingColumn={null} draggable={false} pendingMove={new Map([['a', 'ready']])}
+      />,
+    );
+
+    const listos = screen.getByTestId('kitchen-column-ready');
+    expect(within(listos).getByText('#1000')).toBeInTheDocument();
+    expect(screen.getByText('1', { selector: '[data-column-count="ready"]' })).toBeInTheDocument();
+    expect(within(screen.getByTestId('kitchen-column-accepted')).getByText('Nada en cocina')).toBeInTheDocument();
+  });
+
+  /**
+   * Revisión (Important 1): el tratamiento visual de "viajando" (opacidad
+   * baja + borde fuerte) tiene que durar mientras la ACCIÓN sigue en vuelo,
+   * no sólo mientras dura el gesto de arrastre (`isDragging`, que se apaga
+   * apenas se suelta el dedo/mouse). Este test no puede simular el gesto
+   * real (jsdom no da la geometría que dnd-kit necesita), pero sí puede
+   * demostrar que la marca `pendingMove` por sí sola — sin ningún
+   * `isDragging` activo, porque acá nunca empezó ningún gesto — ya alcanza
+   * para que la tarjeta se vea viajando.
+   */
+  it('la tarjeta se ve viajando mientras la acción sigue en vuelo, no sólo durante el gesto', () => {
+    const orders = [pedido('a', 'accepted')];
+    render(
+      <OrderColumns
+        orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()}
+        pulsingColumn={null} draggable pendingMove={new Map([['a', 'ready']])}
+      />,
+    );
+
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('var(--border-glass-strong)');
+    expect(article.className).toContain('opacity-50');
+  });
+
+  it('cada columna también es una zona de soltado identificada por su estado', () => {
+    render(<OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />);
+
+    const listos = screen.getByTestId('kitchen-column-ready');
+    expect(listos.getAttribute('data-droppable-id')).toBe('ready');
+  });
 });

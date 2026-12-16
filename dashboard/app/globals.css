@@ -23,3 +23,20 @@ body {
   color: var(--color-text-primary);
   font-family: var(--font-family), var(--font-urbanist), sans-serif;
 }
+
+/* Capa de resplandor ambiente: fija, sin eventos, detrás del contenido */
+body::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  /* Revisión final (Minor 7): con `z-index: 0` sobre un `<body>` sin
+     posicionar, el orden normal de apilamiento pinta este pseudo-elemento
+     DESPUÉS del contenido en flujo — exactamente lo contrario de "detrás
+     del contenido". `-1` lo manda detrás de verdad. En `/cocina`, cuyo
+     wrapper raíz tiene `bg-[color:var(--color-bg)]` opaco, el resplandor
+     puede quedar tapado del todo — esperado, esa pantalla ya tiene su
+     propio fondo sólido por diseño. */
+  z-index: -1;
+  background-image: var(--glow-ambient);
+}

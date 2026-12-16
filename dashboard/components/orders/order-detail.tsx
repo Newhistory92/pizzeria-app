@@ -6,6 +6,7 @@ import { fetchOrder } from '../../lib/orders/api';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { OrderStatusChip } from './order-status-chip';
 import type { PricedHalf, PricedItem } from '../../lib/orders/types';
+import { SURFACE_RAISED } from '../../lib/ui/surface';
 
 interface OrderDetailProps {
   orderId: string;
@@ -114,88 +115,112 @@ export function OrderDetail({ orderId, token, onClose, actions }: OrderDetailPro
   const order = orderQuery.data;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[color:var(--color-card)]">
-      <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-line)] px-4 py-3">
-        <span className="text-[length:var(--font-size-lg)] font-semibold text-[color:var(--color-text-primary)]">
-          {order ? `Pedido #${order.orderNumber}` : 'Pedido'}
-        </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Cerrar"
-          className="rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
-        >
-          Cerrar
-        </button>
-      </div>
+    // Revisión final (Important 2): antes este `<div>` era, él solo, tanto
+    // el telón a pantalla completa COMO la superficie de lectura — el texto
+    // se leía directamente contra `--surface-scrim` (70% de opacidad, sin
+    // blur), con el tablero moviéndose detrás a través suyo. Medido por la
+    // revisión, eso daba un contraste de ~2.3–3.7:1, por debajo del 4.5:1
+    // que pide el proyecto y por debajo del "85–90% de opacidad para
+    // superficies de vidrio sobre contenido en movimiento" del spec global.
+    // Ahora hay dos capas: este `<div>` externo es SOLO el telón (mismo
+    // `--surface-scrim`, deliberadamente SIN `backdrop-blur-*`) y el panel
+    // interior de abajo es la superficie de lectura real, con
+    // `SURFACE_RAISED` — nunca `SURFACE_CHROME`. No es una preferencia de
+    // estilo: `SURFACE_CHROME` trae su propio `backdrop-blur-*`, y
+    // `AssignRiderDialog` (z-60, su propio telón `SURFACE_SCRIM` con blur)
+    // puede abrirse ENCIMA de este detalle (z-50) a la vez. Si el panel de
+    // acá también blureara, con los dos diálogos abiertos habría dos capas
+    // de blur apiladas — exactamente lo que una decisión de diseño anterior
+    // de este plan prohibió (sobre-blureo visual + costo de GPU
+    // desperdiciado en una tablet). `SURFACE_RAISED` da el mismo look de
+    // vidrio a 85–90% de opacidad sin blur, así que esa invariante queda
+    // intacta con los dos diálogos montados a la vez.
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-[color:var(--surface-scrim)] p-4">
+      <div
+        className={`flex max-h-full w-full max-w-2xl flex-col overflow-hidden rounded-[var(--radius-lg)] ${SURFACE_RAISED}`}
+      >
+        <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-line)] px-4 py-3">
+          <span className="text-[length:var(--font-size-lg)] font-semibold text-[color:var(--color-text-primary)]">
+            {order ? `Pedido #${order.orderNumber}` : 'Pedido'}
+          </span>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Cerrar"
+            className="rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
+          >
+            Cerrar
+          </button>
+        </div>
 
-      <div className="flex-1 overflow-y-auto px-4 py-4">
-        {orderQuery.isLoading && (
-          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
-            Cargando pedido…
-          </p>
-        )}
+        <div className="flex-1 overflow-y-auto px-4 py-4">
+          {orderQuery.isLoading && (
+            <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+              Cargando pedido…
+            </p>
+          )}
 
-        {orderQuery.isError && (
-          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
-            No se pudo cargar el pedido.
-          </p>
-        )}
+          {orderQuery.isError && (
+            <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+              No se pudo cargar el pedido.
+            </p>
+          )}
 
-        {order && (
-          <div className="flex flex-col gap-4">
-            <OrderStatusChip status={order.status} />
+          {order && (
+            <div className="flex flex-col gap-4">
+              <OrderStatusChip status={order.status} />
 
-            <ul className="flex flex-col">
-              {order.items.map((item, index) => (
-                <OrderItemRow key={`${item.sizeId}-${item.crustId}-${index}`} item={item} />
-              ))}
-            </ul>
-
-            <div className="flex flex-col gap-1 border-t border-[color:var(--color-line)] pt-3">
-              <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
-                {order.address.formattedAddress}
-              </span>
-              {order.address.referenceNote && (
-                <span
-                  data-testid="order-detail-reference-note"
-                  className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]"
-                >
-                  {order.address.referenceNote}
-                </span>
-              )}
-            </div>
-
-            {order.discounts.length > 0 && (
-              <div className="flex flex-col gap-1 border-t border-[color:var(--color-line)] pt-3">
-                {order.discounts.map((discount, index) => (
-                  <div key={`${discount.origin}-${index}`} className="flex items-center justify-between gap-2">
-                    <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
-                      {discount.labelSnapshot}
-                    </span>
-                    <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
-                      {formatMoneyFromCents(-discount.amountCents)}
-                    </span>
-                  </div>
+              <ul className="flex flex-col">
+                {order.items.map((item, index) => (
+                  <OrderItemRow key={`${item.sizeId}-${item.crustId}-${index}`} item={item} />
                 ))}
-              </div>
-            )}
+              </ul>
 
-            <div className="flex items-center justify-between gap-2 border-t border-[color:var(--color-line)] pt-3">
-              <span className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
-                Total
-              </span>
-              <span className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
-                {formatMoneyFromCents(order.totalCents)}
-              </span>
+              <div className="flex flex-col gap-1 border-t border-[color:var(--color-line)] pt-3">
+                <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+                  {order.address.formattedAddress}
+                </span>
+                {order.address.referenceNote && (
+                  <span
+                    data-testid="order-detail-reference-note"
+                    className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]"
+                  >
+                    {order.address.referenceNote}
+                  </span>
+                )}
+              </div>
+
+              {order.discounts.length > 0 && (
+                <div className="flex flex-col gap-1 border-t border-[color:var(--color-line)] pt-3">
+                  {order.discounts.map((discount, index) => (
+                    <div key={`${discount.origin}-${index}`} className="flex items-center justify-between gap-2">
+                      <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+                        {discount.labelSnapshot}
+                      </span>
+                      <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+                        {formatMoneyFromCents(-discount.amountCents)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="flex items-center justify-between gap-2 border-t border-[color:var(--color-line)] pt-3">
+                <span className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
+                  Total
+                </span>
+                <span className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
+                  {formatMoneyFromCents(order.totalCents)}
+                </span>
+              </div>
             </div>
-          </div>
+          )}
+        </div>
+
+        {actions && (
+          <div className="flex flex-col gap-2 border-t border-[color:var(--color-line)] px-4 py-3">{actions}</div>
         )}
       </div>
-
-      {actions && (
-        <div className="flex flex-col gap-2 border-t border-[color:var(--color-line)] px-4 py-3">{actions}</div>
-      )}
     </div>
   );
 }

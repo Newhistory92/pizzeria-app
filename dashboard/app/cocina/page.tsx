@@ -1,9 +1,15 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
+import { useQuery } from '@tanstack/react-query';
+import { DndContext, DragOverlay, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
 import { useKitchenQueue } from '../../lib/orders/use-kitchen-queue';
-import { OrderColumns } from '../../components/orders/order-columns';
+import { useOrderDrag } from '../../lib/orders/use-order-drag';
+import { fetchRiders } from '../../lib/orders/api';
+import { OrderActionProvider } from '../../lib/orders/order-action-context';
+import { OrderColumns, COLUMNS_WITH_ADDRESS } from '../../components/orders/order-columns';
+import { OrderCard } from '../../components/orders/order-card';
 import { OrderActions } from '../../components/orders/order-actions';
 import { AssignRiderDialog } from '../../components/orders/assign-rider-dialog';
 import { OrderDetail } from '../../components/orders/order-detail';
@@ -16,7 +22,7 @@ import { clearSession, loadSession, sessionState } from '../../lib/auth/session'
 import type { Session } from '../../lib/auth/session';
 import { apiFetch, onApiAuthError } from '../../lib/api/client';
 import { ForbiddenError, SessionExpiredError } from '../../lib/api/errors';
-import type { OrderDto, OrderStatus } from '../../lib/orders/types';
+import { KITCHEN_COLUMNS, type OrderDto, type OrderStatus } from '../../lib/orders/types';
 
 /** Mismo intervalo que `SessionGate` (`REEVALUATE_INTERVAL_MS`) para la reevaluación del reloj local — no hace falta que coincida, pero reusar el valor evita inventar un segundo número mágico. */
 const REEVALUATE_INTERVAL_MS = 30_000;
@@ -317,33 +323,214 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
         <NewOrderAlert pendingCount={pendingCount} acknowledged={acknowledged} onAcknowledge={acknowledgeAllPending} />
       </div>
 
-      <div className="flex-1 overflow-hidden px-4 py-4">
-        <OrderColumns
+      {/*
+        Un solo dueño de acciones para todo el tablero (Task 4): `OrderColumns`
+        (con sus tarjetas, cada una con su propio `<OrderActions>`),
+        `AssignRiderDialog` y `OrderDetail` (que también monta `<OrderActions>`
+        para el pedido abierto) comparten la MISMA instancia de
+        `useOrderAction` — necesario para que el arrastre entre columnas
+        (`useOrderDrag`, ya implementado) comparta `isPending(orderId)`/
+        `errorFor(orderId)` con los botones propios de la tarjeta.
+        `order-history.tsx` queda deliberadamente afuera de este provider (no
+        se toca en esta tarea).
+      */}
+      <OrderActionProvider token={session.accessToken}>
+        <CocinaBoardTablero
           orders={orders}
           now={now}
+          pulsingColumn={pulsingColumn}
           renderActions={renderActions}
           onOpen={openOrderAndAcknowledge}
-          pulsingColumn={pulsingColumn}
-        />
-      </div>
-
-      {assignRiderOrder && (
-        <AssignRiderDialog
-          order={assignRiderOrder}
           token={session.accessToken}
-          open={assignRiderOrder !== null}
-          onClose={() => setAssignRiderOrder(null)}
+          assignRiderOrder={assignRiderOrder}
+          onCloseAssignRider={() => setAssignRiderOrder(null)}
+          openOrderId={openOrderId}
+          openOrder={openOrder}
+          onCloseDetail={() => setOpenOrderId(null)}
+        />
+      </OrderActionProvider>
+    </div>
+  );
+}
+
+interface CocinaBoardTableroProps {
+  orders: OrderDto[];
+  now: Date;
+  pulsingColumn: OrderStatus | null;
+  renderActions: (order: OrderDto) => ReactNode;
+  onOpen: (id: string) => void;
+  token: string;
+  /** Pedido elegido por el botón "Asignar repartidor" de una tarjeta — el otro origen posible del mismo diálogo (ver `CocinaBoardTablero`). */
+  assignRiderOrder: OrderDto | null;
+  onCloseAssignRider: () => void;
+  openOrderId: string | null;
+  openOrder: OrderDto | null;
+  onCloseDetail: () => void;
+}
+
+/**
+ * Task 7: el pedazo del tablero que necesita vivir DENTRO de
+ * `OrderActionProvider` — `useOrderDrag` llama `useSharedOrderAction()`
+ * internamente, que sólo encuentra el dueño de acciones compartido si quien
+ * lo invoca es, de verdad, un descendiente del provider en el árbol de
+ * React (no alcanza con que el *código* esté "adentro" del bloque JSX que
+ * arma `CocinaBoard`: el provider sólo ve como descendientes a los
+ * componentes que renderiza, y `CocinaBoard` en sí no lo es). Por eso este
+ * componente existe separado, no como código suelto dentro de `CocinaBoard`.
+ *
+ * También arma el `AssignRiderDialog`/`OrderDetail` porque el diálogo de
+ * repartidor tiene DOS orígenes posibles ahora: el botón propio de la
+ * tarjeta (`assignRiderOrder`, estado de `CocinaBoard`) y el soltado directo
+ * sobre EN CAMINO cuando hay que preguntar (`riderPrompt`, de
+ * `useOrderDrag`). `assignRiderOrder ?? riderPrompt` decide cuál manda —
+ * nunca hay los dos a la vez en la práctica (uno nace de un click, el otro
+ * de un soltado), así que el orden de la cadena no importa. Cerrar limpia
+ * los dos orígenes sin condicionar nada: `onCloseAssignRider()` y
+ * `closeRiderPrompt()` son ambos no-op si su propio estado ya era `null`.
+ */
+function CocinaBoardTablero({
+  orders,
+  now,
+  pulsingColumn,
+  renderActions,
+  onOpen,
+  token,
+  assignRiderOrder,
+  onCloseAssignRider,
+  openOrderId,
+  openOrder,
+  onCloseDetail,
+}: CocinaBoardTableroProps) {
+  // Precarga de repartidores (brief, Step 4): misma clave que usa
+  // `AssignRiderDialog` (`['riders']`) y que lee `useOrderDrag` para decidir
+  // sin preguntar — sin `enabled`, a propósito: tiene que estar caliente
+  // ANTES de que se abra cualquier diálogo, no recién cuando se abre uno.
+  useQuery({ queryKey: ['riders'], queryFn: () => fetchRiders(token) });
+
+  const { pendingMove, onDragStart, onDragEnd, onDragCancel, activeOrder, riderPrompt, closeRiderPrompt, sensors } =
+    useOrderDrag({ orders, token });
+
+  const effectiveAssignRiderOrder = assignRiderOrder ?? riderPrompt;
+
+  function closeAssignRiderDialog() {
+    onCloseAssignRider();
+    closeRiderPrompt();
+  }
+
+  return (
+    <>
+      <DndContext
+        sensors={sensors}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+        onDragCancel={onDragCancel}
+        accessibility={{
+          announcements: buildDragAnnouncements(orders),
+          screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
+        }}
+      >
+        <div className="flex-1 overflow-hidden px-4 py-4">
+          <OrderColumns
+            orders={orders}
+            now={now}
+            renderActions={renderActions}
+            onOpen={onOpen}
+            pulsingColumn={pulsingColumn}
+            pendingMove={pendingMove}
+            draggable
+          />
+        </div>
+
+        {/*
+          Revisión final (Important 1): la tarjeta arrastrada se mueve sólo
+          vía el `transform` de `useDraggable`, DENTRO de una columna
+          `overflow-y: auto` que a su vez vive en este wrapper
+          `overflow-hidden` — al cruzar el borde de su propia columna queda
+          recortada, aunque el soltado siga resolviendo bien (dnd-kit calcula
+          la colisión contra el rect trasladado, no contra lo que
+          efectivamente se pinta). `DragOverlay` renderiza una copia flotante
+          vía portal, que escapa de ese `overflow` — la tarjeta de origen
+          sigue en su columna, atenuada por el tratamiento "viajando" que ya
+          traía (`pending`/`isDragging` → opacidad baja + borde fuerte).
+          `onOpen` es un no-op acá: esta copia es sólo visual, tocarla nunca
+          tendría sentido (ni siquiera recibe eventos de puntero reales
+          durante el arrastre).
+        */}
+        <DragOverlay>
+          {activeOrder && (
+            <OrderCard
+              order={activeOrder}
+              now={now}
+              showAddress={COLUMNS_WITH_ADDRESS.has(activeOrder.status)}
+              onOpen={() => {}}
+              actions={renderActions(activeOrder)}
+            />
+          )}
+        </DragOverlay>
+      </DndContext>
+
+      {effectiveAssignRiderOrder && (
+        <AssignRiderDialog
+          order={effectiveAssignRiderOrder}
+          token={token}
+          open={effectiveAssignRiderOrder !== null}
+          onClose={closeAssignRiderDialog}
         />
       )}
 
       {openOrderId && (
         <OrderDetail
           orderId={openOrderId}
-          token={session.accessToken}
-          onClose={() => setOpenOrderId(null)}
+          token={token}
+          onClose={onCloseDetail}
           actions={openOrder ? renderActions(openOrder) : null}
         />
       )}
-    </div>
+    </>
   );
+}
+
+/**
+ * Instrucciones en español para el lector de pantalla (hallazgo Important de
+ * la revisión de esta tarea): sin esto, `DndContext` usa su propio texto en
+ * inglés por defecto ("To pick up a draggable item, press the space bar…"),
+ * vinculado a cada tarjeta arrastrable vía `aria-describedby` — esta tarea es
+ * la que recién monta `DndContext` por primera vez, así que es la que tiene
+ * que evitar ese texto en inglés. Describe las teclas reales del
+ * `KeyboardSensor` de la Task 6 (`KEYBOARD_CODES` en `use-order-drag.ts`):
+ * Espacio para levantar/soltar, flechas para mover, Escape para cancelar —
+ * nunca Enter, que ahí queda reservado para abrir el detalle.
+ */
+const DRAG_SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable:
+    'Para levantar una tarjeta, presioná la barra espaciadora. Usá las flechas para moverla entre columnas. Presioná la barra espaciadora de nuevo para soltarla, o Escape para cancelar.',
+};
+
+/** Etiqueta de columna para los anuncios de lector de pantalla — mismas cuatro columnas que `KITCHEN_COLUMNS`, el único universo posible de `over.id` en este tablero. */
+function columnLabel(status: OrderStatus | null): string {
+  if (!status) {
+    return 'ninguna columna';
+  }
+  return KITCHEN_COLUMNS.find((column) => column.status === status)?.label ?? status;
+}
+
+/** Anuncios en español para el lector de pantalla (brief, Step 3): uno por cada fase del arrastre, siempre con el número de pedido en vez de su id interno. */
+function buildDragAnnouncements(orders: OrderDto[]): Announcements {
+  function orderLabel(id: string | number): string {
+    const order = orders.find((candidate) => candidate.id === String(id));
+    return order ? `el pedido número ${order.orderNumber}` : 'el pedido';
+  }
+
+  return {
+    onDragStart: ({ active }) => `Se levantó ${orderLabel(active.id)}.`,
+    onDragOver: ({ active, over }) =>
+      over
+        ? `${orderLabel(active.id)} está sobre la columna ${columnLabel(over.id as OrderStatus)}.`
+        : `${orderLabel(active.id)} ya no está sobre ninguna columna.`,
+    onDragEnd: ({ active, over }) =>
+      over
+        ? `Se soltó ${orderLabel(active.id)} en la columna ${columnLabel(over.id as OrderStatus)}.`
+        : `Se soltó ${orderLabel(active.id)} fuera de cualquier columna.`,
+    onDragCancel: ({ active }) => `Se canceló el arrastre de ${orderLabel(active.id)}.`,
+  };
 }

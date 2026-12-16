@@ -1,4 +1,5 @@
 import type { SessionUser } from '../../lib/auth/session';
+import { SURFACE_CHROME } from '../../lib/ui/surface';
 
 interface TopbarProps {
   /** Usuario de la sesión activa (tarea 6); alimenta el menú de cuenta. */
@@ -11,7 +12,7 @@ interface TopbarProps {
 
 export function Topbar({ user, breadcrumbs = [], storeOpen = true }: TopbarProps) {
   return (
-    <header className="flex h-16 flex-shrink-0 items-center justify-between gap-4 border-b border-[color:var(--color-line)] bg-[color:var(--color-card)] px-6">
+    <header className={`flex h-16 flex-shrink-0 items-center justify-between gap-4 rounded-[var(--radius-lg)] px-6 ${SURFACE_CHROME}`}>
       <nav
         aria-label="Migas de pan"
         className="flex items-center gap-2 text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]"
