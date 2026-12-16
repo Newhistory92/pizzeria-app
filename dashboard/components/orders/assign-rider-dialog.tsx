@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { assignRider, fetchRiders, markOnTheWay } from '../../lib/orders/api';
 import { useOrderAction } from '../../lib/orders/use-order-action';
 import type { OrderDto } from '../../lib/orders/types';
+import { SURFACE_CHROME, SURFACE_SCRIM } from '../../lib/ui/surface';
 
 interface AssignRiderDialogProps {
   order: OrderDto;
@@ -122,9 +123,9 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
       // detalle (opaco) pintaba por encima y el diálogo quedaba invisible
       // debajo. Subir el z-index acá, en el componente que reusan las dos
       // páginas, arregla las dos de una vez sin depender del orden del JSX.
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/50 p-4"
+      className={`fixed inset-0 z-[60] flex items-center justify-center p-4 ${SURFACE_SCRIM}`}
     >
-      <div className="flex w-full max-w-md flex-col gap-4 rounded-[var(--radius-lg)] bg-[color:var(--color-card)] p-4">
+      <div className={`flex w-full max-w-md flex-col gap-4 rounded-[var(--radius-lg)] p-4 ${SURFACE_CHROME}`}>
         <h2 id={titleId} className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
           Asignar repartidor al pedido #{order.orderNumber}
         </h2>

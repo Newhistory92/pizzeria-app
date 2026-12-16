@@ -88,4 +88,11 @@ describe('OrderColumns', () => {
     const enCocina = screen.getByTestId('kitchen-column-accepted');
     expect(enCocina.className).not.toMatch(/animate-pulse/);
   });
+
+  it('cada columna se lee como un carril hundido', () => {
+    render(<OrderColumns orders={[]} now={AHORA} renderActions={() => null} onOpen={vi.fn()} pulsingColumn={null} />);
+
+    const nuevos = screen.getByTestId('kitchen-column-pending_acceptance');
+    expect(nuevos.className).toContain('var(--surface-sunken)');
+  });
 });

@@ -176,4 +176,22 @@ describe('OrderCard', () => {
 
     expect(onOpen).not.toHaveBeenCalled();
   });
+
+  it('la tarjeta usa la superficie elevada, sin blur', () => {
+    render(<OrderCard order={pedido(8)} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />);
+
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('var(--surface-raised)');
+    expect(article.className).toContain('var(--shadow-raised)');
+    expect(article.className).not.toMatch(/backdrop-blur/);
+  });
+
+  it('un pedido demorado conserva su borde de aviso sobre el de vidrio', () => {
+    const demorado = pedido(30, { etaMaxMinutes: 25 });
+    render(<OrderCard order={demorado} now={AHORA} showAddress={false} onOpen={vi.fn()} actions={null} />);
+
+    const article = screen.getByRole('article');
+    expect(article.className).toContain('var(--color-warning)');
+    expect(article.className).not.toContain('var(--border-glass)');
+  });
 });

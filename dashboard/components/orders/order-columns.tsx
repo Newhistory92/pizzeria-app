@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react';
 import { KITCHEN_COLUMNS, type OrderDto, type OrderStatus } from '../../lib/orders/types';
 import { OrderCard } from './order-card';
+import { SURFACE_SUNKEN } from '../../lib/ui/surface';
 
 /** Solo estas dos columnas muestran la dirección — decisión de esta componente, no de la pantalla que la monta (ver mockup del spec). */
 const COLUMNS_WITH_ADDRESS: ReadonlySet<OrderStatus> = new Set(['ready', 'on_the_way']);
@@ -42,7 +43,7 @@ export function OrderColumns({ orders, now, renderActions, onOpen, pulsingColumn
           <section
             key={column.status}
             data-testid={`kitchen-column-${column.status}`}
-            className={`flex flex-col gap-3 ${isPulsing ? 'animate-pulse' : ''}`}
+            className={`flex flex-col gap-3 rounded-[var(--radius-lg)] p-2 ${SURFACE_SUNKEN} ${isPulsing ? 'animate-pulse' : ''}`}
           >
             <header className="flex items-center justify-between gap-2 px-1">
               <span className="text-[length:var(--font-size-sm)] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-text-secondary)]">

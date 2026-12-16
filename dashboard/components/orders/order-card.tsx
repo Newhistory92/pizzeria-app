@@ -4,6 +4,7 @@ import type { KeyboardEvent, ReactNode } from 'react';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { formatRelativeMinutes } from '../../lib/format/time';
 import type { OrderDto, PaymentMethod } from '../../lib/orders/types';
+import { SURFACE_RAISED } from '../../lib/ui/surface';
 
 export type DelayLevel = 'ok' | 'warn' | 'late';
 
@@ -39,10 +40,22 @@ const DELAY_LABEL: Record<'warn' | 'late', string> = {
 };
 
 const DELAY_BORDER_CLASS: Record<DelayLevel, string> = {
-  ok: 'border-[color:var(--color-line)]',
+  ok: 'border-[color:var(--border-glass)]',
   warn: 'border-[color:var(--color-warning)]',
   late: 'border-[color:var(--color-danger)]',
 };
+
+/**
+ * `SURFACE_RAISED` sin su propio `border border-[var(--border-glass)]`: el
+ * borde de la tarjeta lo decide siempre `DELAY_BORDER_CLASS` (vidrio en
+ * `ok`, aviso en `warn`/`late`), nunca los dos a la vez — si no, el borde de
+ * vidrio de `SURFACE_RAISED` quedaría en el DOM aunque el de aviso lo tape
+ * visualmente, y un pedido demorado "conservaría" el de vidrio en el
+ * className aunque no se vea.
+ */
+const SURFACE_RAISED_FILL = SURFACE_RAISED.split(' ')
+  .filter((className) => !className.includes('border'))
+  .join(' ');
 
 const DELAY_BADGE_CLASS: Record<'warn' | 'late', string> = {
   warn: 'bg-[color:var(--color-warning-soft)] text-[color:var(--color-warning)]',
@@ -89,7 +102,7 @@ export function OrderCard({ order, now, showAddress, onOpen, actions }: OrderCar
 
   return (
     <article
-      className={`flex flex-col gap-3 rounded-[var(--radius-lg)] border bg-[color:var(--color-card)] ${DELAY_BORDER_CLASS[delay]}`}
+      className={`flex flex-col gap-3 rounded-[var(--radius-lg)] border ${SURFACE_RAISED_FILL} ${DELAY_BORDER_CLASS[delay]}`}
     >
       <div
         role="button"

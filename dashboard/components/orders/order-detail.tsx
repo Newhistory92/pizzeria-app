@@ -114,7 +114,7 @@ export function OrderDetail({ orderId, token, onClose, actions }: OrderDetailPro
   const order = orderQuery.data;
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-[color:var(--color-card)]">
+    <div className="fixed inset-0 z-50 flex flex-col bg-[color:var(--surface-scrim)]">
       <div className="flex items-center justify-between gap-2 border-b border-[color:var(--color-line)] px-4 py-3">
         <span className="text-[length:var(--font-size-lg)] font-semibold text-[color:var(--color-text-primary)]">
           {order ? `Pedido #${order.orderNumber}` : 'Pedido'}
