@@ -75,6 +75,8 @@ export interface CreateOrderInput {
 
 export interface OrderDto {
   id: string;
+  /** Número correlativo legible (Task 1 del plan de dashboard de cocina), p. ej. "#1043" — nunca se asigna acá, sale de `orders.order_number`. */
+  orderNumber: number;
   status: OrderStatus;
   paymentMethod: PaymentMethod;
   paymentStatus: PaymentStatus;
@@ -188,6 +190,7 @@ interface PricingResolution {
 /** Fila de `orders` que lee `loadOrderDtos` (columnas snake_case). */
 interface OrderSnapshotRow {
   id: string;
+  order_number: number;
   user_id: string;
   status: OrderStatus;
   payment_method: PaymentMethod;
@@ -481,6 +484,7 @@ export class OrdersService {
 
         const [orderRow]: Array<{
           id: string;
+          order_number: number;
           created_at: Date;
           expires_at: Date | null;
         }> =
@@ -491,7 +495,7 @@ export class OrdersService {
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
                payment_method, idempotency_key, quote_jti, expires_at
              ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${expiresAtSql})
-             returning id, created_at, expires_at`,
+             returning id, order_number, created_at, expires_at`,
             [
               userId,
               address.id,
@@ -621,6 +625,7 @@ export class OrdersService {
 
         return {
           id: orderRow.id,
+          orderNumber: orderRow.order_number,
           status,
           paymentMethod: input.paymentMethod,
           paymentStatus: PaymentStatus.PENDING,
@@ -1827,7 +1832,7 @@ export class OrdersService {
     }
 
     const orderRows: OrderSnapshotRow[] = await this.dataSource.query(
-      `select id, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
+      `select id, order_number, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
               discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
               address_formatted_snapshot, address_reference_snapshot, created_at, rider_id
        from orders
@@ -1985,6 +1990,7 @@ export class OrdersService {
   ): OrderDto & { userId: string; riderId: string | null } {
     return {
       id: orderRow.id,
+      orderNumber: orderRow.order_number,
       userId: orderRow.user_id,
       riderId: orderRow.rider_id,
       status: orderRow.status,
