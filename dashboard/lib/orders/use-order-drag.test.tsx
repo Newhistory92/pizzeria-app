@@ -153,6 +153,24 @@ describe('useOrderDrag', () => {
     await waitFor(() => expect(result.current.pendingMove).toBeNull());
   });
 
+  it('soltar EN COCINA sobre LISTOS dispara markReady', async () => {
+    const order = buildOrder({ id: 'a', status: 'accepted' });
+    const ready: OrderDto = { ...order, status: 'ready' as OrderStatus };
+    vi.mocked(markReady).mockResolvedValueOnce(ready);
+
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'ready'));
+    });
+
+    expect(result.current.pendingMove).toEqual({ orderId: 'a', toStatus: 'ready' });
+    expect(markReady).toHaveBeenCalledWith(TOKEN, 'a');
+    expect(acceptOrder).not.toHaveBeenCalled();
+
+    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+  });
+
   it('un soltado inválido no llama al backend y muestra el mensaje en la tarjeta', async () => {
     const order = buildOrder({ id: 'a', status: 'ready' });
 
@@ -227,6 +245,24 @@ describe('useOrderDrag', () => {
     expect(assignRider).toHaveBeenCalledWith(TOKEN, 'a', 'r1');
     expect(result.current.riderPrompt).toBeNull();
     await waitFor(() => expect(result.current.pendingMove).toBeNull());
+  });
+
+  it('sin la lista de repartidores todavía cargada, pregunta en vez de arriesgarse', () => {
+    // `decideRider(undefined)` es 'unknown' (Task 5): sin datos en la caché
+    // de `['riders']` todavía (nadie la pobló, p. ej. porque el diálogo de
+    // repartidor nunca se abrió esta sesión), el hook no puede saber si hay
+    // uno, varios o ninguno disponible — mejor preguntar (que dispara su
+    // propia carga) que asignar a ciegas.
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'on_the_way'));
+    });
+
+    expect(result.current.riderPrompt).toEqual(order);
+    expect(assignRider).not.toHaveBeenCalled();
+    expect(result.current.pendingMove).toBeNull();
   });
 
   it('con dos repartidores disponibles abre el diálogo y no llama al backend', () => {

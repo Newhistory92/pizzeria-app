@@ -3,6 +3,7 @@
 import { useCallback, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import {
+  KeyboardCode,
   KeyboardSensor,
   MouseSensor,
   TouchSensor,
@@ -39,6 +40,24 @@ export interface UseOrderDragResult {
 const RIDERS_QUERY_KEY = ['riders'];
 
 /**
+ * Teclas propias del `KeyboardSensor` para activar/terminar un arrastre:
+ * sólo Espacio (más Tab para terminar, igual que el default de dnd-kit) —
+ * deliberadamente SIN Enter. `order-card.tsx` usa Enter para abrir el
+ * detalle en el mismo cuerpo clickeable que este hook vuelve arrastrable; si
+ * el sensor también reaccionara a Enter, las dos acciones competirían por la
+ * misma tecla. Con esta lista, Enter queda 100% para abrir el detalle (igual
+ * que antes de esta tarea) y Espacio queda 100% para el gesto de arrastre
+ * por teclado — ver `order-card.tsx`, donde el cuerpo clickeable delega
+ * explícitamente a `listeners.onKeyDown` para cualquier tecla que no sea
+ * Enter.
+ */
+const KEYBOARD_CODES = {
+  start: [KeyboardCode.Space],
+  cancel: [KeyboardCode.Esc],
+  end: [KeyboardCode.Space, KeyboardCode.Tab],
+};
+
+/**
  * Traduce el soltado de una tarjeta del tablero en la acción de backend que
  * corresponde, apoyándose en las funciones puras de `resolveDrop`/
  * `decideRider` (Task 5) para decidir QUÉ hacer y en el dueño de acciones
@@ -69,7 +88,7 @@ export function useOrderDrag({ orders, token }: UseOrderDragArgs): UseOrderDragR
 
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 8 } });
   const touchSensor = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } });
-  const keyboardSensor = useSensor(KeyboardSensor);
+  const keyboardSensor = useSensor(KeyboardSensor, { keyboardCodes: KEYBOARD_CODES });
   const sensors = useSensors(mouseSensor, touchSensor, keyboardSensor);
 
   const closeRiderPrompt = useCallback(() => setRiderPrompt(null), []);

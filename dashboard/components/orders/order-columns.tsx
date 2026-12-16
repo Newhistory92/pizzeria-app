@@ -88,6 +88,7 @@ export function OrderColumns({
             renderActions={renderActions}
             onOpen={onOpen}
             draggable={draggable}
+            pendingMove={pendingMove}
           />
         );
       })}
@@ -103,6 +104,7 @@ interface KitchenColumnSectionProps {
   renderActions: (order: OrderDto) => ReactNode;
   onOpen: (id: string) => void;
   draggable: boolean;
+  pendingMove: PendingMove | null;
 }
 
 /**
@@ -125,6 +127,7 @@ function KitchenColumnSection({
   renderActions,
   onOpen,
   draggable,
+  pendingMove,
 }: KitchenColumnSectionProps) {
   const { setNodeRef } = useDroppable({ id: column.status });
 
@@ -162,6 +165,7 @@ function KitchenColumnSection({
               onOpen={onOpen}
               actions={renderActions(order)}
               draggable={draggable}
+              pending={pendingMove !== null && pendingMove.orderId === order.id}
             />
           ))
         )}

@@ -2,6 +2,7 @@
 
 import type { KeyboardEvent, ReactNode } from 'react';
 import { useDraggable } from '@dnd-kit/core';
+import { CSS } from '@dnd-kit/utilities';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { formatRelativeMinutes } from '../../lib/format/time';
 import type { OrderDto, PaymentMethod } from '../../lib/orders/types';
@@ -74,6 +75,16 @@ interface OrderCardProps {
   actions: ReactNode;
   /** Si esta tarjeta se puede arrastrar (tablero de cocina, Task 6) — `false` por defecto en las otras vistas que reusan esta tarjeta (detalle, historial). */
   draggable?: boolean;
+  /**
+   * Si la acción que este arrastre disparó sigue en vuelo (viene de
+   * `pendingMove` en `OrderColumns`, Task 6) — `false` por defecto. A
+   * propósito DISTINTO de `isDragging` (el estado propio de `useDraggable`,
+   * que sólo dura mientras el dedo/mouse sigue apretado): el gesto dura
+   * milisegundos, pero la request al backend puede tardar bastante más, y la
+   * tarjeta tiene que seguir viéndose "viajando" durante todo ese tiempo,
+   * no sólo durante el gesto.
+   */
+  pending?: boolean;
 }
 
 /**
@@ -83,7 +94,15 @@ interface OrderCardProps {
  * que en el mockup del spec — así un toque sobre un botón de acción nunca
  * dispara también `onOpen` (no son el mismo elemento ni están anidados).
  */
-export function OrderCard({ order, now, showAddress, onOpen, actions, draggable = false }: OrderCardProps) {
+export function OrderCard({
+  order,
+  now,
+  showAddress,
+  onOpen,
+  actions,
+  draggable = false,
+  pending = false,
+}: OrderCardProps) {
   const delay = delayLevel(order, now);
   // Suma de `quantity` de cada línea, no la cantidad de líneas: una sola
   // línea puede representar varias pizzas idénticas
@@ -96,23 +115,48 @@ export function OrderCard({ order, now, showAddress, onOpen, actions, draggable 
   // `draggable`); sus `attributes`/`listeners` sólo se aplican al cuerpo
   // clickeable más abajo cuando `draggable` es `true` — sin eso, una tarjeta
   // no arrastrable (detalle, historial) queda igual que antes.
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({ id: order.id });
-  const travelling = draggable && isDragging;
+  const { attributes, listeners, setNodeRef, isDragging, transform } = useDraggable({ id: order.id });
+  // `pending` (la acción sigue en vuelo) O `isDragging` (el gesto sigue
+  // apretado) — lo que dure más gana. Revisión: antes esto dependía sólo de
+  // `isDragging`, que se apaga apenas se suelta el dedo/mouse, mucho antes
+  // de que la request al backend termine.
+  const travelling = draggable && (pending || isDragging);
 
   function handleOpen() {
     onOpen(order.id);
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Enter' || event.key === ' ') {
+    // Enter es SIEMPRE "abrir el detalle", arrastrable o no — nunca lo toca
+    // el sensor de teclado de dnd-kit (ver `KEYBOARD_CODES` en
+    // `use-order-drag.ts`, que deliberadamente no incluye Enter entre sus
+    // teclas de activación/fin, justo para evitar este choque).
+    if (event.key === 'Enter') {
       event.preventDefault();
       handleOpen();
+      return;
+    }
+    // Fuera de una tarjeta arrastrable, Espacio se comporta como siempre
+    // (abre el detalle) — nada cambia para `order-detail.tsx`/`order-history.tsx`.
+    if (!draggable && event.key === ' ') {
+      event.preventDefault();
+      handleOpen();
+      return;
+    }
+    // Arrastrable: Espacio (y cualquier otra tecla que el `KeyboardSensor`
+    // escuche, p. ej. las flechas durante el arrastre) se delega al
+    // `listener` que dnd-kit ya armó para esta tarjeta — es la única forma
+    // de que ese sensor pueda disparar de verdad, en vez de que este
+    // `onKeyDown` se lo coma primero.
+    if (draggable) {
+      listeners?.onKeyDown?.(event);
     }
   }
 
   return (
     <article
       ref={draggable ? setNodeRef : undefined}
+      style={draggable && transform ? { transform: CSS.Translate.toString(transform) } : undefined}
       className={`flex flex-col gap-3 rounded-[var(--radius-lg)] border ${SURFACE_RAISED_FILL} ${
         travelling ? 'border-[color:var(--border-glass-strong)] opacity-50' : DELAY_BORDER_CLASS[delay]
       }`}
