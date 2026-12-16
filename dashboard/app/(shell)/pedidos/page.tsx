@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { DndContext, type Announcements } from '@dnd-kit/core';
+import { DndContext, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
 import { useGateSession } from '../../../components/session/session-gate';
 import { useKitchenQueue } from '../../../lib/orders/use-kitchen-queue';
 import { useOrderDrag } from '../../../lib/orders/use-order-drag';
@@ -218,7 +218,14 @@ function PedidosBoardTablero({
 
   return (
     <>
-      <DndContext sensors={sensors} onDragEnd={onDragEnd} accessibility={{ announcements: buildDragAnnouncements(orders) }}>
+      <DndContext
+        sensors={sensors}
+        onDragEnd={onDragEnd}
+        accessibility={{
+          announcements: buildDragAnnouncements(orders),
+          screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
+        }}
+      >
         <div className="flex-1 overflow-hidden px-4 py-4">
           <OrderColumns
             orders={orders}
@@ -252,6 +259,12 @@ function PedidosBoardTablero({
     </>
   );
 }
+
+/** Mismo criterio que `DRAG_SCREEN_READER_INSTRUCTIONS` en `/cocina/page.tsx` — ver el comentario allí. */
+const DRAG_SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable:
+    'Para levantar una tarjeta, presioná la barra espaciadora. Usá las flechas para moverla entre columnas. Presioná la barra espaciadora de nuevo para soltarla, o Escape para cancelar.',
+};
 
 /** Mismo criterio que `columnLabel` en `/cocina/page.tsx` — ver el comentario allí. */
 function columnLabel(status: OrderStatus | null): string {

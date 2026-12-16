@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { DndContext, type Announcements } from '@dnd-kit/core';
+import { DndContext, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
 import { useKitchenQueue } from '../../lib/orders/use-kitchen-queue';
 import { useOrderDrag } from '../../lib/orders/use-order-drag';
 import { fetchRiders } from '../../lib/orders/api';
@@ -419,7 +419,14 @@ function CocinaBoardTablero({
 
   return (
     <>
-      <DndContext sensors={sensors} onDragEnd={onDragEnd} accessibility={{ announcements: buildDragAnnouncements(orders) }}>
+      <DndContext
+        sensors={sensors}
+        onDragEnd={onDragEnd}
+        accessibility={{
+          announcements: buildDragAnnouncements(orders),
+          screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
+        }}
+      >
         <div className="flex-1 overflow-hidden px-4 py-4">
           <OrderColumns
             orders={orders}
@@ -453,6 +460,22 @@ function CocinaBoardTablero({
     </>
   );
 }
+
+/**
+ * Instrucciones en español para el lector de pantalla (hallazgo Important de
+ * la revisión de esta tarea): sin esto, `DndContext` usa su propio texto en
+ * inglés por defecto ("To pick up a draggable item, press the space bar…"),
+ * vinculado a cada tarjeta arrastrable vía `aria-describedby` — esta tarea es
+ * la que recién monta `DndContext` por primera vez, así que es la que tiene
+ * que evitar ese texto en inglés. Describe las teclas reales del
+ * `KeyboardSensor` de la Task 6 (`KEYBOARD_CODES` en `use-order-drag.ts`):
+ * Espacio para levantar/soltar, flechas para mover, Escape para cancelar —
+ * nunca Enter, que ahí queda reservado para abrir el detalle.
+ */
+const DRAG_SCREEN_READER_INSTRUCTIONS: ScreenReaderInstructions = {
+  draggable:
+    'Para levantar una tarjeta, presioná la barra espaciadora. Usá las flechas para moverla entre columnas. Presioná la barra espaciadora de nuevo para soltarla, o Escape para cancelar.',
+};
 
 /** Etiqueta de columna para los anuncios de lector de pantalla — mismas cuatro columnas que `KITCHEN_COLUMNS`, el único universo posible de `over.id` en este tablero. */
 function columnLabel(status: OrderStatus | null): string {
