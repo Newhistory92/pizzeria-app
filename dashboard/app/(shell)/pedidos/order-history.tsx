@@ -180,19 +180,26 @@ export function OrderHistory({ token, role }: OrderHistoryProps) {
               {orders.map((order) => (
                 <tr
                   key={order.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-label={`Pedido #${order.orderNumber}`}
                   onClick={() => setOpenOrderId(order.id)}
-                  onKeyDown={(event) => {
-                    if (event.key === 'Enter' || event.key === ' ') {
-                      event.preventDefault();
-                      setOpenOrderId(order.id);
-                    }
-                  }}
                   className="cursor-pointer border-t border-[color:var(--color-line)] text-[color:var(--color-text-primary)]"
                 >
-                  <td className="px-2 py-2">#{order.orderNumber}</td>
+                  {/* Solo esta celda lleva el rol de botón: el `<tr>` conserva su semántica
+                      nativa de fila para que un lector de pantalla pueda seguir navegando
+                      la tabla por filas/columnas (revisión de código, hallazgo de a11y). */}
+                  <td
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Pedido #${order.orderNumber}`}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' || event.key === ' ') {
+                        event.preventDefault();
+                        setOpenOrderId(order.id);
+                      }
+                    }}
+                    className="px-2 py-2"
+                  >
+                    #{order.orderNumber}
+                  </td>
                   <td className="px-2 py-2">
                     <OrderStatusChip status={order.status} />
                   </td>
