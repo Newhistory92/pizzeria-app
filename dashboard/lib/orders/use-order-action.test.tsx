@@ -67,7 +67,7 @@ describe('useOrderAction', () => {
     });
 
     expect(queryClient.getQueryData(KITCHEN_QUEUE_KEY)).toEqual([updated]);
-    expect(result.current.error).toBeNull();
+    expect(result.current.errorFor(seed.id)).toBeNull();
   });
 
   it('refetchea la cola entera cuando la acción devuelve void', async () => {
@@ -92,21 +92,21 @@ describe('useOrderAction', () => {
     });
 
     const { result } = renderWithClient(TOKEN);
-    expect(result.current.pendingOrderId).toBeNull();
+    expect(result.current.isPending(order.id)).toBe(false);
 
     let runPromise!: Promise<void>;
     act(() => {
       runPromise = result.current.run(() => pending, order.id);
     });
 
-    await waitFor(() => expect(result.current.pendingOrderId).toBe(order.id));
+    await waitFor(() => expect(result.current.isPending(order.id)).toBe(true));
 
     await act(async () => {
       resolveAction(order);
       await runPromise;
     });
 
-    expect(result.current.pendingOrderId).toBeNull();
+    expect(result.current.isPending(order.id)).toBe(false);
   });
 
   it('no deja pendiente a una tarjeta distinta de la que está en vuelo', async () => {
@@ -124,15 +124,83 @@ describe('useOrderAction', () => {
       runPromise = cardA.current.run(() => pending, orderA.id);
     });
 
-    await waitFor(() => expect(cardA.current.pendingOrderId).toBe(orderA.id));
-    // `cardB` es otra instancia del hook (otra tarjeta): su propio
-    // `pendingOrderId` nunca se contamina con lo que pasa en `cardA`.
-    expect(cardB.current.pendingOrderId).toBeNull();
+    await waitFor(() => expect(cardA.current.isPending(orderA.id)).toBe(true));
+    // `cardB` es otra instancia del hook (otra tarjeta): su propio estado
+    // nunca se contamina con lo que pasa en `cardA`.
+    expect(cardB.current.isPending(orderA.id)).toBe(false);
 
     await act(async () => {
       resolveAction(orderA);
       await runPromise;
     });
+  });
+
+  /**
+   * Revisión de la Task 4 (Important): con el hook compartido entre varias
+   * tarjetas de un mismo tablero, dos pedidos DISTINTOS tienen que poder
+   * tener acciones en vuelo genuinamente en simultáneo, sin que uno pise el
+   * `isPending`/error del otro — ni al arrancar, ni al terminar uno antes
+   * que el otro. Antes de este fix, `run()` usaba un único
+   * `pendingOrderId`/`error` escalares: arrancar la acción de B pisaba el
+   * `pendingOrderId` de A (reactivando sus botones antes de tiempo, con
+   * riesgo de doble submit) y borraba el error que A tenía a la vista sin
+   * que nadie hubiera tocado A.
+   */
+  it('dos pedidos distintos pueden tener acciones en vuelo a la vez, sin pisarse pendientes ni errores', async () => {
+    const orderA = buildOrder({ id: 'a' });
+    const orderB = buildOrder({ id: 'b' });
+
+    let resolveA: (value: OrderDto) => void = () => {};
+    const pendingA = new Promise<OrderDto>((resolve) => {
+      resolveA = resolve;
+    });
+    let rejectB: (reason: unknown) => void = () => {};
+    const pendingB = new Promise<OrderDto>((_resolve, reject) => {
+      rejectB = reject;
+    });
+
+    const { result } = renderWithClient(TOKEN);
+
+    let runAPromise!: Promise<void>;
+    let runBPromise!: Promise<void>;
+
+    act(() => {
+      runAPromise = result.current.run(() => pendingA, orderA.id);
+    });
+    await waitFor(() => expect(result.current.isPending(orderA.id)).toBe(true));
+
+    act(() => {
+      runBPromise = result.current.run(() => pendingB, orderB.id);
+    });
+    await waitFor(() => expect(result.current.isPending(orderB.id)).toBe(true));
+
+    // Arrancar la acción de B no desalojó a A: los dos siguen en vuelo a la vez.
+    expect(result.current.isPending(orderA.id)).toBe(true);
+    expect(result.current.isPending(orderB.id)).toBe(true);
+
+    // B falla primero. Su error queda asociado SOLO a B.
+    await act(async () => {
+      rejectB(new Error('Error de B'));
+      await runBPromise;
+    });
+
+    expect(result.current.isPending(orderB.id)).toBe(false);
+    // A sigue en vuelo: que B haya terminado no lo reactivó antes de tiempo.
+    expect(result.current.isPending(orderA.id)).toBe(true);
+    expect(result.current.errorFor(orderB.id)?.message).toBe('Error de B');
+    // El error de B no se filtró a A.
+    expect(result.current.errorFor(orderA.id)).toBeNull();
+
+    // A termina bien después. Nada de esto debería tocar el error de B,
+    // que todavía no fue descartado.
+    await act(async () => {
+      resolveA(orderA);
+      await runAPromise;
+    });
+
+    expect(result.current.isPending(orderA.id)).toBe(false);
+    expect(result.current.errorFor(orderA.id)).toBeNull();
+    expect(result.current.errorFor(orderB.id)?.message).toBe('Error de B');
   });
 
   it('ante un 409 muestra el mensaje del backend y refresca el pedido', async () => {
@@ -162,7 +230,7 @@ describe('useOrderAction', () => {
       await result.current.run(() => markReady(TOKEN, stale.id), stale.id);
     });
 
-    expect(result.current.error?.message).toBe(message);
+    expect(result.current.errorFor(stale.id)?.message).toBe(message);
     // Prueba POSITIVA de que el refetch ocurrió (no solo que el resultado
     // final coincide con `real` por casualidad).
     expect(queueCalls).toBe(1);
@@ -189,7 +257,7 @@ describe('useOrderAction', () => {
       await result.current.run(() => markReady(TOKEN, order.id), order.id);
     });
 
-    expect(result.current.error?.message).toBe('Error de servidor');
+    expect(result.current.errorFor(order.id)?.message).toBe('Error de servidor');
     expect(queueCalls).toBe(0);
     expect(queryClient.getQueryData(KITCHEN_QUEUE_KEY)).toEqual([order]);
   });
@@ -241,7 +309,7 @@ describe('useOrderAction', () => {
       await result.current.run(() => markReady(TOKEN, stale.id), stale.id);
     });
 
-    expect(result.current.error?.message).toBe(message);
+    expect(result.current.errorFor(stale.id)?.message).toBe(message);
     expect(queryClient.getQueryState(['order', stale.id])?.isInvalidated).toBe(true);
     expect(
       queryClient.getQueryState(['order-history', TOKEN, { limit: 50, offset: 0 }])?.isInvalidated,
@@ -261,12 +329,12 @@ describe('useOrderAction', () => {
     await act(async () => {
       await result.current.run(() => markReady(TOKEN, order.id), order.id);
     });
-    expect(result.current.error).not.toBeNull();
+    expect(result.current.errorFor(order.id)).not.toBeNull();
 
     act(() => {
-      result.current.dismissError();
+      result.current.dismissError(order.id);
     });
-    expect(result.current.error).toBeNull();
+    expect(result.current.errorFor(order.id)).toBeNull();
   });
 
   it('el error recuerda de qué pedido fue', async () => {
@@ -283,8 +351,9 @@ describe('useOrderAction', () => {
       await result.current.run(() => markReady(TOKEN, order.id), order.id);
     });
 
-    expect(result.current.error).not.toBeNull();
-    expect(result.current.errorOrderId).toBe('a');
+    expect(result.current.errorFor('a')).not.toBeNull();
+    // Ningún otro pedido se enteró de este error.
+    expect(result.current.errorFor('b')).toBeNull();
   });
 
   it('showError expone un error propio del cliente para un pedido', () => {
@@ -294,8 +363,8 @@ describe('useOrderAction', () => {
       result.current.showError('b', 'No se puede pasar de LISTOS a EN COCINA.');
     });
 
-    expect(result.current.error?.message).toBe('No se puede pasar de LISTOS a EN COCINA.');
-    expect(result.current.errorOrderId).toBe('b');
+    expect(result.current.errorFor('b')?.message).toBe('No se puede pasar de LISTOS a EN COCINA.');
+    expect(result.current.errorFor('a')).toBeNull();
   });
 
   it('dismissError también limpia el pedido del error', () => {
@@ -305,10 +374,9 @@ describe('useOrderAction', () => {
       result.current.showError('b', 'No se puede pasar de LISTOS a EN COCINA.');
     });
     act(() => {
-      result.current.dismissError();
+      result.current.dismissError('b');
     });
 
-    expect(result.current.error).toBeNull();
-    expect(result.current.errorOrderId).toBeNull();
+    expect(result.current.errorFor('b')).toBeNull();
   });
 });

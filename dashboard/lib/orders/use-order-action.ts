@@ -10,18 +10,18 @@ import { ApiError } from '../api/errors';
 
 export interface UseOrderActionResult {
   run(fn: () => Promise<OrderDto | void>, orderId: string): Promise<void>;
-  /** El id del pedido cuya acción está en vuelo — `null` si ninguna. Sirve para deshabilitar SOLO los botones de esa tarjeta, no los de las demás. */
-  pendingOrderId: string | null;
-  error: Error | null;
-  /** El id del pedido al que pertenece `error` — `null` si no hay error. Con un `useOrderAction` compartido entre varias tarjetas (Task 4), es lo que permite mostrar el banner solo en la tarjeta correcta. */
-  errorOrderId: string | null;
-  dismissError(): void;
+  /** ¿Hay una acción de ESTE pedido puntual en vuelo? Independiente por pedido — ver la nota de diseño más abajo sobre por qué dejó de ser un `pendingOrderId: string | null` escalar. */
+  isPending(orderId: string): boolean;
+  /** El error (si hay) asociado a ESTE pedido puntual — `null` si no tiene. Independiente por pedido, mismo motivo que `isPending`. */
+  errorFor(orderId: string): Error | null;
+  /** Descarta el error de ESTE pedido puntual, sin tocar el de cualquier otro pedido que también tenga uno. */
+  dismissError(orderId: string): void;
   /**
-   * Expone un error SIN tocar el backend ni la caché — el canal para un
-   * rechazo que nace del lado del cliente (p. ej. un arrastre hacia una
-   * columna inválida, Task 5+). Comparte el mismo `error`/`errorOrderId`
-   * que `run()` para que haya un único lugar donde una tarjeta muestra sus
-   * errores, sea cual sea su origen.
+   * Expone un error SIN tocar el backend ni la caché, asociado a ESTE
+   * pedido puntual — el canal para un rechazo que nace del lado del
+   * cliente (p. ej. un arrastre hacia una columna inválida, Task 5+).
+   * Comparte el mismo almacén que `run()` para que haya un único lugar
+   * donde una tarjeta muestra sus errores, sea cual sea su origen.
    */
   showError(orderId: string, message: string): void;
 }
@@ -57,12 +57,32 @@ export interface UseOrderActionResult {
  * `['order-history', ...]` (la de `OrderHistory`) — las tres vistas posibles
  * de un mismo pedido se enteran del mismo cambio, sin que este hook necesite
  * saber qué pantalla lo llamó.
+ *
+ * Revisión de la Task 4 (Important): desde que este hook pasó a compartirse
+ * entre TODAS las tarjetas de un tablero vía `OrderActionProvider`, un
+ * `pendingOrderId`/`error` escalares eran incorrectos — `run()` los pisaba
+ * sin mirar a qué pedido pertenecía el estado anterior. Dos síntomas
+ * concretos: (1) tocar un botón del pedido B borraba el error a la vista del
+ * pedido A sin que nadie hubiera tocado A; (2) mientras A seguía en vuelo,
+ * arrancar la acción de B (o que la de B terminara primero) reactivaba los
+ * botones de A antes de que su propia request hubiera resuelto, habilitando
+ * un doble submit. Por eso el estado interno pasó a ser un `Set`
+ * (`pendingOrderIds`) y un `Map` (`errorsByOrderId`) indexados por pedido, y
+ * la superficie pública pasó de campos escalares (`pendingOrderId`, `error`,
+ * `errorOrderId`, `dismissError()`) a consultas/mutaciones por pedido
+ * (`isPending(orderId)`, `errorFor(orderId)`, `dismissError(orderId)`) — así
+ * dos pedidos distintos pueden tener acciones en vuelo genuinamente en
+ * simultáneo, cada uno con su propio pendiente y su propio error, sin
+ * pisarse entre sí. Ningún click queda silenciado: cada pedido sigue
+ * deshabilitando SOLO sus propios botones mientras SU PROPIA acción está en
+ * vuelo, sea cual sea el estado de cualquier otro pedido en ese momento.
  */
 export function useOrderAction(token: string): UseOrderActionResult {
   const queryClient = useQueryClient();
-  const [pendingOrderId, setPendingOrderId] = useState<string | null>(null);
-  const [error, setError] = useState<Error | null>(null);
-  const [errorOrderId, setErrorOrderId] = useState<string | null>(null);
+  const [pendingOrderIds, setPendingOrderIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [errorsByOrderId, setErrorsByOrderId] = useState<ReadonlyMap<string, Error>>(
+    () => new Map(),
+  );
 
   const refetchQueue = useCallback(async () => {
     const orders = await fetchKitchenQueue(token);
@@ -71,9 +91,21 @@ export function useOrderAction(token: string): UseOrderActionResult {
 
   const run = useCallback(
     async (fn: () => Promise<OrderDto | void>, orderId: string) => {
-      setPendingOrderId(orderId);
-      setError(null);
-      setErrorOrderId(null);
+      setPendingOrderIds((prev) => {
+        const next = new Set(prev);
+        next.add(orderId);
+        return next;
+      });
+      // Solo limpia el error PROPIO de este pedido — el de cualquier otro
+      // pedido (en vuelo o no) queda intacto.
+      setErrorsByOrderId((prev) => {
+        if (!prev.has(orderId)) {
+          return prev;
+        }
+        const next = new Map(prev);
+        next.delete(orderId);
+        return next;
+      });
       try {
         const result = await fn();
         if (result) {
@@ -102,8 +134,12 @@ export function useOrderAction(token: string): UseOrderActionResult {
         // cualquier filtro vigente) sin que este hook necesite conocerla.
         void queryClient.invalidateQueries({ queryKey: ['order-history'] });
       } catch (caught) {
-        setError(caught instanceof Error ? caught : new Error(String(caught)));
-        setErrorOrderId(orderId);
+        const error = caught instanceof Error ? caught : new Error(String(caught));
+        setErrorsByOrderId((prev) => {
+          const next = new Map(prev);
+          next.set(orderId, error);
+          return next;
+        });
         if (caught instanceof ApiError && caught.status === 409) {
           try {
             await refetchQueue();
@@ -120,21 +156,46 @@ export function useOrderAction(token: string): UseOrderActionResult {
           void queryClient.invalidateQueries({ queryKey: ['order-history'] });
         }
       } finally {
-        setPendingOrderId(null);
+        // Solo saca a ESTE pedido de "en vuelo" — el de cualquier otro
+        // pedido cuya request siga en curso queda intacto.
+        setPendingOrderIds((prev) => {
+          if (!prev.has(orderId)) {
+            return prev;
+          }
+          const next = new Set(prev);
+          next.delete(orderId);
+          return next;
+        });
       }
     },
     [queryClient, refetchQueue],
   );
 
-  const dismissError = useCallback(() => {
-    setError(null);
-    setErrorOrderId(null);
+  const isPending = useCallback((orderId: string) => pendingOrderIds.has(orderId), [pendingOrderIds]);
+
+  const errorFor = useCallback(
+    (orderId: string) => errorsByOrderId.get(orderId) ?? null,
+    [errorsByOrderId],
+  );
+
+  const dismissError = useCallback((orderId: string) => {
+    setErrorsByOrderId((prev) => {
+      if (!prev.has(orderId)) {
+        return prev;
+      }
+      const next = new Map(prev);
+      next.delete(orderId);
+      return next;
+    });
   }, []);
 
   const showError = useCallback((orderId: string, message: string) => {
-    setError(new Error(message));
-    setErrorOrderId(orderId);
+    setErrorsByOrderId((prev) => {
+      const next = new Map(prev);
+      next.set(orderId, new Error(message));
+      return next;
+    });
   }, []);
 
-  return { run, pendingOrderId, error, errorOrderId, dismissError, showError };
+  return { run, isPending, errorFor, dismissError, showError };
 }

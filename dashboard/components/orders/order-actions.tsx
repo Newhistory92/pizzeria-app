@@ -57,12 +57,13 @@ export function OrderActions({ order, role, token, onAssignRider }: OrderActions
   // `shared` gana y esta instancia propia queda sin usar.
   const own = useOrderAction(token);
   const shared = useSharedOrderAction();
-  const { run, pendingOrderId, error, errorOrderId, dismissError } = shared ?? own;
+  const { run, isPending: isOrderPending, errorFor, dismissError } = shared ?? own;
   const [confirm, setConfirm] = useState<ConfirmKind>(null);
   const [cancelReason, setCancelReason] = useState('');
   const reasonInputId = useId();
 
-  const isPending = pendingOrderId === order.id;
+  const isPending = isOrderPending(order.id);
+  const error = errorFor(order.id);
   const canCancel = role === 'admin' && CANCELLABLE_STATUSES.has(order.status);
 
   function closeConfirm() {
@@ -100,16 +101,16 @@ export function OrderActions({ order, role, token, onAssignRider }: OrderActions
     closeConfirm();
   }
 
-  // Con una instancia compartida entre varias tarjetas (Task 4), `error` por
-  // sí solo ya no identifica a ESTA tarjeta — sin el chequeo de
-  // `errorOrderId`, el error de un pedido se mostraría duplicado en todas
-  // las demás que comparten el mismo `OrderActionProvider`.
-  const errorBanner = error && errorOrderId === order.id && (
+  // Con una instancia compartida entre varias tarjetas (Task 4), el error ya
+  // no es un campo escalar: `errorFor(order.id)` solo devuelve el de ESTE
+  // pedido puntual, así que nunca se muestra el error de otra tarjeta que
+  // comparta el mismo `OrderActionProvider`.
+  const errorBanner = error && (
     <div className="flex items-start justify-between gap-2 rounded-[var(--radius-sm)] bg-[color:var(--color-danger-soft)] px-2 py-1.5 text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
       <span>{error.message}</span>
       <button
         type="button"
-        onClick={dismissError}
+        onClick={() => dismissError(order.id)}
         aria-label="Descartar error"
         className="font-semibold leading-none"
       >
