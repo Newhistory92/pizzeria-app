@@ -33,4 +33,14 @@ describe('Sidebar', () => {
     render(<Sidebar role="admin" pathname="/productos" />);
     expect(screen.getByRole('link', { name: 'Productos' })).toHaveAttribute('aria-current', 'page');
   });
+
+  it('el sidebar flota: superficie de vidrio, radio xl y sin borde pegado al margen', () => {
+    render(<Sidebar role="admin" pathname="/pedidos" />);
+
+    const nav = screen.getByRole('navigation', { name: 'Navegación principal' });
+    expect(nav.className).toContain('var(--surface-chrome)');
+    expect(nav.className).toContain('backdrop-blur-[var(--blur-chrome)]');
+    expect(nav.className).toContain('rounded-[var(--radius-xl)]');
+    expect(nav.className).not.toMatch(/border-r/);
+  });
 });
