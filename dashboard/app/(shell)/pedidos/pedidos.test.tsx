@@ -256,4 +256,62 @@ describe('/pedidos', () => {
 
     await waitFor(() => expect(screen.queryByText('Sin conexión — reintentando')).not.toBeInTheDocument());
   }, 10_000);
+
+  /**
+   * Task 7, Step 1: mismo criterio que `cocina.test.tsx` — la precarga de
+   * repartidores (`useQuery` sin `enabled` en `PedidosBoardTablero`) tiene
+   * que dispararse al montar el tablero, sin que nadie haya abierto
+   * `AssignRiderDialog` todavía.
+   */
+  it('precarga los repartidores al montar el tablero', async () => {
+    saveSession(aSession());
+    mockQueue([]);
+    mockHistory({ orders: [], total: 0 });
+    const ridersSpy = vi.fn();
+    server.use(
+      http.get('*/admin/riders', () => {
+        ridersSpy();
+        return HttpResponse.json([]);
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+
+    await waitFor(() => expect(ridersSpy).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
+  /**
+   * Task 7, Step 1: mismo criterio que `cocina.test.tsx` — el `pending_move`/
+   * `data-droppable-id` de cada columna ya existía desde la Task 6 sin
+   * ningún `DndContext` alrededor, así que lo que de verdad distingue "este
+   * tablero montó el arrastre" es que las tarjetas queden arrastrables
+   * (`aria-roledescription="draggable"`, que dnd-kit sólo agrega cuando
+   * `OrderColumns` recibe `draggable`).
+   */
+  it('el tablero queda dentro de un contexto de arrastre', async () => {
+    saveSession(aSession());
+    mockQueue([
+      buildOrder({ id: 'a', orderNumber: 4001, status: 'pending_acceptance' }),
+      buildOrder({ id: 'b', orderNumber: 4002, status: 'accepted' }),
+      buildOrder({ id: 'c', orderNumber: 4003, status: 'ready' }),
+      buildOrder({ id: 'd', orderNumber: 4004, status: 'on_the_way' }),
+    ]);
+    mockHistory({ orders: [], total: 0 });
+    renderPage();
+
+    await screen.findByText('NUEVOS');
+
+    expect(screen.getByTestId('kitchen-column-pending_acceptance')).toHaveAttribute(
+      'data-droppable-id',
+      'pending_acceptance',
+    );
+    expect(screen.getByTestId('kitchen-column-accepted')).toHaveAttribute('data-droppable-id', 'accepted');
+    expect(screen.getByTestId('kitchen-column-ready')).toHaveAttribute('data-droppable-id', 'ready');
+    expect(screen.getByTestId('kitchen-column-on_the_way')).toHaveAttribute('data-droppable-id', 'on_the_way');
+
+    const tarjeta = await screen.findByRole('button', { name: 'Pedido #4001' });
+    expect(tarjeta).toHaveAttribute('aria-roledescription', 'draggable');
+  });
 });
