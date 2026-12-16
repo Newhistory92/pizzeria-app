@@ -2,7 +2,7 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactNode } from 'react';
-import type { DragEndEvent } from '@dnd-kit/core';
+import type { DragEndEvent, DragStartEvent } from '@dnd-kit/core';
 import { useOrderDrag } from './use-order-drag';
 import { OrderActionProvider } from './order-action-context';
 import { useSharedOrderAction } from './order-action-context';
@@ -83,6 +83,14 @@ function dragEvent(activeId: string, overId: string): DragEndEvent {
   } as unknown as DragEndEvent;
 }
 
+/** Mismo criterio que `dragEvent` para `onDragStart` — sólo el `active.id` importa acá. */
+function dragStartEvent(activeId: string): DragStartEvent {
+  return {
+    active: { id: activeId, data: { current: undefined }, rect: { current: { initial: null, translated: null } } },
+    activatorEvent: {},
+  } as unknown as DragStartEvent;
+}
+
 /** Monta `useOrderDrag` junto con `useSharedOrderAction` bajo el MISMO `OrderActionProvider` — así los tests pueden leer `isPending`/`errorFor` del mismo dueño de acciones que el hook usa internamente, igual que pasaría en la pantalla real. */
 function renderDrag(orders: OrderDto[], token = TOKEN) {
   const queryClient = new QueryClient({
@@ -132,7 +140,7 @@ describe('useOrderDrag', () => {
       result.current.onDragEnd(dragEvent('a', 'accepted'));
     });
 
-    expect(result.current.pendingMove).toEqual({ orderId: 'a', toStatus: 'accepted' });
+    expect(result.current.pendingMove).toEqual(new Map([['a', 'accepted']]));
     expect(acceptOrder).toHaveBeenCalledWith(TOKEN, 'a');
 
     await waitFor(() => expect(result.current.isPending('a')).toBe(false));
@@ -148,9 +156,9 @@ describe('useOrderDrag', () => {
     act(() => {
       result.current.onDragEnd(dragEvent('a', 'accepted'));
     });
-    expect(result.current.pendingMove).not.toBeNull();
+    expect(result.current.pendingMove.has('a')).toBe(true);
 
-    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
   });
 
   it('soltar EN COCINA sobre LISTOS dispara markReady', async () => {
@@ -164,11 +172,11 @@ describe('useOrderDrag', () => {
       result.current.onDragEnd(dragEvent('a', 'ready'));
     });
 
-    expect(result.current.pendingMove).toEqual({ orderId: 'a', toStatus: 'ready' });
+    expect(result.current.pendingMove).toEqual(new Map([['a', 'ready']]));
     expect(markReady).toHaveBeenCalledWith(TOKEN, 'a');
     expect(acceptOrder).not.toHaveBeenCalled();
 
-    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
   });
 
   it('un soltado inválido no llama al backend y muestra el mensaje en la tarjeta', async () => {
@@ -183,7 +191,7 @@ describe('useOrderDrag', () => {
     expect(acceptOrder).not.toHaveBeenCalled();
     expect(markReady).not.toHaveBeenCalled();
     expect(result.current.errorFor('a')?.message).toBe('No se puede pasar de LISTOS a EN COCINA.');
-    expect(result.current.pendingMove).toBeNull();
+    expect(result.current.pendingMove).toEqual(new Map());
   });
 
   it('ignora el soltado de un pedido que ya tiene una acción en vuelo', async () => {
@@ -244,7 +252,7 @@ describe('useOrderDrag', () => {
     await waitFor(() => expect(markOnTheWay).toHaveBeenCalledWith(TOKEN, 'a'));
     expect(assignRider).toHaveBeenCalledWith(TOKEN, 'a', 'r1');
     expect(result.current.riderPrompt).toBeNull();
-    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
   });
 
   it('sin la lista de repartidores todavía cargada, pregunta en vez de arriesgarse', () => {
@@ -262,7 +270,7 @@ describe('useOrderDrag', () => {
 
     expect(result.current.riderPrompt).toEqual(order);
     expect(assignRider).not.toHaveBeenCalled();
-    expect(result.current.pendingMove).toBeNull();
+    expect(result.current.pendingMove).toEqual(new Map());
   });
 
   it('con dos repartidores disponibles abre el diálogo y no llama al backend', () => {
@@ -279,7 +287,7 @@ describe('useOrderDrag', () => {
 
     expect(result.current.riderPrompt).toEqual(order);
     expect(assignRider).not.toHaveBeenCalled();
-    expect(result.current.pendingMove).toBeNull();
+    expect(result.current.pendingMove).toEqual(new Map());
   });
 
   it('sin repartidores disponibles devuelve la tarjeta con el aviso', () => {
@@ -292,7 +300,7 @@ describe('useOrderDrag', () => {
     });
 
     expect(result.current.errorFor('a')?.message).toBe('No hay repartidores disponibles.');
-    expect(result.current.pendingMove).toBeNull();
+    expect(result.current.pendingMove).toEqual(new Map());
     expect(assignRider).not.toHaveBeenCalled();
   });
 
@@ -312,6 +320,101 @@ describe('useOrderDrag', () => {
     await waitFor(() => expect(result.current.errorFor('a')?.message).toBe(message));
     expect(markOnTheWay).not.toHaveBeenCalled();
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['riders'] });
-    await waitFor(() => expect(result.current.pendingMove).toBeNull());
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
+  });
+
+  it('activeOrder sigue al arrastre: se prende en onDragStart y se apaga en onDragEnd', async () => {
+    const order = buildOrder({ id: 'a', status: 'pending_acceptance' });
+    const accepted: OrderDto = { ...order, status: 'accepted' as OrderStatus };
+    vi.mocked(acceptOrder).mockResolvedValueOnce(accepted);
+
+    const { result } = renderDrag([order]);
+    expect(result.current.activeOrder).toBeNull();
+
+    act(() => {
+      result.current.onDragStart(dragStartEvent('a'));
+    });
+    expect(result.current.activeOrder).toEqual(order);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+    expect(result.current.activeOrder).toBeNull();
+
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
+  });
+
+  it('activeOrder también se apaga al cancelar el arrastre', () => {
+    const order = buildOrder({ id: 'a', status: 'ready' });
+    const { result } = renderDrag([order]);
+
+    act(() => {
+      result.current.onDragStart(dragStartEvent('a'));
+    });
+    expect(result.current.activeOrder).toEqual(order);
+
+    act(() => {
+      result.current.onDragCancel();
+    });
+    expect(result.current.activeOrder).toBeNull();
+  });
+
+  /**
+   * Revisión final (Important 3): dos pedidos distintos con una acción en
+   * vuelo A LA VEZ tienen que mostrar su propio destino de viaje
+   * simultáneamente, y ninguno puede borrar la entrada del otro al resolver.
+   * Antes de este fix, `pendingMove` era un único valor: soltar B mientras A
+   * seguía en vuelo pisaba la marca de A (que "saltaba hacia atrás" a su
+   * columna de origen mientras su propia request seguía en el aire).
+   */
+  it('dos pedidos distintos pueden viajar a la vez sin pisarse', async () => {
+    const orderA = buildOrder({ id: 'a', status: 'pending_acceptance' });
+    const orderB = buildOrder({ id: 'b', status: 'accepted' });
+
+    let resolveAccept: (value: OrderDto) => void = () => {};
+    const acceptPending = new Promise<OrderDto>((resolve) => {
+      resolveAccept = resolve;
+    });
+    vi.mocked(acceptOrder).mockReturnValueOnce(acceptPending);
+
+    let resolveReady: (value: OrderDto) => void = () => {};
+    const readyPending = new Promise<OrderDto>((resolve) => {
+      resolveReady = resolve;
+    });
+    vi.mocked(markReady).mockReturnValueOnce(readyPending);
+
+    const { result } = renderDrag([orderA, orderB]);
+
+    act(() => {
+      result.current.onDragEnd(dragEvent('a', 'accepted'));
+    });
+    act(() => {
+      result.current.onDragEnd(dragEvent('b', 'ready'));
+    });
+
+    expect(result.current.pendingMove).toEqual(
+      new Map([
+        ['a', 'accepted'],
+        ['b', 'ready'],
+      ]),
+    );
+
+    await act(async () => {
+      resolveAccept({ ...orderA, status: 'accepted' as OrderStatus });
+      await acceptPending;
+    });
+
+    // A ya resolvió y se borró su propia entrada — la de B, todavía en
+    // vuelo, tiene que seguir intacta: ni se borró de más, ni A "revivió"
+    // la de B.
+    await waitFor(() => expect(result.current.pendingMove.has('a')).toBe(false));
+    expect(result.current.pendingMove.get('b')).toBe('ready');
+
+    await act(async () => {
+      resolveReady({ ...orderB, status: 'ready' as OrderStatus });
+      await readyPending;
+    });
+
+    await waitFor(() => expect(result.current.pendingMove).toEqual(new Map()));
   });
 });

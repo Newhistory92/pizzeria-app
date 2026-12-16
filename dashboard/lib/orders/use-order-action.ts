@@ -19,9 +19,10 @@ export interface UseOrderActionResult {
   /**
    * Expone un error SIN tocar el backend ni la caché, asociado a ESTE
    * pedido puntual — el canal para un rechazo que nace del lado del
-   * cliente (p. ej. un arrastre hacia una columna inválida, Task 5+).
-   * Comparte el mismo almacén que `run()` para que haya un único lugar
-   * donde una tarjeta muestra sus errores, sea cual sea su origen.
+   * cliente (p. ej. un arrastre hacia una columna inválida, ver
+   * `resolveDrop`/`useOrderDrag`). Comparte el mismo almacén que `run()`
+   * para que haya un único lugar donde una tarjeta muestra sus errores,
+   * sea cual sea su origen.
    */
   showError(orderId: string, message: string): void;
 }

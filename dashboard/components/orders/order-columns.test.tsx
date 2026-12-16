@@ -104,7 +104,7 @@ describe('OrderColumns', () => {
     render(
       <OrderColumns
         orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()}
-        pulsingColumn={null} draggable={false} pendingMove={{ orderId: 'a', toStatus: 'ready' }}
+        pulsingColumn={null} draggable={false} pendingMove={new Map([['a', 'ready']])}
       />,
     );
 
@@ -129,7 +129,7 @@ describe('OrderColumns', () => {
     render(
       <OrderColumns
         orders={orders} now={AHORA} renderActions={() => null} onOpen={vi.fn()}
-        pulsingColumn={null} draggable pendingMove={{ orderId: 'a', toStatus: 'ready' }}
+        pulsingColumn={null} draggable pendingMove={new Map([['a', 'ready']])}
       />,
     );
 

@@ -2,13 +2,14 @@
 
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { DndContext, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
+import { DndContext, DragOverlay, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
 import { useGateSession } from '../../../components/session/session-gate';
 import { useKitchenQueue } from '../../../lib/orders/use-kitchen-queue';
 import { useOrderDrag } from '../../../lib/orders/use-order-drag';
 import { fetchRiders } from '../../../lib/orders/api';
 import { OrderActionProvider } from '../../../lib/orders/order-action-context';
-import { OrderColumns } from '../../../components/orders/order-columns';
+import { OrderColumns, COLUMNS_WITH_ADDRESS } from '../../../components/orders/order-columns';
+import { OrderCard } from '../../../components/orders/order-card';
 import { OrderActions } from '../../../components/orders/order-actions';
 import { OrderDetail } from '../../../components/orders/order-detail';
 import { AssignRiderDialog } from '../../../components/orders/assign-rider-dialog';
@@ -204,10 +205,8 @@ function PedidosBoardTablero({
   // `AssignRiderDialog` (`['riders']`), sin `enabled`.
   useQuery({ queryKey: ['riders'], queryFn: () => fetchRiders(token) });
 
-  const { pendingMove, onDragEnd, riderPrompt, closeRiderPrompt, sensors } = useOrderDrag({
-    orders,
-    token,
-  });
+  const { pendingMove, onDragStart, onDragEnd, onDragCancel, activeOrder, riderPrompt, closeRiderPrompt, sensors } =
+    useOrderDrag({ orders, token });
 
   const effectiveAssignRiderOrder = assignRiderOrder ?? riderPrompt;
 
@@ -220,7 +219,9 @@ function PedidosBoardTablero({
     <>
       <DndContext
         sensors={sensors}
+        onDragStart={onDragStart}
         onDragEnd={onDragEnd}
+        onDragCancel={onDragCancel}
         accessibility={{
           announcements: buildDragAnnouncements(orders),
           screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
@@ -237,6 +238,19 @@ function PedidosBoardTablero({
             draggable
           />
         </div>
+
+        {/* Mismo criterio que `CocinaBoardTablero` en `/cocina/page.tsx` — ver el comentario allí sobre por qué hace falta el `<DragOverlay>`. */}
+        <DragOverlay>
+          {activeOrder && (
+            <OrderCard
+              order={activeOrder}
+              now={now}
+              showAddress={COLUMNS_WITH_ADDRESS.has(activeOrder.status)}
+              onOpen={() => {}}
+              actions={renderActions(activeOrder)}
+            />
+          )}
+        </DragOverlay>
       </DndContext>
 
       {effectiveAssignRiderOrder && (

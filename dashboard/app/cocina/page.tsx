@@ -3,12 +3,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { DndContext, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
+import { DndContext, DragOverlay, type Announcements, type ScreenReaderInstructions } from '@dnd-kit/core';
 import { useKitchenQueue } from '../../lib/orders/use-kitchen-queue';
 import { useOrderDrag } from '../../lib/orders/use-order-drag';
 import { fetchRiders } from '../../lib/orders/api';
 import { OrderActionProvider } from '../../lib/orders/order-action-context';
-import { OrderColumns } from '../../components/orders/order-columns';
+import { OrderColumns, COLUMNS_WITH_ADDRESS } from '../../components/orders/order-columns';
+import { OrderCard } from '../../components/orders/order-card';
 import { OrderActions } from '../../components/orders/order-actions';
 import { AssignRiderDialog } from '../../components/orders/assign-rider-dialog';
 import { OrderDetail } from '../../components/orders/order-detail';
@@ -327,10 +328,11 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
         (con sus tarjetas, cada una con su propio `<OrderActions>`),
         `AssignRiderDialog` y `OrderDetail` (que también monta `<OrderActions>`
         para el pedido abierto) comparten la MISMA instancia de
-        `useOrderAction` — necesario para que un futuro gesto de arrastre
-        (Task 5+) comparta `pendingOrderId`/`error` con los botones propios de
-        la tarjeta. `order-history.tsx` queda deliberadamente afuera de este
-        provider (no se toca en esta tarea).
+        `useOrderAction` — necesario para que el arrastre entre columnas
+        (`useOrderDrag`, ya implementado) comparta `isPending(orderId)`/
+        `errorFor(orderId)` con los botones propios de la tarjeta.
+        `order-history.tsx` queda deliberadamente afuera de este provider (no
+        se toca en esta tarea).
       */}
       <OrderActionProvider token={session.accessToken}>
         <CocinaBoardTablero
@@ -405,10 +407,8 @@ function CocinaBoardTablero({
   // ANTES de que se abra cualquier diálogo, no recién cuando se abre uno.
   useQuery({ queryKey: ['riders'], queryFn: () => fetchRiders(token) });
 
-  const { pendingMove, onDragEnd, riderPrompt, closeRiderPrompt, sensors } = useOrderDrag({
-    orders,
-    token,
-  });
+  const { pendingMove, onDragStart, onDragEnd, onDragCancel, activeOrder, riderPrompt, closeRiderPrompt, sensors } =
+    useOrderDrag({ orders, token });
 
   const effectiveAssignRiderOrder = assignRiderOrder ?? riderPrompt;
 
@@ -421,7 +421,9 @@ function CocinaBoardTablero({
     <>
       <DndContext
         sensors={sensors}
+        onDragStart={onDragStart}
         onDragEnd={onDragEnd}
+        onDragCancel={onDragCancel}
         accessibility={{
           announcements: buildDragAnnouncements(orders),
           screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
@@ -438,6 +440,33 @@ function CocinaBoardTablero({
             draggable
           />
         </div>
+
+        {/*
+          Revisión final (Important 1): la tarjeta arrastrada se mueve sólo
+          vía el `transform` de `useDraggable`, DENTRO de una columna
+          `overflow-y: auto` que a su vez vive en este wrapper
+          `overflow-hidden` — al cruzar el borde de su propia columna queda
+          recortada, aunque el soltado siga resolviendo bien (dnd-kit calcula
+          la colisión contra el rect trasladado, no contra lo que
+          efectivamente se pinta). `DragOverlay` renderiza una copia flotante
+          vía portal, que escapa de ese `overflow` — la tarjeta de origen
+          sigue en su columna, atenuada por el tratamiento "viajando" que ya
+          traía (`pending`/`isDragging` → opacidad baja + borde fuerte).
+          `onOpen` es un no-op acá: esta copia es sólo visual, tocarla nunca
+          tendría sentido (ni siquiera recibe eventos de puntero reales
+          durante el arrastre).
+        */}
+        <DragOverlay>
+          {activeOrder && (
+            <OrderCard
+              order={activeOrder}
+              now={now}
+              showAddress={COLUMNS_WITH_ADDRESS.has(activeOrder.status)}
+              onOpen={() => {}}
+              actions={renderActions(activeOrder)}
+            />
+          )}
+        </DragOverlay>
       </DndContext>
 
       {effectiveAssignRiderOrder && (

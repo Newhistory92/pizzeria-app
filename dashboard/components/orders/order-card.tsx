@@ -115,7 +115,15 @@ export function OrderCard({
   // `draggable`); sus `attributes`/`listeners` sólo se aplican al cuerpo
   // clickeable más abajo cuando `draggable` es `true` — sin eso, una tarjeta
   // no arrastrable (detalle, historial) queda igual que antes.
-  const { attributes, listeners, setNodeRef, isDragging, transform } = useDraggable({ id: order.id });
+  // `roleDescription: 'tarjeta arrastrable'` pisa el default en inglés de
+  // dnd-kit (`aria-roledescription="draggable"`) — revisión final (Important
+  // 4): sin esto, un lector de pantalla anuncia una palabra en inglés en
+  // cada tarjeta, rompiendo la regla global de "todo el texto en español,
+  // incluido el de accesibilidad".
+  const { attributes, listeners, setNodeRef, isDragging, transform } = useDraggable({
+    id: order.id,
+    attributes: { roleDescription: 'tarjeta arrastrable' },
+  });
   // `pending` (la acción sigue en vuelo) O `isDragging` (el gesto sigue
   // apretado) — lo que dure más gana. Revisión: antes esto dependía sólo de
   // `isDragging`, que se apaga apenas se suelta el dedo/mouse, mucho antes
@@ -127,11 +135,19 @@ export function OrderCard({
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    // Enter es SIEMPRE "abrir el detalle", arrastrable o no — nunca lo toca
-    // el sensor de teclado de dnd-kit (ver `KEYBOARD_CODES` en
-    // `use-order-drag.ts`, que deliberadamente no incluye Enter entre sus
-    // teclas de activación/fin, justo para evitar este choque).
+    // Enter es "abrir el detalle" — arrastrable o no — salvo en un caso:
+    // revisión final (Minor 6), si ya hay un arrastre por teclado EN CURSO
+    // sobre esta misma tarjeta (se activó con Espacio, ver `KEYBOARD_CODES`
+    // en `use-order-drag.ts`), Enter no debe abrir un modal encima de un
+    // gesto todavía sin confirmar ni cancelar. En ese caso no hace nada —
+    // dnd-kit no escucha Enter (a propósito, para que nunca compita con esta
+    // tecla), así que no hay a quién reenviarle el evento; el usuario sigue
+    // el gesto con flechas/Espacio/Escape como siempre.
     if (event.key === 'Enter') {
+      if (draggable && isDragging) {
+        event.preventDefault();
+        return;
+      }
       event.preventDefault();
       handleOpen();
       return;

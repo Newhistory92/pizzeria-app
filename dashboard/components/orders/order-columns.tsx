@@ -3,12 +3,21 @@
 import type { ReactNode } from 'react';
 import { useDroppable } from '@dnd-kit/core';
 import { KITCHEN_COLUMNS, type KitchenColumn, type OrderDto, type OrderStatus } from '../../lib/orders/types';
-import type { PendingMove } from '../../lib/orders/use-order-drag';
+import type { PendingMoveMap } from '../../lib/orders/use-order-drag';
 import { OrderCard } from './order-card';
 import { SURFACE_SUNKEN } from '../../lib/ui/surface';
 
-/** Solo estas dos columnas muestran la dirección — decisión de esta componente, no de la pantalla que la monta (ver mockup del spec). */
-const COLUMNS_WITH_ADDRESS: ReadonlySet<OrderStatus> = new Set(['ready', 'on_the_way']);
+/**
+ * Solo estas dos columnas muestran la dirección — decisión de esta
+ * componente, no de la pantalla que la monta (ver mockup del spec).
+ * Exportada para que el `<DragOverlay>` de cada página (revisión final,
+ * Important 1) decida lo mismo para la copia flotante de la tarjeta activa,
+ * sin duplicar el criterio.
+ */
+export const COLUMNS_WITH_ADDRESS: ReadonlySet<OrderStatus> = new Set(['ready', 'on_the_way']);
+
+/** Default estable de `pendingMove` cuando quien monta este componente no pasa por `useOrderDrag` — nunca se muta, así que no hace falta recrearlo en cada render. */
+const EMPTY_PENDING_MOVE: PendingMoveMap = new Map();
 
 /** Texto del vacío, uno por columna — nunca un cartel genérico compartido. */
 const EMPTY_COLUMN_TEXT: Record<OrderStatus, string> = {
@@ -29,13 +38,12 @@ const EMPTY_COLUMN_TEXT: Record<OrderStatus, string> = {
  * el que trae la cola del servidor en cualquier otro caso — incluso si un
  * evento de socket o un refetch confirman mientras tanto el estado viejo, la
  * marca local gana (ver el test "la marca de viaje gana sobre el estado que
- * trae la cola").
+ * trae la cola"). `pendingMove` es un mapa por `orderId` (revisión final,
+ * Important 3): cada pedido consulta SOLO su propia entrada, así que dos
+ * pedidos distintos con una acción en vuelo a la vez nunca se pisan.
  */
-function effectiveStatus(order: OrderDto, pendingMove: PendingMove | null): OrderStatus {
-  if (pendingMove !== null && pendingMove.orderId === order.id) {
-    return pendingMove.toStatus;
-  }
-  return order.status;
+function effectiveStatus(order: OrderDto, pendingMove: PendingMoveMap): OrderStatus {
+  return pendingMove.get(order.id) ?? order.status;
 }
 
 interface OrderColumnsProps {
@@ -47,12 +55,13 @@ interface OrderColumnsProps {
   /** Columna que pulsa por tener un pedido nuevo sin acusar (alerta sonora de la Task 6); `null` si ninguna. */
   pulsingColumn: OrderStatus | null;
   /**
-   * La tarjeta que está "viajando" entre columnas por un arrastre en vuelo
-   * (Task 6, `useOrderDrag`) — opcional y por defecto `null` a propósito:
-   * así los call sites que todavía no pasan por `useOrderDrag` (y los tests
-   * existentes de este componente) siguen compilando sin tocarlos.
+   * Las tarjetas que están "viajando" entre columnas por un arrastre en
+   * vuelo (Task 6, `useOrderDrag`), una entrada por pedido — opcional y por
+   * defecto un mapa vacío a propósito: así los call sites que todavía no
+   * pasan por `useOrderDrag` (y los tests existentes de este componente)
+   * siguen compilando sin tocarlos.
    */
-  pendingMove?: PendingMove | null;
+  pendingMove?: PendingMoveMap;
   /**
    * Si las tarjetas de este tablero se pueden arrastrar — opcional, `false`
    * por defecto: una tarjeta sólo se vuelve arrastrable donde la pantalla lo
@@ -69,7 +78,7 @@ export function OrderColumns({
   renderActions,
   onOpen,
   pulsingColumn,
-  pendingMove = null,
+  pendingMove = EMPTY_PENDING_MOVE,
   draggable = false,
 }: OrderColumnsProps) {
   return (
@@ -104,7 +113,7 @@ interface KitchenColumnSectionProps {
   renderActions: (order: OrderDto) => ReactNode;
   onOpen: (id: string) => void;
   draggable: boolean;
-  pendingMove: PendingMove | null;
+  pendingMove: PendingMoveMap;
 }
 
 /**
@@ -165,7 +174,7 @@ function KitchenColumnSection({
               onOpen={onOpen}
               actions={renderActions(order)}
               draggable={draggable}
-              pending={pendingMove !== null && pendingMove.orderId === order.id}
+              pending={pendingMove.has(order.id)}
             />
           ))
         )}

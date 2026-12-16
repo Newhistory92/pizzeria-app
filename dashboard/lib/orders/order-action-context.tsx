@@ -14,12 +14,14 @@ interface OrderActionProviderProps {
  * Monta UNA sola instancia de `useOrderAction` para todo su subárbol — la
  * razón de ser de la Task 4 (brief: "Un solo dueño de acciones por
  * tablero"). Sin este provider, cada `<OrderActions>` crea su propia
- * instancia (`pendingOrderId`/`error` independientes), lo que alcanza para
- * una tarjeta aislada (p. ej. `order-history.tsx`, que no monta este
- * provider) pero no para un tablero donde un gesto de arrastre (Task 5+)
- * necesita compartir ese mismo estado con los botones de la propia tarjeta:
- * de lo contrario se podría arrastrar una tarjeta mientras su botón está en
- * vuelo, o un error de arrastre no tendría dónde mostrarse.
+ * instancia (con su propio `isPending(orderId)`/`errorFor(orderId)`,
+ * independientes de cualquier otra), lo que alcanza para una tarjeta
+ * aislada (p. ej. `order-history.tsx`, que no monta este provider) pero no
+ * para un tablero donde el arrastre entre columnas (`useOrderDrag`, ya
+ * implementado) necesita compartir ese mismo estado con los botones de la
+ * propia tarjeta: de lo contrario se podría arrastrar una tarjeta mientras
+ * su botón está en vuelo, o un error de arrastre no tendría dónde
+ * mostrarse.
  */
 export function OrderActionProvider({ token, children }: OrderActionProviderProps) {
   const orderAction = useOrderAction(token);

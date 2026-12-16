@@ -287,8 +287,9 @@ describe('/pedidos', () => {
    * `data-droppable-id` de cada columna ya existía desde la Task 6 sin
    * ningún `DndContext` alrededor, así que lo que de verdad distingue "este
    * tablero montó el arrastre" es que las tarjetas queden arrastrables
-   * (`aria-roledescription="draggable"`, que dnd-kit sólo agrega cuando
-   * `OrderColumns` recibe `draggable`).
+   * (`aria-roledescription`, que dnd-kit sólo agrega cuando `OrderColumns`
+   * recibe `draggable`) — en español (`'tarjeta arrastrable'`, revisión
+   * final Important 4), no el default en inglés de dnd-kit.
    */
   it('el tablero queda dentro de un contexto de arrastre', async () => {
     saveSession(aSession());
@@ -312,6 +313,6 @@ describe('/pedidos', () => {
     expect(screen.getByTestId('kitchen-column-on_the_way')).toHaveAttribute('data-droppable-id', 'on_the_way');
 
     const tarjeta = await screen.findByRole('button', { name: 'Pedido #4001' });
-    expect(tarjeta).toHaveAttribute('aria-roledescription', 'draggable');
+    expect(tarjeta).toHaveAttribute('aria-roledescription', 'tarjeta arrastrable');
   });
 });

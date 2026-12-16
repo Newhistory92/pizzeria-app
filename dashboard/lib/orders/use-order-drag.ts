@@ -10,6 +10,7 @@ import {
   useSensor,
   useSensors,
   type DragEndEvent,
+  type DragStartEvent,
 } from '@dnd-kit/core';
 import { acceptOrder, assignRider, markOnTheWay, markReady } from './api';
 import { decideRider, resolveDrop } from './drag';
@@ -22,14 +23,41 @@ export interface PendingMove {
   toStatus: OrderStatus;
 }
 
+/**
+ * Revisión final (Important 3): antes era un único `PendingMove | null`.
+ * Soltar el pedido A (prende la marca) y, ANTES de que A resuelva, soltar un
+ * pedido B distinto (permitido — Task 4 sólo bloquea un segundo soltado del
+ * MISMO pedido) pisaba la única marca existente: A perdía su destino visual
+ * y saltaba de vuelta a su columna de origen mientras su propia request
+ * seguía en el aire, para volver a saltar adelante recién cuando esa
+ * request resolvía. Un mapa por `orderId` deja que cada pedido con una
+ * acción en vuelo tenga su propia entrada, sin que ninguno pise la del
+ * otro.
+ */
+export type PendingMoveMap = ReadonlyMap<string, OrderStatus>;
+
 interface UseOrderDragArgs {
   orders: OrderDto[];
   token: string;
 }
 
 export interface UseOrderDragResult {
-  pendingMove: PendingMove | null;
+  pendingMove: PendingMoveMap;
+  onDragStart(event: DragStartEvent): void;
   onDragEnd(event: DragEndEvent): void;
+  onDragCancel(): void;
+  /**
+   * El pedido que se está arrastrando AHORA MISMO (entre `onDragStart` y
+   * `onDragEnd`/`onDragCancel`) — revisión final (Important 1). Lo necesita
+   * quien monta el tablero para alimentar un `<DragOverlay>`: sin él, la
+   * tarjeta se mueve sólo vía el `transform` de `useDraggable` DENTRO de su
+   * columna (`overflow-y: auto`, a su vez dentro de un tablero
+   * `overflow-hidden`), así que al cruzar el borde de la columna queda
+   * recortada — el soltado igual resuelve bien (dnd-kit usa el rect
+   * trasladado, no lo pintado), pero visualmente la tarjeta desaparece a
+   * mitad de gesto. `null` si no hay ningún arrastre en curso.
+   */
+  activeOrder: OrderDto | null;
   /** El pedido para el que hay que preguntar repartidor (2+ disponibles, o la lista de `['riders']` todavía no cargó) — `null` si no hay ninguno pendiente. */
   riderPrompt: OrderDto | null;
   closeRiderPrompt(): void;
@@ -83,8 +111,14 @@ const KEYBOARD_CODES = {
 export function useOrderDrag({ orders, token }: UseOrderDragArgs): UseOrderDragResult {
   const queryClient = useQueryClient();
   const sharedAction = useSharedOrderAction();
-  const [pendingMove, setPendingMove] = useState<PendingMove | null>(null);
+  const [pendingMove, setPendingMove] = useState<PendingMoveMap>(() => new Map());
+  const [activeId, setActiveId] = useState<string | null>(null);
   const [riderPrompt, setRiderPrompt] = useState<OrderDto | null>(null);
+
+  // Derivado, no estado propio: el id alcanza para encontrar el pedido
+  // completo en `orders` en cualquier render — no hace falta guardar el
+  // `OrderDto` entero ni mantenerlo sincronizado a mano.
+  const activeOrder = activeId !== null ? (orders.find((order) => order.id === activeId) ?? null) : null;
 
   const mouseSensor = useSensor(MouseSensor, { activationConstraint: { distance: 8 } });
   const touchSensor = useSensor(TouchSensor, { activationConstraint: { delay: 250, tolerance: 8 } });
@@ -93,22 +127,46 @@ export function useOrderDrag({ orders, token }: UseOrderDragArgs): UseOrderDragR
 
   const closeRiderPrompt = useCallback(() => setRiderPrompt(null), []);
 
-  /** Prende `pendingMove`, corre `fn` a través del dueño compartido, y lo apaga pase lo que pase. */
+  /** Prende la entrada de ESTE pedido en `pendingMove`, corre `fn` a través del dueño compartido, y la apaga pase lo que pase — sin tocar la entrada de ningún otro pedido en vuelo (revisión final, Important 3). */
   const runMove = useCallback(
     (orderId: string, toStatus: OrderStatus, fn: () => Promise<OrderDto | void>) => {
       if (!sharedAction) {
         return;
       }
-      setPendingMove({ orderId, toStatus });
+      setPendingMove((current) => {
+        const next = new Map(current);
+        next.set(orderId, toStatus);
+        return next;
+      });
       void sharedAction.run(fn, orderId).finally(() => {
-        setPendingMove((current) => (current?.orderId === orderId ? null : current));
+        setPendingMove((current) => {
+          if (!current.has(orderId)) {
+            return current;
+          }
+          const next = new Map(current);
+          next.delete(orderId);
+          return next;
+        });
       });
     },
     [sharedAction],
   );
 
+  /** Prende `activeOrder` — revisión final (Important 1), ver la nota de diseño en `UseOrderDragResult`. */
+  const onDragStart = useCallback((event: DragStartEvent) => {
+    setActiveId(String(event.active.id));
+  }, []);
+
+  /** Apaga `activeOrder` ante un arrastre cancelado (p. ej. Escape) — `onDragEnd` nunca se llama en ese caso. */
+  const onDragCancel = useCallback(() => {
+    setActiveId(null);
+  }, []);
+
   const onDragEnd = useCallback(
     (event: DragEndEvent) => {
+      // Se apaga siempre, incluso en los `return` tempranos de abajo: el
+      // gesto YA terminó (soltado, válido o no) apenas llega acá.
+      setActiveId(null);
       if (!sharedAction) {
         return;
       }
@@ -184,5 +242,5 @@ export function useOrderDrag({ orders, token }: UseOrderDragArgs): UseOrderDragR
     [orders, queryClient, runMove, sharedAction, token],
   );
 
-  return { pendingMove, onDragEnd, riderPrompt, closeRiderPrompt, sensors };
+  return { pendingMove, onDragStart, onDragEnd, onDragCancel, activeOrder, riderPrompt, closeRiderPrompt, sensors };
 }

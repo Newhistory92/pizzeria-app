@@ -547,8 +547,10 @@ describe('/cocina', () => {
    * alcanza para probarlo (`OrderColumns`/Task 6 ya lo expone siempre,
    * incluso sin ningún `DndContext` alrededor) — lo que sí distingue "hay
    * arrastre de verdad montado" es que las tarjetas queden arrastrables:
-   * dnd-kit marca el cuerpo clickeable con `aria-roledescription="draggable"`
-   * sólo cuando `OrderColumns` recibe `draggable`.
+   * dnd-kit marca el cuerpo clickeable con `aria-roledescription` sólo
+   * cuando `OrderColumns` recibe `draggable` — en español
+   * (`'tarjeta arrastrable'`, revisión final Important 4), no el default en
+   * inglés de dnd-kit.
    */
   it('el tablero queda dentro de un contexto de arrastre', async () => {
     saveSession(aSession());
@@ -571,7 +573,7 @@ describe('/cocina', () => {
     expect(screen.getByTestId('kitchen-column-on_the_way')).toHaveAttribute('data-droppable-id', 'on_the_way');
 
     const tarjeta = await screen.findByRole('button', { name: 'Pedido #4001' });
-    expect(tarjeta).toHaveAttribute('aria-roledescription', 'draggable');
+    expect(tarjeta).toHaveAttribute('aria-roledescription', 'tarjeta arrastrable');
   });
 
   it('el primer render no depende de localStorage (equivalente a SSR vs. primer pintado del cliente)', () => {
