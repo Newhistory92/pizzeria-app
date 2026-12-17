@@ -23,10 +23,10 @@
   --color-card-overlay-strong: #ffffff17;
 
   /* Acento */
-  --color-accent: #ff7ba1;
-  --color-accent-hover: #ff95b4;
-  --color-accent-text: #ff9ebb;
-  --color-accent-soft: #ff7ba124;
+  --color-accent: #54692a;
+  --color-accent-hover: #62793a;
+  --color-accent-text: #b5d68a;
+  --color-accent-soft: #54692a33;
 
   /* Semánticos: bien / mal / aviso / info, con variante suave al 14% */
   --color-success: #6fd09a;
@@ -39,7 +39,7 @@
   --color-info-soft: #8cbdf024;
 
   /* Series de datos */
-  --color-series-1: #ff7ba1;
+  --color-series-1: #8aa84a;
   --color-series-2: #f2b04e;
   --color-series-3: #7fb2f0;
 
@@ -92,6 +92,6 @@
   --border-glass-strong: #fae8ee33;
   --shadow-raised: 0 8px 24px -12px #00000099;
   --shadow-floating: 0 24px 56px -20px #000000b3;
-  --glow-ambient: radial-gradient(60% 40% at 50% 0%, #ff7ba11f, transparent 70%);
+  --glow-ambient: radial-gradient(60% 40% at 50% 0%, #7f9a3f1f, transparent 70%);
   --layout-shell-inset: 14px;
 }
