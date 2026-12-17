@@ -227,7 +227,7 @@ function PedidosBoardTablero({
           screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
         }}
       >
-        <div className="flex-1 overflow-hidden px-4 py-4">
+        <div className="min-h-0 flex-1 overflow-hidden px-4 py-4">
           <OrderColumns
             orders={orders}
             now={now}
