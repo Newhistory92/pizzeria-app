@@ -8,17 +8,17 @@
 
 :root {
   /* Fondo */
-  --color-bg: #130c0f;
+  --color-bg: #0f1009;
   --gradient-ambient: linear-gradient(
     160deg,
-    #1b0d13,
-    #170f14 40%,
-    #18110c 72%,
-    #0c1119
+    #1a1e10,
+    #171b0f 40%,
+    #161a0e 72%,
+    #0c1109
   );
 
   /* Tarjeta */
-  --color-card: #231a1e;
+  --color-card: #23271a;
   --color-card-overlay-soft: #ffffff0f;
   --color-card-overlay-strong: #ffffff17;
 
@@ -49,8 +49,8 @@
   --color-text-muted: #bba9ae;
 
   /* Líneas: bordes y separadores */
-  --color-line: #fae8ee17;
-  --color-line-strong: #fae8ee2b;
+  --color-line: #eef5e617;
+  --color-line-strong: #eef5e62b;
 
   /* Radios: sm / md / lg / xl */
   --radius-sm: 10px;
@@ -83,13 +83,13 @@
   --easing-standard: cubic-bezier(0.22, 1, 0.36, 1);
 
   /* Superficies: vidrio, elevación y resplandor */
-  --surface-chrome: #1d1418d9;
-  --surface-raised: #241a1fe6;
+  --surface-chrome: #1d2116d9;
+  --surface-raised: #242819e6;
   --surface-sunken: #ffffff08;
-  --surface-scrim: #0c0709b3;
+  --surface-scrim: #0a0c06b3;
   --blur-chrome: 18px;
-  --border-glass: #fae8ee1f;
-  --border-glass-strong: #fae8ee33;
+  --border-glass: #eef5e61f;
+  --border-glass-strong: #eef5e633;
   --shadow-raised: 0 8px 24px -12px #00000099;
   --shadow-floating: 0 24px 56px -20px #000000b3;
   --glow-ambient: radial-gradient(60% 40% at 50% 0%, #7f9a3f1f, transparent 70%);
