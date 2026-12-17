@@ -184,7 +184,9 @@ export function OrderCard({
         aria-label={`Pedido #${order.orderNumber}`}
         onClick={handleOpen}
         onKeyDown={handleKeyDown}
-        className="flex cursor-pointer flex-col gap-2 px-4 py-4 text-[length:var(--font-size-base)]"
+        className={`flex flex-col gap-2 px-4 py-4 text-[length:var(--font-size-base)] ${
+          draggable ? 'cursor-grab active:cursor-grabbing' : 'cursor-pointer'
+        }`}
       >
         <div className="flex items-center justify-between gap-2">
           <span className="text-[length:var(--font-size-lg)] font-semibold text-[color:var(--color-text-primary)]">
