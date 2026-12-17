@@ -48,14 +48,8 @@ export interface UseOrderDragResult {
   onDragCancel(): void;
   /**
    * El pedido que se está arrastrando AHORA MISMO (entre `onDragStart` y
-   * `onDragEnd`/`onDragCancel`) — revisión final (Important 1). Lo necesita
-   * quien monta el tablero para alimentar un `<DragOverlay>`: sin él, la
-   * tarjeta se mueve sólo vía el `transform` de `useDraggable` DENTRO de su
-   * columna (`overflow-y: auto`, a su vez dentro de un tablero
-   * `overflow-hidden`), así que al cruzar el borde de la columna queda
-   * recortada — el soltado igual resuelve bien (dnd-kit usa el rect
-   * trasladado, no lo pintado), pero visualmente la tarjeta desaparece a
-   * mitad de gesto. `null` si no hay ningún arrastre en curso.
+   * `onDragEnd`/`onDragCancel`), para alimentar el `<DragOverlay>` de quien
+   * monta el tablero. `null` si no hay ningún arrastre en curso.
    */
   activeOrder: OrderDto | null;
   /** El pedido para el que hay que preguntar repartidor (2+ disponibles, o la lista de `['riders']` todavía no cargó) — `null` si no hay ninguno pendiente. */
