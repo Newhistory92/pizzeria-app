@@ -49,7 +49,7 @@ export default function PedidosPage() {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex flex-col">
       <div role="tablist" aria-label="Secciones de Pedidos" className="flex gap-2 border-b border-[color:var(--color-line)] px-4 pt-3">
         <button
           type="button"
@@ -79,7 +79,7 @@ export default function PedidosPage() {
         </button>
       </div>
 
-      <div className="flex-1 overflow-hidden">
+      <div className="flex-1">
         {tab === 'tablero' ? (
           <PedidosBoard session={session} />
         ) : (
@@ -147,7 +147,7 @@ function PedidosBoard({ session }: PedidosBoardProps) {
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex flex-col">
       <ConnectionBanner connection={connection} />
       {/* Mismo dueño único de acciones que `/cocina` (Task 4) — ver el comentario allí. */}
       <OrderActionProvider token={session.accessToken}>
@@ -227,7 +227,7 @@ function PedidosBoardTablero({
           screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
         }}
       >
-        <div className="min-h-0 flex-1 overflow-hidden px-4 py-4">
+        <div className="flex-1 px-4 py-4">
           <OrderColumns
             orders={orders}
             now={now}

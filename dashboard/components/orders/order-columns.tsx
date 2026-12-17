@@ -82,7 +82,7 @@ export function OrderColumns({
   draggable = false,
 }: OrderColumnsProps) {
   return (
-    <div className="grid h-full min-h-0 grid-cols-4 grid-rows-[minmax(0,1fr)] gap-[var(--layout-gap)]">
+    <div className="grid grid-cols-4 gap-[var(--layout-gap)]">
       {KITCHEN_COLUMNS.map((column) => {
         const columnOrders = orders.filter((order) => effectiveStatus(order, pendingMove) === column.status);
         const isPulsing = pulsingColumn === column.status;
@@ -145,7 +145,7 @@ function KitchenColumnSection({
       ref={setNodeRef}
       data-testid={`kitchen-column-${column.status}`}
       data-droppable-id={column.status}
-      className={`flex min-h-0 flex-col gap-3 rounded-[var(--radius-lg)] p-2 ${SURFACE_SUNKEN} ${isPulsing ? 'animate-pulse' : ''}`}
+      className={`flex flex-col gap-3 rounded-[var(--radius-lg)] p-2 ${SURFACE_SUNKEN} ${isPulsing ? 'animate-pulse' : ''}`}
     >
       <header className="flex items-center justify-between gap-2 px-1">
         <span className="text-[length:var(--font-size-sm)] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-text-secondary)]">
@@ -159,7 +159,7 @@ function KitchenColumnSection({
         </span>
       </header>
 
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
+      <div className="flex flex-col gap-3">
         {columnOrders.length === 0 ? (
           <p className="px-1 text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
             {EMPTY_COLUMN_TEXT[column.status]}

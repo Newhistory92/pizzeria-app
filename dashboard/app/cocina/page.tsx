@@ -314,7 +314,7 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[color:var(--color-bg)]">
+    <div className="flex min-h-screen flex-col bg-[color:var(--color-bg)]">
       <KitchenHeader token={session.accessToken} role={session.user.role} connection={connection} />
       {expiring && <ExpiryNotice />}
       <ConnectionBanner connection={connection} />
@@ -429,7 +429,7 @@ function CocinaBoardTablero({
           screenReaderInstructions: DRAG_SCREEN_READER_INSTRUCTIONS,
         }}
       >
-        <div className="min-h-0 flex-1 overflow-hidden px-4 py-4">
+        <div className="flex-1 px-4 py-4">
           <OrderColumns
             orders={orders}
             now={now}
@@ -442,16 +442,9 @@ function CocinaBoardTablero({
         </div>
 
         {/*
-          Revisión final (Important 1): la tarjeta arrastrada se mueve sólo
-          vía el `transform` de `useDraggable`, DENTRO de una columna
-          `overflow-y: auto` que a su vez vive en este wrapper
-          `overflow-hidden` — al cruzar el borde de su propia columna queda
-          recortada, aunque el soltado siga resolviendo bien (dnd-kit calcula
-          la colisión contra el rect trasladado, no contra lo que
-          efectivamente se pinta). `DragOverlay` renderiza una copia flotante
-          vía portal, que escapa de ese `overflow` — la tarjeta de origen
-          sigue en su columna, atenuada por el tratamiento "viajando" que ya
-          traía (`pending`/`isDragging` → opacidad baja + borde fuerte).
+          `DragOverlay` muestra una copia flotante del pedido mientras se
+          arrastra; la tarjeta de origen queda atenuada con el tratamiento
+          "viajando" (`pending`/`isDragging` → opacidad baja + borde fuerte).
           `onOpen` es un no-op acá: esta copia es sólo visual, tocarla nunca
           tendría sentido (ni siquiera recibe eventos de puntero reales
           durante el arrastre).
