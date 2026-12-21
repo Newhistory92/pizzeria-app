@@ -208,11 +208,12 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
           >
             Cancelar
           </button>
+          {/* `--color-accent-text`, no `--color-text-primary` — mismo motivo que `BUTTON_PRIMARY` en order-actions.tsx. */}
           <button
             type="button"
             onClick={handleConfirm}
             disabled={!selectedRiderId || isPending}
-            className="rounded-[var(--radius-md)] bg-[color:var(--color-accent)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-[var(--radius-md)] bg-[color:var(--color-accent)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-accent-text)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             Confirmar asignación
           </button>

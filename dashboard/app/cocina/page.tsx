@@ -314,7 +314,7 @@ function CocinaBoard({ session, expiring, onSessionRevoked }: CocinaBoardProps) 
   }
 
   return (
-    <div className="flex min-h-screen flex-col bg-[color:var(--color-bg)]">
+    <div className="theme-ops-light flex min-h-screen flex-col bg-[color:var(--color-bg)]">
       <KitchenHeader token={session.accessToken} role={session.user.role} connection={connection} />
       {expiring && <ExpiryNotice />}
       <ConnectionBanner connection={connection} />
