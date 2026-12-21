@@ -1,12 +1,29 @@
 'use client';
 
-import { useId, useMemo, useState } from 'react';
+import type { ChangeEvent } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { createProduct, deleteProduct, fetchProduct, updateProduct } from '../../lib/products/api';
+import {
+  createProduct,
+  deleteProduct,
+  fetchProduct,
+  updateProduct,
+  uploadProductImage,
+} from '../../lib/products/api';
 import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
 import { PRODUCTS_QUERY_KEY } from '../../lib/products/use-products';
 import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
-import { SURFACE_RAISED } from '../../lib/ui/surface';
+import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
+
+/**
+ * Mensaje de un fallo de imagen tras un guardado de datos exitoso (Task 9).
+ * Se muestra con `window.alert` a propósito: el modal ya se cerró para ese
+ * momento (el guardado de datos SÍ salió bien), así que no hay dónde pintar
+ * un `role="alert"` dentro de este componente — no existe todavía ningún
+ * sistema de toasts global en el dashboard para engancharse en su lugar.
+ */
+const PHOTO_UPLOAD_ERROR_MESSAGE =
+  'Se guardaron los datos del producto, pero no se pudo subir la foto. Podés reintentar editando el producto.';
 
 interface ProductEditorProps {
   token: string;
@@ -112,10 +129,8 @@ const TEXT_INPUT =
   'w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-primary)]';
 
 /**
- * Modal de alta/edición de un producto: nombre, categoría, descripción,
+ * Modal de alta/edición de un producto: foto, nombre, categoría, descripción,
  * precios por tamaño, "permite mitad y mitad" y "disponible para la venta".
- * La foto (Task 9) queda explícitamente fuera — este componente no sabe nada
- * de `uploadProductImage` todavía.
  *
  * Mismo patrón visual que `OrderDetail` (telón `--surface-scrim` sin blur +
  * panel `SURFACE_RAISED`, nunca `SURFACE_CHROME`), por el mismo motivo: este
@@ -125,6 +140,13 @@ const TEXT_INPUT =
  * (el `PATCH /admin/products/:id` general) — nunca por
  * `setProductAvailability` (`PATCH /admin/products/:id/availability`), que el
  * diseño reserva para el interruptor de la grilla.
+ *
+ * La foto (Task 9) nunca se sube al elegirla: sólo queda en memoria con su
+ * vista previa hasta que Guardar corre, y recién ahí, DESPUÉS de que el
+ * `POST`/`PATCH` de datos haya salido bien, se llama a `uploadProductImage` —
+ * ver `saveMutation` más abajo. `POST /admin/products/:id/image` no es
+ * reversible (no hay borrado de imagen), así que subir antes de confirmar
+ * dejaría una foto nueva persistida aunque el usuario apretara Cancelar.
  */
 export function ProductEditor({ token, productId, categories, sizes, onClose }: ProductEditorProps) {
   const queryClient = useQueryClient();
@@ -140,24 +162,49 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   const [form, setForm] = useState<FormState>(() => emptyForm(categories));
 
+  const [nameError, setNameError] = useState<string | null>(null);
+  const [generalError, setGeneralError] = useState<string | null>(null);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+
+  // Foto (Task 9): el `File` elegido vive sólo acá hasta que Guardar lo suba.
+  // `photoPreviewUrl` es la URL de objeto de ESE archivo; `removePhoto` marca
+  // que "Quitar" se apretó y que el guardado debe pedir `imageUrl`/
+  // `imageThumbUrl` en null (ver `handleSave`).
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [removePhoto, setRemovePhoto] = useState(false);
+
   // Patrón "ajustar estado durante el render" (mismo que `AssignRiderDialog`):
   // al cambiar de producto (o pasar a alta) se reinicia el form una sola vez,
   // apenas hay datos para hacerlo. Un refetch posterior del mismo
   // `productId` (p. ej. la invalidación tras guardar) no lo vuelve a pisar,
-  // porque `loadedKey` ya quedó en ese valor.
+  // porque `loadedKey` ya quedó en ese valor. La foto elegida localmente se
+  // reinicia en el mismo gate, por el mismo motivo.
   if (loadedKey !== loadKey) {
     if (productId === null) {
       setLoadedKey(loadKey);
       setForm(emptyForm(categories));
+      setPhotoFile(null);
+      setPhotoPreviewUrl(null);
+      setRemovePhoto(false);
     } else if (productQuery.data) {
       setLoadedKey(loadKey);
       setForm(formFromDetail(productQuery.data));
+      setPhotoFile(null);
+      setPhotoPreviewUrl(null);
+      setRemovePhoto(false);
     }
   }
 
-  const [nameError, setNameError] = useState<string | null>(null);
-  const [generalError, setGeneralError] = useState<string | null>(null);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  // Revoca la URL de objeto anterior cada vez que cambia (reemplazo o
+  // limpieza) y también al desmontar — nunca se pisa una viva sin revocarla.
+  useEffect(() => {
+    return () => {
+      if (photoPreviewUrl) {
+        URL.revokeObjectURL(photoPreviewUrl);
+      }
+    };
+  }, [photoPreviewUrl]);
 
   const categoryOptions = useMemo(
     () => categoryOptionsFor(categories, form.categoryId),
@@ -170,15 +217,39 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   );
 
   const saveMutation = useMutation({
-    mutationFn: async (input: ProductFormInput): Promise<void> => {
+    mutationFn: async ({
+      input,
+    }: {
+      input: ProductFormInput;
+      /** Sólo viaja acá para que `onSuccess` lo lea por `variables` — no participa del `POST`/`PATCH`. */
+      photoFile: File | null;
+    }): Promise<{ id: string }> => {
       if (productId === null) {
-        await createProduct(token, input);
-      } else {
-        await updateProduct(token, productId, input);
+        return createProduct(token, input);
       }
+      await updateProduct(token, productId, input);
+      return { id: productId };
     },
-    onSuccess: () => {
+    onSuccess: async ({ id }, { photoFile: fileToUpload }) => {
+      // La lista se invalida siempre que el guardado de datos salió bien,
+      // suba o no la foto después — el producto (con o sin foto nueva) ya
+      // existe/cambió y la grilla tiene que reflejarlo.
       queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+
+      if (fileToUpload) {
+        try {
+          await uploadProductImage(token, id, fileToUpload);
+        } catch {
+          // Fallo de imagen tras un guardado de datos exitoso: el producto
+          // NUNCA se borra ni se deshace, el modal se cierra igual (el
+          // guardado en sí funcionó) y se avisa aparte, sin pisar/reusar el
+          // `saveError` de abajo — ese es sólo para un fallo del propio
+          // `POST`/`PATCH` de datos.
+          onClose();
+          window.alert(PHOTO_UPLOAD_ERROR_MESSAGE);
+          return;
+        }
+      }
       onClose();
     },
   });
@@ -226,6 +297,37 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
     }));
   }
 
+  /**
+   * Elegir un archivo sólo lo guarda en estado y arma la vista previa local
+   * — jamás llama a `uploadProductImage` acá. La subida real vive únicamente
+   * dentro de `onSuccess` de `saveMutation`, después de que el `POST`/`PATCH`
+   * de datos ya haya salido bien.
+   */
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    setPhotoFile(file);
+    setPhotoPreviewUrl(URL.createObjectURL(file));
+    setRemovePhoto(false);
+  }
+
+  /**
+   * "Quitar" no tiene endpoint propio (ver comentario de `ProductFormInput`):
+   * sólo limpia lo elegido localmente y, si el producto YA tenía una foto en
+   * el servidor, marca `removePhoto` para que `handleSave` mande
+   * `imageUrl`/`imageThumbUrl` en null como parte del `PATCH` normal.
+   */
+  function handleRemovePhoto() {
+    setPhotoFile(null);
+    setPhotoPreviewUrl(null);
+    if (productQuery.data?.imageUrl || productQuery.data?.imageThumbUrl) {
+      setRemovePhoto(true);
+    }
+  }
+
   function handleSave() {
     const trimmedName = form.name.trim();
     const nameInvalid = trimmedName === '';
@@ -259,9 +361,12 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       allowsHalves: form.allowsHalves,
       active: form.active,
       sizes: sizesPayload,
+      // "Quitar" viaja como parte del mismo guardado — nunca como su propio
+      // llamado — mandando estos dos campos en null (ver `ProductFormInput`).
+      ...(removePhoto ? { imageUrl: null, imageThumbUrl: null } : {}),
     };
 
-    saveMutation.mutate(input);
+    saveMutation.mutate({ input, photoFile });
   }
 
   function handleConfirmDelete() {
@@ -272,6 +377,11 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const ready = productId === null || Boolean(productQuery.data);
   const saveError = saveMutation.error instanceof Error ? saveMutation.error.message : null;
   const deleteError = deleteMutation.error instanceof Error ? deleteMutation.error.message : null;
+
+  // Vista previa local del archivo elegido, si hay uno; si no, la foto que ya
+  // tiene el producto en el servidor (salvo que "Quitar" la haya marcado).
+  const existingImageUrl = removePhoto ? null : productQuery.data?.imageUrl ?? null;
+  const displayedPhotoUrl = photoPreviewUrl ?? existingImageUrl;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-[color:var(--surface-scrim)] p-4">
@@ -313,6 +423,51 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
 
           {ready && (
             <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-2">
+                <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+                  Foto
+                </span>
+                <div className="flex items-center gap-3">
+                  {displayedPhotoUrl ? (
+                    <img
+                      src={displayedPhotoUrl}
+                      alt="Vista previa de la foto"
+                      className="h-20 w-20 rounded-[var(--radius-md)] object-cover"
+                    />
+                  ) : (
+                    <div
+                      aria-hidden="true"
+                      className={`flex h-20 w-20 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-center text-[length:var(--font-size-xs)] text-[color:var(--color-text-muted)] ${SURFACE_SUNKEN}`}
+                    >
+                      Sin foto
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-2">
+                    <label className={`${BUTTON_SECONDARY} cursor-pointer text-center`}>
+                      {displayedPhotoUrl ? 'Cambiar foto' : 'Elegir foto'}
+                      <input
+                        type="file"
+                        accept="image/*"
+                        aria-label="Foto"
+                        disabled={isBusy}
+                        onChange={handleFileChange}
+                        className="hidden"
+                      />
+                    </label>
+                    {displayedPhotoUrl && (
+                      <button
+                        type="button"
+                        className={BUTTON_SECONDARY}
+                        disabled={isBusy}
+                        onClick={handleRemovePhoto}
+                      >
+                        Quitar
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <label className="flex flex-col gap-1">
                 <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                   Nombre

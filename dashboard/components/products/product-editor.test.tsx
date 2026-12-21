@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { File as NodeFile } from 'node:buffer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { ProductEditor } from './product-editor';
 import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
@@ -70,7 +71,48 @@ async function waitForLoaded(nombre = 'Muzzarella') {
   return screen.findByDisplayValue(nombre);
 }
 
+/** Completa lo mínimo para que un alta pase validación: nombre + un tamaño con precio. */
+function fillMinimalNewProductForm(nombre = 'Napolitana') {
+  fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: nombre } });
+  fireEvent.change(screen.getByLabelText('+ agregar tamaño'), { target: { value: 'size-chica' } });
+  fireEvent.change(screen.getByLabelText('Precio Chica'), { target: { value: '5000' } });
+}
+
+/**
+ * NO usa el `File` global de jsdom: `@mswjs/interceptors` arma un `Request`
+ * real (undici) para cada request de MSW, y el `Blob`/`File` de jsdom no
+ * implementa `bytes()`/`stream()` de forma compatible con eso — mismo bug de
+ * entorno que documenta `lib/products/api.test.ts` (vitest-dev/vitest#4327).
+ * El `File` de `node:buffer` sí es compatible, y sigue siendo una instancia
+ * válida para `<input type="file">` vía `fireEvent.change`.
+ */
+function makeTestFile(name = 'foto.png'): File {
+  return new NodeFile(['foto'], name, { type: 'image/png' }) as unknown as File;
+}
+
+function pickPhoto(file: File = makeTestFile()) {
+  fireEvent.change(screen.getByLabelText('Foto'), { target: { files: [file] } });
+  return file;
+}
+
 describe('ProductEditor', () => {
+  let alertSpy: ReturnType<typeof vi.spyOn>;
+  let objectUrlCounter = 0;
+
+  beforeEach(() => {
+    objectUrlCounter = 0;
+    // jsdom no implementa `createObjectURL`/`revokeObjectURL` — se stubean acá,
+    // sólo para este archivo, en vez de en el setup global.
+    URL.createObjectURL = vi.fn(() => `blob:mock-${++objectUrlCounter}`);
+    URL.revokeObjectURL = vi.fn();
+    alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    alertSpy.mockRestore();
+  });
+
+
   it('carga el producto y muestra un renglón por tamaño con su precio', async () => {
     mockProduct(
       buildDetail({
@@ -284,5 +326,133 @@ describe('ProductEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Confirmar eliminación' }));
 
     await waitFor(() => expect(deleteCalled).toBe(true));
+  });
+
+  it('no sube la foto al elegirla: sólo muestra la vista previa', async () => {
+    let uploadCalled = false;
+    server.use(
+      http.post(`*/admin/products/${PRODUCT_ID}/image`, () => {
+        uploadCalled = true;
+        return HttpResponse.json({ imageUrl: '/x.webp', imageThumbUrl: '/x-thumb.webp' });
+      }),
+    );
+    mockProduct(buildDetail());
+    renderEditor();
+    await waitForLoaded();
+
+    pickPhoto();
+
+    const preview = (await screen.findByAltText('Vista previa de la foto')) as HTMLImageElement;
+    expect(preview.src).toContain('blob:');
+    expect(uploadCalled).toBe(false);
+  });
+
+  it('cancelar después de elegir una foto no sube nada', async () => {
+    // Review Focus 4 (la mitad barata): el endpoint de imagen no es reversible,
+    // así que nada puede subir antes de que el usuario confirme con Guardar.
+    let uploadCalled = false;
+    server.use(
+      http.post(`*/admin/products/${PRODUCT_ID}/image`, () => {
+        uploadCalled = true;
+        return HttpResponse.json({ imageUrl: '/x.webp', imageThumbUrl: '/x-thumb.webp' });
+      }),
+    );
+    mockProduct(buildDetail());
+    const { onClose } = renderEditor();
+    await waitForLoaded();
+
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+
+    expect(onClose).toHaveBeenCalled();
+    expect(uploadCalled).toBe(false);
+  });
+
+  it('al crear, primero crea el producto y después sube la imagen', async () => {
+    const callOrder: string[] = [];
+    server.use(
+      http.post('*/admin/products', () => {
+        callOrder.push('create');
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+      http.post('*/admin/products/new-product/image', () => {
+        callOrder.push('image');
+        return HttpResponse.json({ imageUrl: '/x.webp', imageThumbUrl: '/x-thumb.webp' });
+      }),
+    );
+    const { onClose } = renderEditor({ productId: null });
+
+    fillMinimalNewProductForm();
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(callOrder).toEqual(['create', 'image']);
+  });
+
+  it('si la creación falla, no sube ninguna imagen y el modal queda abierto', async () => {
+    let imageCalled = false;
+    server.use(
+      http.post('*/admin/products', () =>
+        HttpResponse.json({ message: 'no se pudo crear' }, { status: 400 }),
+      ),
+      http.post('*/admin/products/:id/image', () => {
+        imageCalled = true;
+        return HttpResponse.json({ imageUrl: '/x.webp', imageThumbUrl: '/x-thumb.webp' });
+      }),
+    );
+    const { onClose } = renderEditor({ productId: null });
+
+    fillMinimalNewProductForm();
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('no se pudo crear')).toBeInTheDocument();
+    expect(imageCalled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('si la imagen falla tras crear, el producto queda creado y se avisa', async () => {
+    // Review Focus 4: nunca se borra el producto recién creado por un fallo de imagen.
+    let productCreated = false;
+    server.use(
+      http.post('*/admin/products', () => {
+        productCreated = true;
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+      http.post('*/admin/products/new-product/image', () =>
+        HttpResponse.json({ message: 'no se pudo subir' }, { status: 500 }),
+      ),
+    );
+    const { onClose } = renderEditor({ productId: null });
+
+    fillMinimalNewProductForm();
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(productCreated).toBe(true);
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    expect(String(alertSpy.mock.calls[0]?.[0])).toMatch(/foto/i);
+  });
+
+  it('"Quitar" manda PATCH con imageUrl e imageThumbUrl en null', async () => {
+    let patchBody: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(buildDetail({ imageUrl: '/foto.webp', imageThumbUrl: '/foto-thumb.webp' }));
+    renderEditor();
+    await waitForLoaded();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Quitar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(patchBody).not.toBeNull());
+    expect((patchBody as ProductFormInput).imageUrl).toBeNull();
+    expect((patchBody as ProductFormInput).imageThumbUrl).toBeNull();
   });
 });

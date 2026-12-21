@@ -75,4 +75,13 @@ export interface ProductFormInput {
   allowsHalves: boolean;
   active: boolean;
   sizes: Array<{ sizeId: string; basePriceCents: number; active: boolean }>;
+  /**
+   * Sólo se manda al "Quitar" la foto (Task 9): no hay endpoint de borrado de
+   * imagen, así que vaciarla es un `PATCH /admin/products/:id` normal con
+   * estos dos campos en `null` — ver `UpdateProductInput` en
+   * `catalog.service.ts`, que ya los acepta. Nunca se setean al crear: la
+   * foto de un alta se sube después, vía `uploadProductImage`.
+   */
+  imageUrl?: string | null;
+  imageThumbUrl?: string | null;
 }
