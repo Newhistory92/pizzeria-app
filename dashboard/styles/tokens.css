@@ -133,13 +133,17 @@
   /*
    * Semánticos: misma familia de saturación/luminosidad que el acento (ni
    * pastel ni apagados) para que lean como un conjunto armónico, no colores
-   * sueltos — `--color-danger` en particular es un rojo confiado, no el
-   * salmón/rosado pálido que tenía antes.
+   * sueltos. `--color-danger` deja de ser cualquier variante de rojo/rosado/
+   * coral (pedido explícito: ese rango completo choca con el verde oliva de
+   * marca, que es justo lo opuesto en la rueda de color — por eso ningún
+   * tono de rojo que se probara iba a terminar leyéndose "armónico" acá) y
+   * pasa a un azul pizarra oscuro: mismo peso/seriedad para "Muy demorado"/
+   * "Cancelar", sin el choque de color.
    */
   --color-success: #1f7a44;
   --color-success-soft: #1f7a441a;
-  --color-danger: #c23b2e;
-  --color-danger-soft: #c23b2e1a;
+  --color-danger: #2f4a66;
+  --color-danger-soft: #2f4a661a;
   --color-warning: #96600c;
   --color-warning-soft: #96600c1a;
   --color-info: #2a5fad;
