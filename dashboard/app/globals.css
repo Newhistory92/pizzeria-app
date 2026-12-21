@@ -24,6 +24,18 @@ body {
   font-family: var(--font-family), var(--font-urbanist), sans-serif;
 }
 
+/*
+ * Tailwind v4 no mete `cursor: pointer` en el preflight de `<button>` (lo
+ * sacaron a propósito en v3.3+, mucha gente lo pedía) — sin esto, un botón
+ * nativo muestra el cursor de flecha normal en vez de mano, en cualquier
+ * pantalla de la app, con o sin clases propias. Se excluye `:disabled`
+ * porque esos ya llevan su propio `disabled:cursor-not-allowed` por
+ * componente (ver `order-actions.tsx`, p. ej.), que tiene que ganar.
+ */
+button:not(:disabled) {
+  cursor: pointer;
+}
+
 /* Capa de resplandor ambiente: fija, sin eventos, detrás del contenido */
 body::before {
   content: "";
