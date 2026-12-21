@@ -26,6 +26,7 @@ import {
   AdminIngredientDto,
   AdminModifierGroupDto,
   AdminModifierOptionDto,
+  AdminProductDetailDto,
   AdminProductDto,
   AdminProductListItem,
   AdminSizeDto,
@@ -153,6 +154,15 @@ export class CatalogAdminController {
     return this.catalogService.listProductsForAdmin({
       includeDeleted: includeDeleted === 'true',
     });
+  }
+
+  /**
+   * `GET /admin/products/:id` (sólo admin, sin override de `@Roles`): el
+   * detalle del producto con todos sus tamaños, incluidos los inactivos.
+   */
+  @Get('products/:id')
+  getProduct(@Param('id') id: string): Promise<AdminProductDetailDto> {
+    return this.catalogService.getProductForAdmin(id);
   }
 
   @Post('products')

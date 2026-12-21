@@ -170,6 +170,22 @@ export interface AdminProductListItem {
   activeSizeCount: number;
 }
 
+/**
+ * Tamaño de `GET /admin/products/:id`. A diferencia del catálogo público,
+ * `active` viaja explícito: el admin necesita ver un tamaño pausado para
+ * poder reactivarlo.
+ */
+export interface AdminProductSizeDto {
+  sizeId: string;
+  sizeName: string;
+  basePriceCents: number;
+  active: boolean;
+}
+
+export interface AdminProductDetailDto extends AdminProductDto {
+  sizes: AdminProductSizeDto[];
+}
+
 export interface CreateSizeInput {
   name: string;
   sortOrder?: number;
@@ -406,6 +422,43 @@ export class CatalogService {
         row.from_price_cents === null ? null : Number(row.from_price_cents),
       activeSizeCount: Number(row.active_size_count),
     }));
+  }
+
+  /**
+   * Detalle de `GET /admin/products/:id`: el producto con TODOS sus
+   * tamaños, incluidos los inactivos (`active: false`), que el catálogo
+   * público esconde. No filtra por `ps.active` a propósito.
+   */
+  async getProductForAdmin(id: string): Promise<AdminProductDetailDto> {
+    const product = await this.findProductRow(id);
+    if (!product) {
+      throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+
+    const sizeRows: Array<{
+      size_id: string;
+      size_name: string;
+      base_price_cents: number;
+      active: boolean;
+    }> = await this.dataSource.query(
+      `select s.id as size_id, s.name as size_name,
+              ps.base_price_cents, ps.active
+       from product_sizes ps
+       join sizes s on s.id = ps.size_id
+       where ps.product_id = $1
+       order by s.sort_order asc`,
+      [id],
+    );
+
+    return {
+      ...product,
+      sizes: sizeRows.map((row) => ({
+        sizeId: row.size_id,
+        sizeName: row.size_name,
+        basePriceCents: Number(row.base_price_cents),
+        active: row.active,
+      })),
+    };
   }
 
   /**
