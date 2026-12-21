@@ -18,15 +18,19 @@ const CANCELLABLE_STATUSES: ReadonlySet<OrderStatus> = new Set([
 type ConfirmKind = 'reject' | 'cancel' | null;
 
 const BUTTON_BASE =
-  'rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
+  'rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 // `--color-accent-text` (no `--color-text-primary`): el texto de un botón
 // sólido de acento tiene que leerse sobre `--color-accent`, no sobre el
 // fondo de la pantalla — en el tema claro de cocina (`theme-ops-light`) el
 // acento es oscuro para servir de TEXTO en `OrderStatusChip`, así que
 // `--color-text-primary` (casi negro ahí) quedaría ilegible encima.
-const BUTTON_PRIMARY = `${BUTTON_BASE} bg-[color:var(--color-accent)] text-[color:var(--color-accent-text)] hover:bg-[color:var(--color-accent-hover)]`;
-const BUTTON_SECONDARY = `${BUTTON_BASE} bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
-const BUTTON_DANGER = `${BUTTON_BASE} bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`;
+const BUTTON_PRIMARY = `${BUTTON_BASE} border-[color:var(--color-accent-hover)] bg-[color:var(--color-accent)] text-[color:var(--color-accent-text)] hover:bg-[color:var(--color-accent-hover)]`;
+// Antes sin `border` y con `--color-card-overlay-soft` (8% negro sobre
+// blanco): un botón prácticamente invisible, que no se leía como botón.
+// `border-glass-strong` le da un contorno real sin meterle un color
+// semántico que no le corresponde (es la acción "neutra": Rechazar/Volver).
+const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
+const BUTTON_DANGER = `${BUTTON_BASE} border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`;
 
 interface OrderActionsProps {
   order: OrderDto;

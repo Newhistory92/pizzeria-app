@@ -167,8 +167,12 @@
      componente que usa `backdrop-blur-[var(--blur-chrome)]` necesita tocarse,
      el blur de 0px lo apaga en este alcance. */
   --blur-chrome: 0px;
-  --border-glass: #e4e6dd;
-  --border-glass-strong: #c3c8b7;
+  /* Antes #e4e6dd — casi del mismo tono que `--surface-sunken` (#f3f4ee),
+     así que el contorno de una tarjeta "ok" se perdía contra el fondo de su
+     propia columna. Este se nota de verdad sin gritar: sigue siendo un gris
+     neutro, no un color semántico. */
+  --border-glass: #c7ccb9;
+  --border-glass-strong: #a3a98f;
   --shadow-raised: 0 6px 16px -10px #00000026;
   --shadow-floating: 0 20px 44px -18px #00000030;
 }
