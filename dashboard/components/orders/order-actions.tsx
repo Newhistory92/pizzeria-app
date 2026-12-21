@@ -19,7 +19,12 @@ type ConfirmKind = 'reject' | 'cancel' | null;
 
 const BUTTON_BASE =
   'rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
-const BUTTON_PRIMARY = `${BUTTON_BASE} bg-[color:var(--color-accent)] text-[color:var(--color-text-primary)] hover:bg-[color:var(--color-accent-hover)]`;
+// `--color-accent-text` (no `--color-text-primary`): el texto de un botón
+// sólido de acento tiene que leerse sobre `--color-accent`, no sobre el
+// fondo de la pantalla — en el tema claro de cocina (`theme-ops-light`) el
+// acento es oscuro para servir de TEXTO en `OrderStatusChip`, así que
+// `--color-text-primary` (casi negro ahí) quedaría ilegible encima.
+const BUTTON_PRIMARY = `${BUTTON_BASE} bg-[color:var(--color-accent)] text-[color:var(--color-accent-text)] hover:bg-[color:var(--color-accent-hover)]`;
 const BUTTON_SECONDARY = `${BUTTON_BASE} bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
 const BUTTON_DANGER = `${BUTTON_BASE} bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`;
 

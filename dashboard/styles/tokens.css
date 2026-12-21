@@ -95,3 +95,64 @@
   --glow-ambient: radial-gradient(60% 40% at 50% 0%, #7f9a3f1f, transparent 70%);
   --layout-shell-inset: 14px;
 }
+
+/*
+ * Tema claro de "piso" — para pantallas que el personal mira rápido mientras
+ * trabaja con las manos ocupadas (cocina, y a futuro stock): fondo blanco,
+ * texto casi negro, sin vidrio ni resplandor ambiente. Se aplica con la
+ * clase `.theme-ops-light` en el contenedor raíz opaco de esa pantalla —
+ * nunca en `:root` ni en `<body>`, así que el resto del dashboard (pedidos,
+ * admin) sigue con el tema oscuro de vidrio sin tocarlo. Todo componente que
+ * ya consume estos tokens por variable CSS (tarjetas, columnas, diálogos,
+ * chips de estado) hereda el look claro automáticamente, sin cambiar su
+ * propio código — con dos excepciones puntuales documentadas donde un botón
+ * sólido de acento tenía el color de texto fijo al revés (ver
+ * `order-actions.tsx` y `assign-rider-dialog.tsx`).
+ */
+.theme-ops-light {
+  --color-bg: #ffffff;
+  --color-card: #ffffff;
+  --color-card-overlay-soft: #00000008;
+  --color-card-overlay-strong: #00000012;
+
+  /* Acento: oscuro a propósito — `OrderStatusChip` lo usa como TEXTO sobre
+     `--color-accent-soft` (ver order-status-chip.tsx), así que tiene que
+     leerse bien sobre un fondo casi blanco, no sólo sobre un botón sólido. */
+  --color-accent: #45591f;
+  --color-accent-hover: #374611;
+  --color-accent-text: #f4f7ec;
+  --color-accent-soft: #45591f1f;
+
+  --color-success: #1f7a44;
+  --color-success-soft: #1f7a441a;
+  --color-danger: #b83c33;
+  --color-danger-soft: #b83c331a;
+  --color-warning: #9a6611;
+  --color-warning-soft: #9a66111f;
+  --color-info: #2a5fad;
+  --color-info-soft: #2a5fad1a;
+
+  --color-series-1: #54692a;
+  --color-series-2: #c9872b;
+  --color-series-3: #2f6fb0;
+
+  --color-text-primary: #171a12;
+  --color-text-secondary: #474d3f;
+  --color-text-muted: #767d6c;
+
+  --color-line: #e4e6dd;
+  --color-line-strong: #cdd1c2;
+
+  --surface-chrome: #ffffff;
+  --surface-raised: #ffffff;
+  --surface-sunken: #f3f4ee;
+  --surface-scrim: #14160fa3;
+  /* Sin vidrio acá: "simple, armónico, para mirar rápido" — ningún
+     componente que usa `backdrop-blur-[var(--blur-chrome)]` necesita tocarse,
+     el blur de 0px lo apaga en este alcance. */
+  --blur-chrome: 0px;
+  --border-glass: #e4e6dd;
+  --border-glass-strong: #c3c8b7;
+  --shadow-raised: 0 6px 16px -10px #00000026;
+  --shadow-floating: 0 20px 44px -18px #00000030;
+}
