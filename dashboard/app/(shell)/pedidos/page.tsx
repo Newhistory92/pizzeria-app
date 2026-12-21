@@ -49,7 +49,13 @@ export default function PedidosPage() {
   }
 
   return (
-    <div className="flex flex-col">
+    // `theme-ops-light` (mismo token set que `/cocina`, ver tokens.css): "Operación"
+    // (Pedidos, Productos, Stock) es la sección clara del dashboard — el resto
+    // (Sidebar/Topbar del shell, Negocio, Sistema) sigue con el vidrio oscuro sin
+    // tocar. `min-h-full` + `bg-[color:var(--color-bg)]` opacos porque esta página
+    // vive dentro de `<main>` del shell, que no tiene fondo propio: sin esto, el
+    // degradado oscuro del body se vería detrás/alrededor del contenido claro.
+    <div className="theme-ops-light flex min-h-full flex-col bg-[color:var(--color-bg)]">
       <div role="tablist" aria-label="Secciones de Pedidos" className="flex gap-2 border-b border-[color:var(--color-line)] px-4 pt-3">
         <button
           type="button"
