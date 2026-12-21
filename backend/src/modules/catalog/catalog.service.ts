@@ -202,6 +202,13 @@ export interface AdminSizeDto {
   sortOrder: number;
 }
 
+export interface AdminCategoryDto {
+  id: string;
+  name: string;
+  sortOrder: number;
+  active: boolean;
+}
+
 export interface CreateCrustInput {
   name: string;
 }
@@ -992,6 +999,47 @@ export class CatalogService {
   }
 
   // --- Sizes ---------------------------------------------------------
+
+  /**
+   * `GET /admin/categories`: TODAS las categorías, incluidas las inactivas,
+   * para los selectores del editor de productos. Sin filtro de `active`.
+   */
+  async listCategoriesForAdmin(): Promise<AdminCategoryDto[]> {
+    const rows: Array<{
+      id: string;
+      name: string;
+      sort_order: number;
+      active: boolean;
+    }> = await this.dataSource.query(
+      `select id, name, sort_order, active
+       from categories
+       order by sort_order asc, name asc`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      sortOrder: Number(row.sort_order),
+      active: row.active,
+    }));
+  }
+
+  /**
+   * `GET /admin/sizes`: TODOS los tamaños, para los selectores del editor
+   * de productos. Sin filtro de ningún tipo.
+   */
+  async listSizesForAdmin(): Promise<AdminSizeDto[]> {
+    const rows: Array<{ id: string; name: string; sort_order: number }> =
+      await this.dataSource.query(
+        `select id, name, sort_order
+         from sizes
+         order by sort_order asc, name asc`,
+      );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      sortOrder: Number(row.sort_order),
+    }));
+  }
 
   async createSize(input: CreateSizeInput): Promise<AdminSizeDto> {
     const [row] = await this.dataSource.query(

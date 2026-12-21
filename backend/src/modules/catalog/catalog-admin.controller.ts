@@ -22,6 +22,7 @@ import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
 import {
+  AdminCategoryDto,
   AdminCrustDto,
   AdminIngredientDto,
   AdminModifierGroupDto,
@@ -255,6 +256,18 @@ export class CatalogAdminController {
   ): Promise<{ ok: true }> {
     await this.catalogService.setProductAvailability(id, body.active);
     return { ok: true };
+  }
+
+  // --- Categories / sizes (lectura para los selectores del editor) -----
+
+  @Get('categories')
+  listCategories(): Promise<AdminCategoryDto[]> {
+    return this.catalogService.listCategoriesForAdmin();
+  }
+
+  @Get('sizes')
+  listSizes(): Promise<AdminSizeDto[]> {
+    return this.catalogService.listSizesForAdmin();
   }
 
   // --- Sizes -----------------------------------------------------------

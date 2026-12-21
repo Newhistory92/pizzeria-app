@@ -236,4 +236,88 @@ describe('GET /admin/products/:id (e2e)', () => {
       .set(auth(staffToken))
       .expect(403);
   });
+
+  describe('GET /admin/categories y GET /admin/sizes (Task 3)', () => {
+    const seedCategoryRow = async (
+      name: string,
+      sortOrder: number,
+      active: boolean,
+    ): Promise<void> => {
+      const [row] = await dataSource.query(
+        `insert into categories (name, sort_order, active)
+         values ($1, $2, $3) returning id`,
+        [name, sortOrder, active],
+      );
+      seededCategoryIds.push(row.id);
+    };
+
+    it('lista todas las categorías, incluidas las inactivas, por sort_order', async () => {
+      const suffix = Math.random().toString(36).slice(2, 10);
+      await seedCategoryRow(`Cat tardia read ${suffix}`, 900, true);
+      await seedCategoryRow(`Cat pausada read ${suffix}`, 800, false);
+      await seedCategoryRow(`Cat temprana read ${suffix}`, 700, true);
+
+      const res = await request(server)
+        .get('/admin/categories')
+        .set(auth(adminToken));
+
+      expect(res.status).toBe(200);
+      const mine = res.body.filter((c: any) => c.name.endsWith(suffix));
+      expect(mine.map((c: any) => c.name)).toEqual([
+        `Cat temprana read ${suffix}`,
+        `Cat pausada read ${suffix}`,
+        `Cat tardia read ${suffix}`,
+      ]);
+      const pausada = mine.find((c: any) => c.name.startsWith('Cat pausada'));
+      expect(pausada).toEqual({
+        id: expect.any(String),
+        name: `Cat pausada read ${suffix}`,
+        sortOrder: 800,
+        active: false,
+      });
+      const sortOrders = res.body.map((c: any) => c.sortOrder);
+      expect([...sortOrders].sort((a: number, b: number) => a - b)).toEqual(
+        sortOrders,
+      );
+    });
+
+    it('lista todos los tamaños por sort_order', async () => {
+      const suffix = Math.random().toString(36).slice(2, 10);
+      await seedSize(`Familiar sizes read ${suffix}`, 3000);
+      await seedSize(`Chica sizes read ${suffix}`, 3001);
+      await seedSize(`Mediana sizes read ${suffix}`, 3002);
+
+      const res = await request(server)
+        .get('/admin/sizes')
+        .set(auth(adminToken));
+
+      expect(res.status).toBe(200);
+      const mine = res.body.filter((s: any) => s.name.endsWith(suffix));
+      expect(mine.map((s: any) => s.name)).toEqual([
+        `Familiar sizes read ${suffix}`,
+        `Chica sizes read ${suffix}`,
+        `Mediana sizes read ${suffix}`,
+      ]);
+      expect(mine[0]).toEqual({
+        id: expect.any(String),
+        name: `Familiar sizes read ${suffix}`,
+        sortOrder: 3000,
+      });
+      const sortOrders = res.body.map((s: any) => s.sortOrder);
+      expect([...sortOrders].sort((a: number, b: number) => a - b)).toEqual(
+        sortOrders,
+      );
+    });
+
+    it('403 para staff en categorías y tamaños', async () => {
+      await request(server)
+        .get('/admin/categories')
+        .set(auth(staffToken))
+        .expect(403);
+      await request(server)
+        .get('/admin/sizes')
+        .set(auth(staffToken))
+        .expect(403);
+    });
+  });
 });
