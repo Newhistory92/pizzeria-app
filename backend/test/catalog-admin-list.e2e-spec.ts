@@ -238,4 +238,31 @@ describe('GET /admin/products (e2e)', () => {
       500000,
     );
   });
+
+  it('devuelve activeSizeCount con la cantidad de tamaños activos con precio', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const tresTamanos = await seedProduct({
+      name: 'Tres tamaños',
+      sizes: [
+        { name: `Chica count ${suffix}`, basePriceCents: 500000 },
+        { name: `Mediana count ${suffix}`, basePriceCents: 700000 },
+        { name: `Familiar inactiva count ${suffix}`, basePriceCents: 900000, active: false },
+      ],
+    });
+    const unTamano = await seedProduct({
+      name: 'Un tamaño',
+      sizes: [{ name: `Unica count ${suffix}`, basePriceCents: 300000 }],
+    });
+    const sinTamanos = await seedProduct({ name: 'Sin tamaños' });
+
+    const res = await request(server)
+      .get('/admin/products')
+      .set(auth(adminToken));
+
+    const byId = (id: string): any => res.body.find((p: any) => p.id === id);
+    expect(byId(tresTamanos.id).activeSizeCount).toBe(2);
+    expect(byId(unTamano.id).activeSizeCount).toBe(1);
+    expect(byId(sinTamanos.id).activeSizeCount).toBe(0);
+    expect(byId(sinTamanos.id).fromPriceCents).toBeNull();
+  });
 });

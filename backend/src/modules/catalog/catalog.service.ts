@@ -167,6 +167,7 @@ export interface AdminProductListItem {
   active: boolean;
   deletedAt: string | null;
   fromPriceCents: number | null;
+  activeSizeCount: number;
 }
 
 export interface CreateSizeInput {
@@ -364,6 +365,7 @@ export class CatalogService {
       active: boolean;
       deleted_at: Date | null;
       from_price_cents: string | null;
+      active_size_count: string;
     }> = await this.dataSource.query(
       `
       select
@@ -374,11 +376,14 @@ export class CatalogService {
         p.image_thumb_url,
         p.active,
         p.deleted_at,
-        prices.from_price_cents
+        prices.from_price_cents,
+        coalesce(prices.active_size_count, 0) as active_size_count
       from products p
       join categories c on c.id = p.category_id
       left join (
-        select product_id, min(base_price_cents) as from_price_cents
+        select product_id,
+          min(base_price_cents) as from_price_cents,
+          count(*) as active_size_count
         from product_sizes
         where active = true
         group by product_id
@@ -399,6 +404,7 @@ export class CatalogService {
       deletedAt: row.deleted_at ? row.deleted_at.toISOString() : null,
       fromPriceCents:
         row.from_price_cents === null ? null : Number(row.from_price_cents),
+      activeSizeCount: Number(row.active_size_count),
     }));
   }
 
