@@ -9,7 +9,7 @@
  * @vitest-environment node
  */
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import {
   createProduct,
@@ -28,8 +28,17 @@ import type { ProductDetail, ProductFormInput, ProductListItem } from './types';
 // `/admin/products` se resuelve contra `window.location`; acá, sin DOM, el
 // `fetch` nativo de Node la rechaza por no ser absoluta. `apiFetch` antepone
 // `NEXT_PUBLIC_API_URL` recién al llamarlo, así que alcanza con darle un host
-// explícito acá antes de que corra el primer test.
-process.env.NEXT_PUBLIC_API_URL = 'http://localhost';
+// explícito acá antes de que corra el primer test. `vi.stubEnv` (en vez de
+// asignar `process.env` directo) + `vi.unstubAllEnvs()` en `afterAll` es la
+// forma autolimpiante de Vitest para esto: Vitest no garantiza aislar
+// `process.env` entre archivos que comparten worker/fork (a diferencia del
+// registro de módulos, que sí se resetea con `isolate: true`), así que una
+// asignación directa sin deshacer podría filtrarse a otro archivo de test
+// del mismo worker.
+vi.stubEnv('NEXT_PUBLIC_API_URL', 'http://localhost');
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
 
 const TOKEN = 't0k3n';
 
