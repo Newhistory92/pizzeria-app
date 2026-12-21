@@ -43,6 +43,30 @@ type PedidosTab = 'tablero' | 'historial';
 export default function PedidosPage() {
   const session = useGateSession();
   const [tab, setTab] = useState<PedidosTab>('tablero');
+  // Pantalla completa (brief del usuario: "quiero poner ese tablero en
+  // pantalla completa y no puedo"): `/pedidos` vive dentro del shell
+  // (Sidebar + Topbar + el inset del layout), así que ni el F11 del
+  // navegador logra que el tablero ocupe todo el viewport — ese chrome
+  // sigue ahí adentro. Esto no pide el Fullscreen API del navegador (no
+  // hace falta pedirle permiso a nada): un overlay `fixed inset-0` por
+  // encima de TODO (Sidebar/Topbar incluidos) alcanza para que se sienta
+  // igual de "pantalla completa" que `/cocina`, sin desmontar el shell —
+  // `Sidebar`/`Topbar` siguen montados detrás, así que volver atrás no
+  // pierde ningún estado de sesión.
+  const [fullscreen, setFullscreen] = useState(false);
+
+  useEffect(() => {
+    if (!fullscreen) {
+      return;
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setFullscreen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [fullscreen]);
 
   if (!session) {
     return null;
@@ -52,36 +76,58 @@ export default function PedidosPage() {
     // `theme-ops-light` (mismo token set que `/cocina`, ver tokens.css): "Operación"
     // (Pedidos, Productos, Stock) es la sección clara del dashboard — el resto
     // (Sidebar/Topbar del shell, Negocio, Sistema) sigue con el vidrio oscuro sin
-    // tocar. `min-h-full` + `bg-[color:var(--color-bg)]` opacos porque esta página
-    // vive dentro de `<main>` del shell, que no tiene fondo propio: sin esto, el
-    // degradado oscuro del body se vería detrás/alrededor del contenido claro.
-    <div className="theme-ops-light flex min-h-full flex-col bg-[color:var(--color-bg)]">
-      <div role="tablist" aria-label="Secciones de Pedidos" className="flex gap-2 border-b border-[color:var(--color-line)] px-4 pt-3">
+    // tocar. `bg-[color:var(--color-bg)]` opaco porque esta página vive dentro de
+    // `<main>` del shell, que no tiene fondo propio: sin esto, el degradado oscuro
+    // del body se vería detrás/alrededor del contenido claro. En pantalla completa
+    // pasa de `min-h-full` (ocupa el espacio que el shell le deja) a `fixed inset-0
+    // z-50` (tapa el viewport entero, shell incluido).
+    <div
+      className={
+        fullscreen
+          ? 'theme-ops-light fixed inset-0 z-50 flex flex-col overflow-y-auto bg-[color:var(--color-bg)]'
+          : 'theme-ops-light flex min-h-full flex-col bg-[color:var(--color-bg)]'
+      }
+    >
+      <div
+        role="tablist"
+        aria-label="Secciones de Pedidos"
+        className="flex items-center justify-between gap-2 border-b border-[color:var(--color-line)] px-4 pt-3"
+      >
+        <div className="flex gap-2">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'tablero'}
+            onClick={() => setTab('tablero')}
+            className={`rounded-t-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold ${
+              tab === 'tablero'
+                ? 'text-[color:var(--color-text-primary)]'
+                : 'text-[color:var(--color-text-muted)]'
+            }`}
+          >
+            Tablero
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'historial'}
+            onClick={() => setTab('historial')}
+            className={`rounded-t-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold ${
+              tab === 'historial'
+                ? 'text-[color:var(--color-text-primary)]'
+                : 'text-[color:var(--color-text-muted)]'
+            }`}
+          >
+            Historial
+          </button>
+        </div>
+
         <button
           type="button"
-          role="tab"
-          aria-selected={tab === 'tablero'}
-          onClick={() => setTab('tablero')}
-          className={`rounded-t-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold ${
-            tab === 'tablero'
-              ? 'text-[color:var(--color-text-primary)]'
-              : 'text-[color:var(--color-text-muted)]'
-          }`}
+          onClick={() => setFullscreen((current) => !current)}
+          className="mb-2 rounded-[var(--radius-sm)] bg-[color:var(--color-card-overlay-soft)] px-3 py-1.5 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
         >
-          Tablero
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'historial'}
-          onClick={() => setTab('historial')}
-          className={`rounded-t-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold ${
-            tab === 'historial'
-              ? 'text-[color:var(--color-text-primary)]'
-              : 'text-[color:var(--color-text-muted)]'
-          }`}
-        >
-          Historial
+          {fullscreen ? 'Salir de pantalla completa' : 'Pantalla completa'}
         </button>
       </div>
 

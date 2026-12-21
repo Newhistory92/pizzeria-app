@@ -115,20 +115,33 @@
   --color-card-overlay-soft: #00000008;
   --color-card-overlay-strong: #00000012;
 
-  /* Acento: oscuro a propósito — `OrderStatusChip` lo usa como TEXTO sobre
-     `--color-accent-soft` (ver order-status-chip.tsx), así que tiene que
-     leerse bien sobre un fondo casi blanco, no sólo sobre un botón sólido. */
-  --color-accent: #45591f;
-  --color-accent-hover: #374611;
+  /*
+   * Acento: el mismo verde oliva de marca que usa el resto del dashboard
+   * (`--color-accent` del tema oscuro, `:root` más arriba) — reusado tal
+   * cual, no un tono nuevo, para que esta pantalla se sienta parte del
+   * mismo sistema. Tiene que leerse bien tanto como TEXTO sobre
+   * `--color-accent-soft` (`OrderStatusChip`, ver order-status-chip.tsx)
+   * como de fondo sólido en un botón — por eso el hover es más oscuro (el
+   * tono que antes era la base) en vez de más claro: en un fondo blanco,
+   * oscurecer es lo que lee como "presionado".
+   */
+  --color-accent: #54692a;
+  --color-accent-hover: #45591f;
   --color-accent-text: #f4f7ec;
-  --color-accent-soft: #45591f1f;
+  --color-accent-soft: #54692a1a;
 
+  /*
+   * Semánticos: misma familia de saturación/luminosidad que el acento (ni
+   * pastel ni apagados) para que lean como un conjunto armónico, no colores
+   * sueltos — `--color-danger` en particular es un rojo confiado, no el
+   * salmón/rosado pálido que tenía antes.
+   */
   --color-success: #1f7a44;
   --color-success-soft: #1f7a441a;
-  --color-danger: #b83c33;
-  --color-danger-soft: #b83c331a;
-  --color-warning: #9a6611;
-  --color-warning-soft: #9a66111f;
+  --color-danger: #c23b2e;
+  --color-danger-soft: #c23b2e1a;
+  --color-warning: #96600c;
+  --color-warning-soft: #96600c1a;
   --color-info: #2a5fad;
   --color-info-soft: #2a5fad1a;
 
@@ -138,7 +151,10 @@
 
   --color-text-primary: #171a12;
   --color-text-secondary: #474d3f;
-  --color-text-muted: #767d6c;
+  /* Antes #767d6c (~4.3:1 sobre blanco, al borde de AA y apenas legible en
+     textos chicos como la antigüedad del pedido) — este oscurece a ~6.4:1
+     sin dejar de leerse como "apagado" frente a secondary/primary. */
+  --color-text-muted: #5a6150;
 
   --color-line: #e4e6dd;
   --color-line-strong: #cdd1c2;
