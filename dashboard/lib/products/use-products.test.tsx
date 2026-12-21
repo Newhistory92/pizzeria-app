@@ -201,4 +201,124 @@ describe('useProducts', () => {
     // El error de B sigue ahí: terminar A no lo tocó.
     expect(result.current.toggleErrors.get(itemB.id)).toBe(failMessage);
   });
+
+  /**
+   * Review Task 5 (Important 1): un segundo `toggleAvailability` para el
+   * MISMO id mientras el primero sigue en vuelo (doble click, llamado
+   * repetido) no debe disparar una segunda mutación — si lo hiciera, su
+   * `onMutate` capturaría `previousActive` DESPUÉS de que el parche
+   * optimista del primero ya aterrizó, y un eventual `onError` del primero
+   * revertiría pisando el valor todavía en vuelo del segundo.
+   */
+  it('ignora un segundo toggle sobre el mismo id mientras el primero sigue en vuelo', async () => {
+    const item = buildItem({ active: true });
+    mockListResponse([item]);
+
+    let resolvePatch: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      resolvePatch = resolve;
+    });
+    let patchCalls = 0;
+    server.use(
+      http.patch('*/admin/products/:id/availability', async () => {
+        patchCalls += 1;
+        await pending;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    const { result } = renderWithClient(TOKEN);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    act(() => {
+      result.current.toggleAvailability(item.id, false);
+    });
+    await waitFor(() => expect(result.current.pendingIds.has(item.id)).toBe(true));
+
+    // Doble click: un segundo llamado para el MISMO id mientras el primero
+    // sigue en vuelo. No debería disparar un segundo PATCH.
+    act(() => {
+      result.current.toggleAvailability(item.id, false);
+    });
+    act(() => {
+      result.current.toggleAvailability(item.id, true);
+    });
+
+    expect(patchCalls).toBe(1);
+    // Sigue habiendo una sola entrada en vuelo para este id (no dos
+    // mutaciones superpuestas).
+    expect(result.current.pendingIds.size).toBe(1);
+
+    resolvePatch();
+    await waitFor(() => expect(result.current.pendingIds.has(item.id)).toBe(false));
+
+    expect(patchCalls).toBe(1);
+    expect(result.current.products.find((p) => p.id === item.id)?.active).toBe(false);
+    expect(result.current.toggleErrors.size).toBe(0);
+  });
+
+  /**
+   * Review Task 5 (Important 2): `cancelQueries` en `onMutate` sólo cancela
+   * los fetches que YA estaban en vuelo en ese instante — no bloquea un
+   * refetch que arranque DESPUÉS (acá, simulado con
+   * `queryClient.refetchQueries` directo) mientras el toggle sigue
+   * pendiente. Si ese refetch resuelve con el estado pre-mutación del
+   * servidor ANTES que el PATCH, pisa el `active` optimista en la caché;
+   * `onSuccess` tiene que volver a aplicar el valor confirmado sobre lo que
+   * haya en la caché en ese momento.
+   */
+  it('reafirma el valor confirmado si un refetch lo pisa mientras el toggle sigue en vuelo', async () => {
+    const item = buildItem({ active: true });
+    mockListResponse([item]);
+
+    let resolvePatch: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      resolvePatch = resolve;
+    });
+    server.use(
+      http.patch('*/admin/products/:id/availability', async () => {
+        await pending;
+        return HttpResponse.json({ ok: true });
+      }),
+      // El GET sigue devolviendo el estado PRE-mutación (como lo vería un
+      // refetch que ganó la carrera contra el PATCH, sin enterarse todavía
+      // del cambio).
+      http.get('*/admin/products', () => HttpResponse.json([item])),
+    );
+
+    const { result, queryClient } = renderWithClient(TOKEN);
+    await waitFor(() => expect(result.current.isLoading).toBe(false));
+
+    act(() => {
+      result.current.toggleAvailability(item.id, false);
+    });
+    await waitFor(() => expect(result.current.pendingIds.has(item.id)).toBe(true));
+    expect(queryClient.getQueryData<ProductListItem[]>(PRODUCTS_QUERY_KEY)?.[0]?.active).toBe(
+      false,
+    );
+
+    // Un refetch ajeno (refocus, reconexión, invalidate de otra pantalla)
+    // resuelve MIENTRAS el toggle sigue en vuelo, y pisa la caché con el
+    // estado pre-mutación del servidor.
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: PRODUCTS_QUERY_KEY });
+    });
+    expect(queryClient.getQueryData<ProductListItem[]>(PRODUCTS_QUERY_KEY)?.[0]?.active).toBe(
+      true,
+    );
+    // El toggle original sigue en vuelo — el refetch no lo tocó.
+    expect(result.current.pendingIds.has(item.id)).toBe(true);
+
+    // El PATCH confirma éxito recién ahora.
+    resolvePatch();
+    await waitFor(() => expect(result.current.pendingIds.has(item.id)).toBe(false));
+
+    // El valor confirmado por el PATCH se reafirma sobre la caché, pese a
+    // que el refetch la había dejado en el valor viejo mientras tanto.
+    expect(queryClient.getQueryData<ProductListItem[]>(PRODUCTS_QUERY_KEY)?.[0]?.active).toBe(
+      false,
+    );
+    expect(result.current.products.find((p) => p.id === item.id)?.active).toBe(false);
+    expect(result.current.toggleErrors.size).toBe(0);
+  });
 });

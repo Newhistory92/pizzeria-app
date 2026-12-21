@@ -104,6 +104,37 @@ export function useProducts(token: string): UseProductsResult {
         return next;
       });
     },
+    // Revisión Task 5 (Important 2): `cancelQueries` en `onMutate` sólo
+    // cancela los fetches que YA estaban en vuelo en ese instante — no
+    // bloquea un refetch que arranque DESPUÉS (refocus de ventana,
+    // reconexión, un `invalidateQueries` de otra parte de la app) mientras
+    // este toggle sigue pendiente. Si ese refetch resuelve antes que el
+    // PATCH, pisa la lista cacheada entera con el estado pre-mutación del
+    // servidor — incluido el campo `active` que este toggle ya había
+    // confirmado. Por eso, al confirmar éxito, se vuelve a aplicar acá el
+    // `active` que el PATCH efectivamente confirmó sobre el estado de
+    // caché que exista EN ESE MOMENTO (no sobre un snapshot viejo): si nada
+    // pisó la lista mientras tanto esto es un no-op (ya estaba en ese
+    // valor por el optimismo de `onMutate`), y si algo sí la pisó, la
+    // vuelve a corregir.
+    // Revisión Task 5 (Important 2): `cancelQueries` en `onMutate` sólo
+    // cancela los fetches que YA estaban en vuelo en ese instante — no
+    // bloquea un refetch que arranque DESPUÉS (refocus de ventana,
+    // reconexión, un `invalidateQueries` de otra parte de la app) mientras
+    // este toggle sigue pendiente. Si ese refetch resuelve antes que el
+    // PATCH, pisa la lista cacheada entera con el estado pre-mutación del
+    // servidor — incluido el campo `active` que este toggle ya había
+    // confirmado. Por eso, al confirmar éxito, se vuelve a aplicar acá el
+    // `active` que el PATCH efectivamente confirmó sobre el estado de
+    // caché que exista EN ESE MOMENTO (no sobre un snapshot viejo): si nada
+    // pisó la lista mientras tanto esto es un no-op (ya estaba en ese
+    // valor por el optimismo de `onMutate`), y si algo sí la pisó, la
+    // vuelve a corregir.
+    onSuccess: (_data, { id, active }) => {
+      queryClient.setQueryData<ProductListItem[]>(PRODUCTS_QUERY_KEY, (list) =>
+        (list ?? []).map((product) => (product.id === id ? { ...product, active } : product)),
+      );
+    },
     onSettled: (_data, _error, { id }) => {
       setPendingIds((prev) => {
         if (!prev.has(id)) {
@@ -118,9 +149,23 @@ export function useProducts(token: string): UseProductsResult {
 
   const toggleAvailability = useCallback(
     (id: string, active: boolean) => {
+      // Revisión Task 5 (Important 1): sin este guard, un segundo llamado
+      // para el MISMO id mientras el primero sigue en vuelo (doble click,
+      // llamado repetido) dispara una segunda mutación cuyo `onMutate` lee
+      // `previousActive` del caché DESPUÉS de que el parche optimista del
+      // primero ya aterrizó — captura el valor post-parche del primero, no
+      // el original real. Si el primero falla después, su `onError`
+      // revierte con el valor que capturó ANTES de su propio parche,
+      // pisando el valor todavía en vuelo del segundo. Mismo principio que
+      // `use-order-drag.ts` (`sharedAction.isPending(orderId)` antes de
+      // disparar una acción nueva): mientras este id siga en `pendingIds`,
+      // un nuevo toggle sobre ESE id se descarta sin más.
+      if (pendingIds.has(id)) {
+        return;
+      }
       mutation.mutate({ id, active });
     },
-    [mutation],
+    [mutation, pendingIds],
   );
 
   return {
