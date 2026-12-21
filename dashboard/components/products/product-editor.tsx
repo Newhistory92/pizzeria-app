@@ -17,21 +17,32 @@ import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
 
 /**
  * Mensaje de un fallo de imagen tras un guardado de datos exitoso (Task 9).
- * Se muestra con `window.alert` a propósito: el modal ya se cerró para ese
- * momento (el guardado de datos SÍ salió bien), así que no hay dónde pintar
- * un `role="alert"` dentro de este componente — no existe todavía ningún
- * sistema de toasts global en el dashboard para engancharse en su lugar.
+ * Revisión: NO se muestra con `window.alert` — bloquea el hilo principal y
+ * rompe con el estilo visual del resto de los errores de este componente
+ * (`saveError`/`generalError`/`deleteError`, todos `role="alert"` con los
+ * tokens del sistema de diseño). En vez de eso viaja como segundo argumento
+ * de `onClose`, para que la pantalla que monta este editor (Task 10) pueda
+ * guardarlo en su propio estado y pintar ese mismo patrón `role="alert"`
+ * apenas el modal se cierra — este componente ya no sabe nada de CÓMO se
+ * muestra, sólo que nunca se pierde en silencio.
  */
 const PHOTO_UPLOAD_ERROR_MESSAGE =
   'Se guardaron los datos del producto, pero no se pudo subir la foto. Podés reintentar editando el producto.';
 
-interface ProductEditorProps {
+export interface ProductEditorProps {
   token: string;
   /** null = alta */
   productId: string | null;
   categories: CategoryOption[];
   sizes: SizeOption[];
-  onClose(): void;
+  /**
+   * `photoUploadError` sólo viene seteado cuando el guardado de datos salió
+   * bien pero la subida de la imagen después falló (Task 9) — nunca ante un
+   * cierre normal (Cancelar/Cerrar/guardado sin foto) ni ante un fallo del
+   * propio `POST`/`PATCH` de datos (ese es `saveError`, que mantiene el modal
+   * abierto y nunca llega a `onClose`).
+   */
+  onClose(photoUploadError?: string): void;
 }
 
 interface SizeRowState {
@@ -231,25 +242,31 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       return { id: productId };
     },
     onSuccess: async ({ id }, { photoFile: fileToUpload }) => {
-      // La lista se invalida siempre que el guardado de datos salió bien,
-      // suba o no la foto después — el producto (con o sin foto nueva) ya
-      // existe/cambió y la grilla tiene que reflejarlo.
-      queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
-
+      // Revisión (Important 1): la invalidación se mueve a DESPUÉS de que el
+      // intento de subida resuelva (éxito o fallo), nunca antes. Invalidar
+      // acá arriba disparaba un refetch de la lista que, al ser un GET
+      // liviano, casi siempre le ganaba a la subida de imagen (un POST más
+      // pesado, todavía en vuelo) — la grilla se refrescaba SIN la foto
+      // nueva, justo el momento en que el guardado en dos pasos debería
+      // volverse visible.
       if (fileToUpload) {
         try {
           await uploadProductImage(token, id, fileToUpload);
         } catch {
           // Fallo de imagen tras un guardado de datos exitoso: el producto
-          // NUNCA se borra ni se deshace, el modal se cierra igual (el
-          // guardado en sí funcionó) y se avisa aparte, sin pisar/reusar el
-          // `saveError` de abajo — ese es sólo para un fallo del propio
-          // `POST`/`PATCH` de datos.
-          onClose();
-          window.alert(PHOTO_UPLOAD_ERROR_MESSAGE);
+          // NUNCA se borra ni se deshace. La lista igual se invalida (el
+          // producto sin foto nueva ya existe/cambió) y el modal se cierra
+          // (el guardado en sí funcionó); el aviso de la foto viaja como
+          // segundo argumento de `onClose` — ver comentario de
+          // `PHOTO_UPLOAD_ERROR_MESSAGE` — sin pisar/reusar el `saveError` de
+          // abajo, que es sólo para un fallo del propio `POST`/`PATCH` de
+          // datos.
+          queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+          onClose(PHOTO_UPLOAD_ERROR_MESSAGE);
           return;
         }
       }
+      queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
       onClose();
     },
   });
@@ -400,7 +417,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onClose()}
             aria-label="Cerrar"
             className="rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
           >
@@ -657,7 +674,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
             )}
           </div>
           <div className="flex gap-2">
-            <button type="button" className={BUTTON_SECONDARY} disabled={isBusy} onClick={onClose}>
+            <button type="button" className={BUTTON_SECONDARY} disabled={isBusy} onClick={() => onClose()}>
               Cancelar
             </button>
             <button type="button" className={BUTTON_PRIMARY} disabled={isBusy || !ready} onClick={handleSave}>

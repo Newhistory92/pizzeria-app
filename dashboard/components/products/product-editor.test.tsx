@@ -2,9 +2,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { File as NodeFile } from 'node:buffer';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useState } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { ProductEditor } from './product-editor';
+import type { ProductEditorProps } from './product-editor';
 import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
 
 const TOKEN = 't0k3n';
@@ -41,30 +43,67 @@ function mockProduct(detail: ProductDetail) {
   server.use(http.get(`*/admin/products/${detail.id}`, () => HttpResponse.json(detail)));
 }
 
+/**
+ * Revisión (Important 2): reemplaza al `window.alert` que tenía esta ronda.
+ * `ProductEditor` ya no decide CÓMO se muestra un fallo de imagen — sólo lo
+ * pasa como segundo argumento de `onClose`. Este host es justo lo que la
+ * pantalla real (Task 10) va a hacer con eso: guardar el mensaje en su
+ * propio estado apenas el modal se cierra, y pintarlo con el mismo patrón
+ * `role="alert"` + tokens que ya usan `saveError`/`generalError`/
+ * `deleteError` dentro del propio editor.
+ */
+function EditorHost({
+  onCloseSpy,
+  ...editorProps
+}: {
+  onCloseSpy: (photoUploadError?: string) => void;
+} & Omit<ProductEditorProps, 'onClose'>) {
+  const [open, setOpen] = useState(true);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  function handleClose(photoUploadError?: string) {
+    onCloseSpy(photoUploadError);
+    setOpen(false);
+    if (photoUploadError) {
+      setPhotoError(photoUploadError);
+    }
+  }
+
+  return (
+    <>
+      {open && <ProductEditor {...editorProps} onClose={handleClose} />}
+      {photoError && (
+        <p role="alert" className="text-[color:var(--color-danger)]">
+          {photoError}
+        </p>
+      )}
+    </>
+  );
+}
+
 function renderEditor(
   opts: {
     productId?: string | null;
     categories?: CategoryOption[];
     sizes?: SizeOption[];
-    onClose?: () => void;
   } = {},
 ) {
-  const onClose = opts.onClose ?? vi.fn();
+  const onClose = vi.fn();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });
   render(
     <QueryClientProvider client={queryClient}>
-      <ProductEditor
+      <EditorHost
+        onCloseSpy={onClose}
         token={TOKEN}
         productId={opts.productId === undefined ? PRODUCT_ID : opts.productId}
         categories={opts.categories ?? CATEGORIES}
         sizes={opts.sizes ?? SIZES}
-        onClose={onClose}
       />
     </QueryClientProvider>,
   );
-  return { onClose };
+  return { onClose, queryClient };
 }
 
 async function waitForLoaded(nombre = 'Muzzarella') {
@@ -96,7 +135,6 @@ function pickPhoto(file: File = makeTestFile()) {
 }
 
 describe('ProductEditor', () => {
-  let alertSpy: ReturnType<typeof vi.spyOn>;
   let objectUrlCounter = 0;
 
   beforeEach(() => {
@@ -105,13 +143,7 @@ describe('ProductEditor', () => {
     // sólo para este archivo, en vez de en el setup global.
     URL.createObjectURL = vi.fn(() => `blob:mock-${++objectUrlCounter}`);
     URL.revokeObjectURL = vi.fn();
-    alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
   });
-
-  afterEach(() => {
-    alertSpy.mockRestore();
-  });
-
 
   it('carga el producto y muestra un renglón por tamaño con su precio', async () => {
     mockProduct(
@@ -432,8 +464,68 @@ describe('ProductEditor', () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
     expect(productCreated).toBe(true);
-    expect(alertSpy).toHaveBeenCalledTimes(1);
-    expect(String(alertSpy.mock.calls[0]?.[0])).toMatch(/foto/i);
+
+    // Revisión (Important 2): nada de `window.alert` — el aviso viaja como
+    // segundo argumento de `onClose` y el host (acá, `EditorHost`; en la app
+    // real, la pantalla de Task 10) lo pinta con el mismo `role="alert"` +
+    // tokens que el resto de los errores de este editor.
+    expect(onClose).toHaveBeenCalledWith(expect.stringMatching(/foto/i));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/foto/i);
+  });
+
+  it('invalida la lista de productos recién después de que la subida de la foto resuelve (éxito)', async () => {
+    // Revisión (Important 1): invalidar ANTES del POST de imagen dispara un
+    // refetch (GET liviano) que casi siempre le gana a la subida (POST más
+    // pesado, todavía en vuelo) — la grilla quedaría mostrando el producto
+    // sin su foto nueva. Se verifica el orden real de los tres eventos.
+    const callOrder: string[] = [];
+    server.use(
+      http.post('*/admin/products', () => {
+        callOrder.push('create');
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+      http.post('*/admin/products/new-product/image', () => {
+        callOrder.push('image');
+        return HttpResponse.json({ imageUrl: '/x.webp', imageThumbUrl: '/x-thumb.webp' });
+      }),
+    );
+    const { onClose, queryClient } = renderEditor({ productId: null });
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation(async () => {
+      callOrder.push('invalidate');
+    });
+
+    fillMinimalNewProductForm();
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(callOrder).toEqual(['create', 'image', 'invalidate']);
+  });
+
+  it('invalida la lista de productos recién después de que la subida de la foto resuelve (fallo)', async () => {
+    const callOrder: string[] = [];
+    server.use(
+      http.post('*/admin/products', () => {
+        callOrder.push('create');
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+      http.post('*/admin/products/new-product/image', () => {
+        callOrder.push('image');
+        return HttpResponse.json({ message: 'no se pudo subir' }, { status: 500 });
+      }),
+    );
+    const { onClose, queryClient } = renderEditor({ productId: null });
+    vi.spyOn(queryClient, 'invalidateQueries').mockImplementation(async () => {
+      callOrder.push('invalidate');
+    });
+
+    fillMinimalNewProductForm();
+    pickPhoto();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(callOrder).toEqual(['create', 'image', 'invalidate']);
   });
 
   it('"Quitar" manda PATCH con imageUrl e imageThumbUrl en null', async () => {
