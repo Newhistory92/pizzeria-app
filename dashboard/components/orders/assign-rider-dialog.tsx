@@ -200,11 +200,12 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
         )}
 
         <div className="flex justify-end gap-2">
+          {/* `shadow-[var(--shadow-button)]` + `border-glass-strong`: mismo contorno/levante que `BUTTON_SECONDARY` en order-actions.tsx, para que los botones de este diálogo no se vean más planos que los de la tarjeta. */}
           <button
             type="button"
             onClick={onClose}
             disabled={isPending}
-            className="rounded-[var(--radius-md)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] shadow-[var(--shadow-button)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             Cancelar
           </button>
@@ -213,7 +214,7 @@ export function AssignRiderDialog({ order, token, open, onClose }: AssignRiderDi
             type="button"
             onClick={handleConfirm}
             disabled={!selectedRiderId || isPending}
-            className="rounded-[var(--radius-md)] bg-[color:var(--color-accent)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-accent-text)] disabled:cursor-not-allowed disabled:opacity-50"
+            className="rounded-[var(--radius-md)] border border-[color:var(--color-accent-hover)] bg-[color:var(--color-accent)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-accent-text)] shadow-[var(--shadow-button)] disabled:cursor-not-allowed disabled:opacity-50"
           >
             Confirmar asignación
           </button>
