@@ -163,10 +163,25 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const queryClient = useQueryClient();
   const titleId = useId();
 
+  /**
+   * Revisión (Critical 1): el detalle de un producto puede estar cacheado y
+   * BORROSO — el `gcTime` default (5 min) lo dejaba servible de caché entre
+   * dos aperturas del editor para el MISMO producto, y nada invalidaba
+   * `['product', id]` (ni acá ni en `use-products.ts`). `refetchOnMount:
+   * 'always'` fuerza un fetch real cada vez que este componente se monta
+   * (abrir el editor = montarlo de nuevo, ver `app/(shell)/productos/
+   * page.tsx`), ignorando si hay algo cacheado; el gate de abajo usa
+   * `isFetchedAfterMount` en vez de sólo `productQuery.data`, así que el
+   * form nunca se inicializa con una respuesta vieja servida de caché —
+   * sólo con la de ESTE mount. Mientras tanto se sigue mostrando "Cargando
+   * producto…" (ver más abajo), nunca el formulario con datos todavía sin
+   * confirmar frescos.
+   */
   const productQuery = useQuery({
     queryKey: ['product', productId],
     queryFn: () => fetchProduct(token, productId as string),
     enabled: productId !== null,
+    refetchOnMount: 'always',
   });
 
   const loadKey = productId ?? NEW_KEY;
@@ -174,6 +189,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const [form, setForm] = useState<FormState>(() => emptyForm(categories));
 
   const [nameError, setNameError] = useState<string | null>(null);
+  const [categoryError, setCategoryError] = useState<string | null>(null);
   const [generalError, setGeneralError] = useState<string | null>(null);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
@@ -198,7 +214,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       setPhotoFile(null);
       setPhotoPreviewUrl(null);
       setRemovePhoto(false);
-    } else if (productQuery.data) {
+    } else if (productQuery.isFetchedAfterMount && productQuery.data) {
       setLoadedKey(loadKey);
       setForm(formFromDetail(productQuery.data));
       setPhotoFile(null);
@@ -262,11 +278,18 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
           // abajo, que es sólo para un fallo del propio `POST`/`PATCH` de
           // datos.
           queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+          queryClient.invalidateQueries({ queryKey: ['product', id] });
           onClose(PHOTO_UPLOAD_ERROR_MESSAGE);
           return;
         }
       }
       queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+      // Revisión (Critical 1): además del fix principal (`refetchOnMount:
+      // 'always'` + gate por `isFetchedAfterMount`), se invalida también acá
+      // el detalle de ESTE producto — ninguna otra parte de la app debería
+      // poder leer de caché la versión pre-guardado, ni siquiera por una vía
+      // que no pase por este editor (p. ej. una futura vista previa).
+      queryClient.invalidateQueries({ queryKey: ['product', id] });
       onClose();
     },
   });
@@ -275,6 +298,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
     mutationFn: () => deleteProduct(token, productId as string),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
+      queryClient.invalidateQueries({ queryKey: ['product', productId] });
       onClose();
     },
   });
@@ -348,12 +372,20 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   function handleSave() {
     const trimmedName = form.name.trim();
     const nameInvalid = trimmedName === '';
+    // Revisión (Minor 3): si "Nuevo producto" se abrió antes de que
+    // `/admin/categories` resolviera (o después de que falló),
+    // `emptyForm` deja `categoryId` en `''` y el select queda en el
+    // placeholder deshabilitado. Sin este chequeo explícito, `handleSave`
+    // mandaba ese `categoryId` vacío al backend y lo que el usuario veía era
+    // el error crudo del `PATCH`/`POST`, no un mensaje propio del editor.
+    const categoryInvalid = form.categoryId === '';
     const { rows: validatedRows, hasValidPrice, hasInvalid } = validateRows(form.sizeRows);
 
     setForm((prev) => ({ ...prev, sizeRows: validatedRows }));
     setNameError(nameInvalid ? 'El nombre es obligatorio.' : null);
+    setCategoryError(categoryInvalid ? 'Elegí una categoría.' : null);
 
-    if (nameInvalid || hasInvalid) {
+    if (nameInvalid || categoryInvalid || hasInvalid) {
       setGeneralError(null);
       return;
     }
@@ -391,7 +423,11 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   }
 
   const isBusy = saveMutation.isPending || deleteMutation.isPending;
-  const ready = productId === null || Boolean(productQuery.data);
+  // `isFetchedAfterMount`: ver comentario de `productQuery` más arriba — sin
+  // esto, un detalle cacheado de una apertura anterior se consideraría
+  // "listo" antes de que el fetch forzado de ESTE mount confirme que sigue
+  // siendo el estado actual.
+  const ready = productId === null || (productQuery.isFetchedAfterMount && Boolean(productQuery.data));
   const saveError = saveMutation.error instanceof Error ? saveMutation.error.message : null;
   const deleteError = deleteMutation.error instanceof Error ? deleteMutation.error.message : null;
 
@@ -426,7 +462,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-4">
-          {productId !== null && productQuery.isLoading && (
+          {productId !== null && !ready && !productQuery.isError && (
             <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
               Cargando producto…
             </p>
@@ -522,6 +558,11 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                     </option>
                   ))}
                 </select>
+                {categoryError && (
+                  <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                    {categoryError}
+                  </span>
+                )}
               </label>
 
               <label className="flex flex-col gap-1">

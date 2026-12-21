@@ -117,19 +117,6 @@ export function useProducts(token: string): UseProductsResult {
     // pisó la lista mientras tanto esto es un no-op (ya estaba en ese
     // valor por el optimismo de `onMutate`), y si algo sí la pisó, la
     // vuelve a corregir.
-    // Revisión Task 5 (Important 2): `cancelQueries` en `onMutate` sólo
-    // cancela los fetches que YA estaban en vuelo en ese instante — no
-    // bloquea un refetch que arranque DESPUÉS (refocus de ventana,
-    // reconexión, un `invalidateQueries` de otra parte de la app) mientras
-    // este toggle sigue pendiente. Si ese refetch resuelve antes que el
-    // PATCH, pisa la lista cacheada entera con el estado pre-mutación del
-    // servidor — incluido el campo `active` que este toggle ya había
-    // confirmado. Por eso, al confirmar éxito, se vuelve a aplicar acá el
-    // `active` que el PATCH efectivamente confirmó sobre el estado de
-    // caché que exista EN ESE MOMENTO (no sobre un snapshot viejo): si nada
-    // pisó la lista mientras tanto esto es un no-op (ya estaba en ese
-    // valor por el optimismo de `onMutate`), y si algo sí la pisó, la
-    // vuelve a corregir.
     onSuccess: (_data, { id, active }) => {
       queryClient.setQueryData<ProductListItem[]>(PRODUCTS_QUERY_KEY, (list) =>
         (list ?? []).map((product) => (product.id === id ? { ...product, active } : product)),
@@ -144,6 +131,15 @@ export function useProducts(token: string): UseProductsResult {
         next.delete(id);
         return next;
       });
+      // Revisión (Critical 1 del review final): este toggle sólo escribe
+      // sobre `PRODUCTS_QUERY_KEY` (la lista) — nunca sobre `['product',
+      // id]` (el detalle que usa `ProductEditor`). Si alguna vez ese
+      // detalle quedó cacheado (p. ej. se abrió el editor de este producto
+      // antes), tiene que invalidarse acá: que ESTE hook, dueño del único
+      // camino para tocar disponibilidad desde la grilla, sea quien
+      // garantiza que ningún detalle por id quede desactualizado
+      // indefinidamente, sin importar qué gate use el editor en el futuro.
+      queryClient.invalidateQueries({ queryKey: ['product', id] });
     },
   });
 

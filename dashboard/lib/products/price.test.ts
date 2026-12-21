@@ -17,6 +17,9 @@ describe('parsePriceToCents', () => {
     ['abc'],
     ['-100'],
     ['4500,555'], // más de dos decimales no se redondea en silencio
+    ['4500.50'], // Finding 2: punto decimal tipeado, no separador de miles real
+    ['12.5'], // Finding 2: ambigüedad miles/decimal — se rechaza, no se adivina
+    ['4.5'], // Finding 2: grupo de un solo dígito tras el punto no es miles
   ])('rechaza "%s" devolviendo null', (input) => {
     expect(parsePriceToCents(input)).toBeNull();
   });

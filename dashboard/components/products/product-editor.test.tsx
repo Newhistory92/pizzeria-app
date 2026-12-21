@@ -208,6 +208,27 @@ describe('ProductEditor', () => {
     expect(called).toBe(false);
   });
 
+  it('Finding 3: no deja guardar un alta con categoría vacía (categorías sin resolver aún)', async () => {
+    // Revisión (Minor 3): si "Nuevo producto" se abre antes de que
+    // `/admin/categories` resuelva (o si no llega ninguna categoría activa),
+    // `emptyForm` deja `categoryId` en `''`. Sin este chequeo, `handleSave`
+    // mandaba ese valor vacío al backend tal cual.
+    let called = false;
+    server.use(
+      http.post('*/admin/products', () => {
+        called = true;
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+    );
+    renderEditor({ productId: null, categories: [] });
+
+    fillMinimalNewProductForm();
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('Elegí una categoría.')).toBeInTheDocument();
+    expect(called).toBe(false);
+  });
+
   it('marca el renglón del precio inválido y no guarda', async () => {
     let called = false;
     server.use(
@@ -500,7 +521,11 @@ describe('ProductEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(callOrder).toEqual(['create', 'image', 'invalidate']);
+    // Revisión (Critical 1): además de invalidar la lista, `onSuccess`
+    // ahora también invalida `['product', id]` — ver comentario en el
+    // propio `saveMutation` — siempre DESPUÉS de que la subida de la foto
+    // resolvió, igual que la invalidación de la lista.
+    expect(callOrder).toEqual(['create', 'image', 'invalidate', 'invalidate']);
   });
 
   it('invalida la lista de productos recién después de que la subida de la foto resuelve (fallo)', async () => {
@@ -525,7 +550,107 @@ describe('ProductEditor', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
 
     await waitFor(() => expect(onClose).toHaveBeenCalled());
-    expect(callOrder).toEqual(['create', 'image', 'invalidate']);
+    expect(callOrder).toEqual(['create', 'image', 'invalidate', 'invalidate']);
+  });
+
+  it('Finding 1: reabrir el editor tras guardar un precio nuevo no muestra el precio viejo cacheado', async () => {
+    // Revisión (Critical 1): `['product', id]` nunca se invalidaba en
+    // ningún lado, y el `gcTime` default (5 min) dejaba la respuesta vieja
+    // de `GET /admin/products/:id` servible de caché. Al reabrir el editor
+    // para el MISMO producto, el gate de `loadedKey` aceptaba esa respuesta
+    // vieja como si fuera fresca — cualquier guardado posterior revertía el
+    // precio en silencio. Acá se simula exactamente ese flujo: cargar,
+    // guardar un precio nuevo, cerrar (desmontar, como hace `/productos` al
+    // cerrar el modal) y volver a abrir (remontar) con el MISMO
+    // `QueryClient` — tal como pasaría en la app real entre dos aperturas.
+    let serverPriceCents = 450000;
+    server.use(
+      http.get(`*/admin/products/${PRODUCT_ID}`, () =>
+        HttpResponse.json(
+          buildDetail({
+            sizes: [{ sizeId: 'size-chica', sizeName: 'Chica', basePriceCents: serverPriceCents, active: true }],
+          }),
+        ),
+      ),
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        const body = (await request.json()) as ProductFormInput;
+        serverPriceCents = body.sizes[0].basePriceCents;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    });
+    const onClose = vi.fn();
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    await waitForLoaded();
+    expect(screen.getByLabelText('Precio Chica')).toHaveValue('4.500');
+
+    fireEvent.change(screen.getByLabelText('Precio Chica'), { target: { value: '5000' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+
+    // El modal real se desmonta al cerrarse (`editorTarget && <ProductEditor ... />`
+    // en `app/(shell)/productos/page.tsx`) — se reproduce acá explícitamente.
+    unmount();
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByLabelText('Precio Chica')).toHaveValue('5.000');
+  });
+
+  it('Finding 1: reabrir el editor después de un toggle externo de disponibilidad no muestra el estado viejo cacheado', async () => {
+    // Revisión (Critical 1), segundo escenario del brief: abrir y cancelar,
+    // después alguien togglea la disponibilidad desde la grilla (otra
+    // mutación que toca `['products']` pero nunca `['product', id]`), y al
+    // reabrir el editor de ESE producto el checkbox tiene que reflejar el
+    // estado nuevo, no el que estaba cacheado de la primera apertura.
+    let serverActive = true;
+    server.use(
+      http.get(`*/admin/products/${PRODUCT_ID}`, () => HttpResponse.json(buildDetail({ active: serverActive }))),
+    );
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+    });
+    const onClose = vi.fn();
+
+    const { unmount } = render(
+      <QueryClientProvider client={queryClient}>
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    await waitForLoaded();
+    expect(screen.getByLabelText('Disponible para la venta')).toBeChecked();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    unmount();
+
+    // El toggle de la grilla (interruptor de `ProductGrid`, vía
+    // `useProducts`) cambia el estado del lado del servidor sin que este
+    // editor se entere — igual que pasaría en la app real.
+    serverActive = false;
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    await waitForLoaded();
+    expect(screen.getByLabelText('Disponible para la venta')).not.toBeChecked();
   });
 
   it('"Quitar" manda PATCH con imageUrl e imageThumbUrl en null', async () => {

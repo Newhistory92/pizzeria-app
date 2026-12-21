@@ -8,8 +8,21 @@
  * decimales se separan como strings y los centavos se componen con enteros.
  */
 
-/** Separador de miles (punto) y coma decimal, como se escribe en es-AR. */
-const PRICE_PATTERN = /^\d+(\.\d+)*$/;
+/**
+ * Separador de miles (punto) y coma decimal, como se escribe en es-AR.
+ *
+ * Revisión (Important 2): el patrón viejo (`/^\d+(\.\d+)*$/`) aceptaba
+ * CUALQUIER grupo de dígitos después de un punto, así que un punto decimal
+ * tipeado por error (`inputMode="decimal"` tienta a tipear "." en vez de
+ * ",") terminaba interpretado como separador de miles — "4500.50" pasaba
+ * como 45005000 centavos ($450.050) en vez de rechazarse. El patrón nuevo
+ * sólo acepta la MISMA forma que ya escribe `formatCentsForInput` más abajo
+ * (grupos de miles de EXACTAMENTE 3 dígitos vía `Intl.NumberFormat`): un
+ * número sin puntos, o con puntos donde cada grupo después del primero mide
+ * exactamente 3 dígitos. "4500.50", "12.5" y "4.5" quedan afuera porque
+ * ningún grupo de miles real mide 1 o 2 dígitos.
+ */
+const PRICE_PATTERN = /^(\d+|\d{1,3}(\.\d{3})+)$/;
 
 /**
  * Convierte lo que el usuario tipeó en el input de precio a centavos
