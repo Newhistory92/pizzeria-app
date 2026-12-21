@@ -222,4 +222,49 @@ describe('/productos', () => {
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/foto/i);
   });
+
+  /**
+   * Revisión Task 10 (Important): el banner de un fallo de foto ANTERIOR no
+   * puede sobrevivir a la próxima vez que se abre el editor — ni tras un
+   * cierre normal (Cerrar/Cancelar) ni tras un guardado totalmente exitoso
+   * en esa apertura siguiente. Sin el fix, quedaba pegado en pantalla el
+   * resto de la sesión.
+   */
+  it('al volver a abrir el editor después de un fallo de foto, el aviso viejo ya no se muestra', async () => {
+    saveSession(aSession('admin'));
+    mockProducts([buildProduct()]);
+    mockCategoriesAndSizes();
+    server.use(
+      http.get('*/admin/products/p1', () => HttpResponse.json(PRODUCT_DETAIL)),
+      http.patch('*/admin/products/p1', () => HttpResponse.json({ ok: true })),
+      http.post('*/admin/products/p1/image', () =>
+        HttpResponse.json({ message: 'no se pudo subir' }, { status: 500 }),
+      ),
+    );
+
+    renderPage();
+
+    // Primera apertura: guarda con foto, la subida falla, el banner aparece.
+    const cardButton = await screen.findByRole('button', { name: 'Editar Muzzarella' });
+    act(() => {
+      cardButton.click();
+    });
+    await screen.findByDisplayValue('Muzzarella');
+    fireEvent.change(screen.getByLabelText('Foto'), { target: { files: [makeTestFile()] } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(await screen.findByRole('alert')).toHaveTextContent(/foto/i);
+
+    // Segunda apertura ("Nuevo producto", sin tocar la foto esta vez) y
+    // cierre normal con "Cancelar": el banner viejo ya no puede estar.
+    const newButton = screen.getByRole('button', { name: 'Nuevo producto' });
+    act(() => {
+      newButton.click();
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

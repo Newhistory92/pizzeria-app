@@ -62,11 +62,19 @@ export default function ProductosPage() {
     return null;
   }
 
+  // Revisión Task 10 (Important): abrir el editor de nuevo — alta o edición,
+  // no importa qué producto — es el punto en que el banner de un fallo de
+  // foto ANTERIOR deja de ser información vigente. Sin este reset quedaba
+  // pegado en pantalla el resto de la sesión: ni cerrar el editor
+  // normalmente después, ni completar un guardado totalmente exitoso en otra
+  // edición, lo hacían desaparecer.
   function handleOpenProduct(id: string) {
+    setPhotoUploadError(null);
     setEditorTarget({ productId: id });
   }
 
   function handleNewProduct() {
+    setPhotoUploadError(null);
     setEditorTarget({ productId: null });
   }
 
@@ -78,7 +86,11 @@ export default function ProductosPage() {
    * modal abierto y nunca llama a `onClose`). En ese caso se guarda el
    * mensaje acá y se pinta con el mismo patrón `role="alert"` + tokens de
    * `--color-danger` que el propio editor usa para `saveError`/
-   * `generalError`/`deleteError` — nunca `window.alert`.
+   * `generalError`/`deleteError` — nunca `window.alert`. Acá NO se limpia el
+   * mensaje ante un cierre normal (`undefined`): el banner tiene que
+   * sobrevivir justo a ESE cierre (es la razón de ser de todo este
+   * mecanismo) — el reset vive en `handleOpenProduct`/`handleNewProduct` de
+   * arriba, la próxima vez que se abra el editor.
    */
   function handleCloseEditor(photoUploadErrorMessage?: string) {
     setEditorTarget(null);
