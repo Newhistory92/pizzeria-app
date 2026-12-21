@@ -17,8 +17,11 @@ const CANCELLABLE_STATUSES: ReadonlySet<OrderStatus> = new Set([
 
 type ConfirmKind = 'reject' | 'cancel' | null;
 
+// `shadow-[var(--shadow-button)]`: un levante chico para que el botón no se
+// vea pintado plano sobre la tarjeta — se apaga solo con `disabled`, vía la
+// opacidad que ya baja (no hace falta un `disabled:shadow-none` aparte).
 const BUTTON_BASE =
-  'rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50';
+  'rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold shadow-[var(--shadow-button)] transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 // `--color-accent-text` (no `--color-text-primary`): el texto de un botón
 // sólido de acento tiene que leerse sobre `--color-accent`, no sobre el
 // fondo de la pantalla — en el tema claro de cocina (`theme-ops-light`) el

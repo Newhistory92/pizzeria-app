@@ -16,10 +16,16 @@ describe('surfaceClass', () => {
     expect(SURFACE_SCRIM).toContain('var(--surface-scrim)');
   });
 
-  it('chrome y raised llevan sombra; sunken no', () => {
+  it('chrome y raised flotan hacia afuera; sunken se hunde hacia adentro', () => {
     expect(SURFACE_CHROME).toContain('var(--shadow-floating)');
     expect(SURFACE_RAISED).toContain('var(--shadow-raised)');
-    expect(SURFACE_SUNKEN).not.toContain('shadow');
+    // Pedido explícito: columnas con profundidad también, no planas — pero
+    // `--shadow-sunken` es `inset` (hacia adentro, el hueco donde se apoyan
+    // las tarjetas), nunca el mismo token `--shadow-raised`/`--shadow-floating`
+    // que usan las superficies que SÍ flotan por encima del fondo.
+    expect(SURFACE_SUNKEN).toContain('var(--shadow-sunken)');
+    expect(SURFACE_SUNKEN).not.toContain('var(--shadow-raised)');
+    expect(SURFACE_SUNKEN).not.toContain('var(--shadow-floating)');
   });
 
   it('surfaceClass devuelve la constante de su variante', () => {
