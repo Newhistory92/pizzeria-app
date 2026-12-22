@@ -55,6 +55,7 @@ const PRODUCT_DETAIL: ProductDetail = {
   active: true,
   deletedAt: null,
   sizes: [{ sizeId: 'size-chica', sizeName: 'Chica', basePriceCents: 450000, active: true }],
+  ingredients: [],
 };
 
 function mockProducts(products: ProductListItem[]) {
@@ -65,6 +66,7 @@ function mockCategoriesAndSizes() {
   server.use(
     http.get('*/admin/categories', () => HttpResponse.json(CATEGORIES)),
     http.get('*/admin/sizes', () => HttpResponse.json(SIZES)),
+    http.get('*/admin/ingredients', () => HttpResponse.json([])),
   );
 }
 
@@ -162,6 +164,26 @@ describe('/productos', () => {
 
     expect(categoriesSpy).not.toHaveBeenCalled();
     expect(sizesSpy).not.toHaveBeenCalled();
+  });
+
+  it('staff no dispara el fetch de insumos', async () => {
+    saveSession(aSession('staff'));
+    mockProducts([buildProduct()]);
+    const ingredientsSpy = vi.fn();
+    server.use(
+      http.get('*/admin/ingredients', () => {
+        ingredientsSpy();
+        return HttpResponse.json([]);
+      }),
+    );
+
+    renderPage();
+
+    await screen.findByText('Muzzarella');
+    // Le da tiempo a cualquier llamado que pudiera haber quedado en vuelo.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(ingredientsSpy).not.toHaveBeenCalled();
   });
 
   it('staff puede tocar el interruptor de disponibilidad', async () => {

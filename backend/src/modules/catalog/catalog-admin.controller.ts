@@ -25,6 +25,7 @@ import {
   AdminCategoryDto,
   AdminCrustDto,
   AdminIngredientDto,
+  AdminIngredientOptionDto,
   AdminModifierGroupDto,
   AdminModifierOptionDto,
   AdminProductDetailDto,
@@ -268,6 +269,11 @@ export class CatalogAdminController {
   @Get('sizes')
   listSizes(): Promise<AdminSizeDto[]> {
     return this.catalogService.listSizesForAdmin();
+  }
+
+  @Get('ingredients')
+  listIngredients(): Promise<AdminIngredientOptionDto[]> {
+    return this.catalogService.listIngredientsForAdmin();
   }
 
   // --- Sizes -----------------------------------------------------------

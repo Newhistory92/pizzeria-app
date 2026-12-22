@@ -53,4 +53,7 @@ export class ProductIngredient {
 
   @Column({ type: 'boolean', default: false })
   removable: boolean;
+
+  @Column({ name: 'visible_to_customer', type: 'boolean', default: true })
+  visibleToCustomer: boolean;
 }

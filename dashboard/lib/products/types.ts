@@ -33,6 +33,29 @@ export interface ProductSize {
   active: boolean;
 }
 
+/**
+ * Cantidad de un ingrediente en un tamaño activo del producto. Igual que los
+ * precios viajan en centavos, las cantidades viajan en milésimas enteras —
+ * ver `lib/products/quantity.ts`.
+ */
+export interface ProductIngredientQuantity {
+  sizeId: string;
+  quantityThousandths: number;
+}
+
+/**
+ * Una entrada de la receta de un producto, tal como viaja en
+ * `GET /admin/products/:id`: una por ingrediente, con una cantidad por cada
+ * tamaño activo que la tiene cargada.
+ */
+export interface ProductIngredient {
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  visibleToCustomer: boolean;
+  quantities: ProductIngredientQuantity[];
+}
+
 /** `GET /admin/products/:id`: el producto completo, con TODOS sus tamaños. */
 export interface ProductDetail {
   id: string;
@@ -45,6 +68,7 @@ export interface ProductDetail {
   active: boolean;
   deletedAt: string | null;
   sizes: ProductSize[];
+  ingredients: ProductIngredient[];
 }
 
 /** `GET /admin/categories`: para el selector de categoría del editor. */
@@ -62,6 +86,13 @@ export interface SizeOption {
   sortOrder: number;
 }
 
+/** `GET /admin/ingredients`: para el selector de insumos de la receta del editor. */
+export interface IngredientOption {
+  id: string;
+  name: string;
+  unit: string;
+}
+
 /**
  * Cuerpo de `POST /admin/products` y `PATCH /admin/products/:id` (este
  * último como `Partial<ProductFormInput>`, igual que `UpdateProductInput`
@@ -75,6 +106,16 @@ export interface ProductFormInput {
   allowsHalves: boolean;
   active: boolean;
   sizes: Array<{ sizeId: string; basePriceCents: number; active: boolean }>;
+  /**
+   * Reemplazo completo de la receta, igual que `sizes` — nunca un diff. Una
+   * receta vacía es válida (no todos los productos tienen una) y viaja como
+   * `[]`, no como `undefined`.
+   */
+  ingredients: Array<{
+    ingredientId: string;
+    visibleToCustomer: boolean;
+    quantities: ProductIngredientQuantity[];
+  }>;
   /**
    * Sólo se manda al "Quitar" la foto (Task 9): no hay endpoint de borrado de
    * imagen, así que vaciarla es un `PATCH /admin/products/:id` normal con

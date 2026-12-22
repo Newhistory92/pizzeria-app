@@ -11,9 +11,21 @@ import {
   uploadProductImage,
 } from '../../lib/products/api';
 import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
+import { formatThousandthsForInput, parseQuantityToThousandths } from '../../lib/products/quantity';
 import { PRODUCTS_QUERY_KEY } from '../../lib/products/use-products';
-import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
+import type {
+  CategoryOption,
+  IngredientOption,
+  ProductDetail,
+  ProductFormInput,
+  SizeOption,
+} from '../../lib/products/types';
 import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
+import {
+  ProductIngredientsSection,
+  validateIngredientRows,
+} from './product-ingredients-section';
+import type { IngredientRowState } from './product-ingredients-section';
 
 /**
  * Mensaje de un fallo de imagen tras un guardado de datos exitoso (Task 9).
@@ -35,6 +47,7 @@ export interface ProductEditorProps {
   productId: string | null;
   categories: CategoryOption[];
   sizes: SizeOption[];
+  ingredients: IngredientOption[];
   /**
    * `photoUploadError` sólo viene seteado cuando el guardado de datos salió
    * bien pero la subida de la imagen después falló (Task 9) — nunca ante un
@@ -61,6 +74,7 @@ interface FormState {
   allowsHalves: boolean;
   active: boolean;
   sizeRows: SizeRowState[];
+  ingredientRows: IngredientRowState[];
 }
 
 /** Clave estable para saber de qué carga viene el form actual: el id del producto, o un alta. */
@@ -74,6 +88,7 @@ function emptyForm(categories: CategoryOption[]): FormState {
     allowsHalves: false,
     active: true,
     sizeRows: [],
+    ingredientRows: [],
   };
 }
 
@@ -90,6 +105,19 @@ function formFromDetail(detail: ProductDetail): FormState {
       priceText: formatCentsForInput(size.basePriceCents),
       active: size.active,
       error: null,
+    })),
+    ingredientRows: detail.ingredients.map((ingredient) => ({
+      ingredientId: ingredient.ingredientId,
+      ingredientName: ingredient.ingredientName,
+      unit: ingredient.unit,
+      visibleToCustomer: ingredient.visibleToCustomer,
+      quantityTextBySizeId: Object.fromEntries(
+        ingredient.quantities.map((quantity) => [
+          quantity.sizeId,
+          formatThousandthsForInput(quantity.quantityThousandths),
+        ]),
+      ),
+      errorBySizeId: {},
     })),
   };
 }
@@ -111,6 +139,42 @@ function categoryOptionsFor(categories: CategoryOption[], currentCategoryId: str
   return active;
 }
 
+/**
+ * ¿Va a quedar este tamaño realmente activo DESPUÉS de este guardado?
+ *
+ * Tiene que calzar exacto con `resolveActiveSizeIdsAfterPatch`
+ * (`backend/src/modules/catalog/catalog.service.ts`), que arranca del
+ * `active` YA persistido en `product_sizes` y sólo lo pisa con lo que este
+ * guardado mande explícitamente para ese `sizeId` en `sizesPayload`:
+ *
+ * - Si el precio tipeado ahora parsea, `sizesPayload` (ver `handleSave`) SÍ
+ *   manda ese `sizeId` con un `active` explícito — el checkbox de la fila
+ *   (`row.active`) es lo que decide (comportamiento de Important 4, no debe
+ *   regresionar: un tamaño recién agregado o reactivado con precio válido
+ *   cuenta como activo; uno al que se le destildó "a la venta" no, aunque su
+ *   precio siga siendo válido).
+ * - Si el precio tipeado NO parsea (vacío o inválido), `sizesPayload` omite
+ *   por completo ese `sizeId` — el backend nunca se entera de este tamaño en
+ *   este guardado y conserva tal cual su `active` ya persistido. El
+ *   checkbox de la fila no importa acá: no viaja nada que lo exprese. Por
+ *   eso un tamaño que YA estaba activo en el producto (antes de que se
+ *   abriera este editor) sigue contando como activo si el admin sólo borró
+ *   el precio para retipearlo — si no, la grilla de ingredientes perdía la
+ *   celda (y la cantidad ya guardada) de un tamaño que en la base sigue
+ *   activo y vendible.
+ *
+ * `originallyActiveSizeIds` es el `active` persistido tal como estaba al
+ * abrir el editor (`productQuery.data?.sizes`, nunca lo que haya cambiado
+ * en esta sesión) — en alta (`productId === null`) no hay nada persistido
+ * todavía, así que llega vacío y esta segunda rama nunca aplica.
+ */
+function willBeActiveAfterSave(row: SizeRowState, originallyActiveSizeIds: ReadonlySet<string>): boolean {
+  if (parsePriceToCents(row.priceText) !== null) {
+    return row.active;
+  }
+  return originallyActiveSizeIds.has(row.sizeId);
+}
+
 /** Valida los precios tipeados: vacío no es error, inválido sí. Devuelve si hay al menos uno válido. */
 function validateRows(rows: SizeRowState[]): { rows: SizeRowState[]; hasValidPrice: boolean; hasInvalid: boolean } {
   let hasValidPrice = false;
@@ -130,13 +194,18 @@ function validateRows(rows: SizeRowState[]): { rows: SizeRowState[]; hasValidPri
   return { rows: nextRows, hasValidPrice, hasInvalid };
 }
 
-const BUTTON_BASE =
+// `TEXT_INPUT`/`BUTTON_BASE`/`BUTTON_SECONDARY` se exportan para que
+// `product-ingredients-section.tsx` (sección hermana del fieldset "Precios
+// por tamaño", mismo patrón visual) las reuse en vez de redefinirlas — una
+// sola fuente de verdad para estos tokens, nunca dos copias que puedan
+// divergir.
+export const BUTTON_BASE =
   'rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold shadow-[var(--shadow-button)] transition-colors disabled:cursor-not-allowed disabled:opacity-50';
 const BUTTON_PRIMARY = `${BUTTON_BASE} border-[color:var(--color-accent-hover)] bg-[color:var(--color-accent)] text-[color:var(--color-accent-text)]`;
-const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
+export const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
 const BUTTON_DANGER = `${BUTTON_BASE} border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`;
 
-const TEXT_INPUT =
+export const TEXT_INPUT =
   'w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-text-primary)]';
 
 /**
@@ -159,7 +228,7 @@ const TEXT_INPUT =
  * reversible (no hay borrado de imagen), así que subir antes de confirmar
  * dejaría una foto nueva persistida aunque el usuario apretara Cancelar.
  */
-export function ProductEditor({ token, productId, categories, sizes, onClose }: ProductEditorProps) {
+export function ProductEditor({ token, productId, categories, sizes, ingredients, onClose }: ProductEditorProps) {
   const queryClient = useQueryClient();
   const titleId = useId();
 
@@ -241,6 +310,47 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const sizesToAdd = useMemo(
     () => sizes.filter((size) => !form.sizeRows.some((row) => row.sizeId === size.id)),
     [sizes, form.sizeRows],
+  );
+
+  /**
+   * `sizeId`s activos tal como estaban persistidos al abrir este editor —
+   * NUNCA lo que haya cambiado en esta sesión. Es el segundo insumo de
+   * `willBeActiveAfterSave` (ver su comentario): en alta `productQuery.data`
+   * no existe (la query está `enabled: productId !== null`), así que esto
+   * queda vacío, tal como tiene que ser.
+   */
+  const originallyActiveSizeIds = useMemo(
+    () => new Set((productQuery.data?.sizes ?? []).filter((size) => size.active).map((size) => size.sizeId)),
+    [productQuery.data],
+  );
+
+  /**
+   * Tamaños activos del producto, para la grilla de cantidades de la receta.
+   *
+   * Revisión de la ronda final (Important 4): no alcanza con `row.active` —
+   * un tamaño recién agregado (o reactivado) sin precio todavía tipeado es
+   * "activo" en el form pero `sizesPayload` (ver `handleSave`) lo descarta en
+   * silencio porque su precio no parsea a centavos. Si este memo lo siguiera
+   * contando como activo, la grilla de ingredientes exigiría una cantidad
+   * para un tamaño que el guardado ni siquiera va a dejar activo, bloqueando
+   * un guardado por lo demás válido o, si se completaba la celda, mandando
+   * al backend un `sizeId` que `assertRecipeAgainstCatalog` rechaza con 400
+   * por "no es un tamaño activo".
+   *
+   * Revisión post-revisión final: ese mismo predicado overshooteaba para el
+   * caso inverso — un tamaño YA activo en la base a cuyo precio el admin le
+   * borró el texto (para retipearlo) dejaba de contar como activo acá
+   * aunque `resolveActiveSizeIdsAfterPatch` lo siga viendo activo (ver
+   * `willBeActiveAfterSave`). Ese predicado compartido es ahora la única
+   * fuente de verdad — mismo que usa `handleSave` para `activeSizeIds` más
+   * abajo, para que los dos spots no puedan volver a divergir.
+   */
+  const activeSizesForIngredients = useMemo(
+    () =>
+      form.sizeRows
+        .filter((row) => willBeActiveAfterSave(row, originallyActiveSizeIds))
+        .map((row) => ({ sizeId: row.sizeId, sizeName: row.sizeName })),
+    [form.sizeRows, originallyActiveSizeIds],
   );
 
   const saveMutation = useMutation({
@@ -380,12 +490,23 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
     // el error crudo del `PATCH`/`POST`, no un mensaje propio del editor.
     const categoryInvalid = form.categoryId === '';
     const { rows: validatedRows, hasValidPrice, hasInvalid } = validateRows(form.sizeRows);
+    // Mismo predicado que `activeSizesForIngredients` (`willBeActiveAfterSave`,
+    // ver su comentario) — una sola fuente de verdad para "qué tamaño va a
+    // quedar realmente activo tras este guardado", para que estos dos spots
+    // no puedan divergir.
+    const activeSizeIds = validatedRows
+      .filter((row) => willBeActiveAfterSave(row, originallyActiveSizeIds))
+      .map((row) => ({ sizeId: row.sizeId }));
+    const { rows: validatedIngredientRows, hasInvalid: hasInvalidIngredient } = validateIngredientRows(
+      form.ingredientRows,
+      activeSizeIds,
+    );
 
-    setForm((prev) => ({ ...prev, sizeRows: validatedRows }));
+    setForm((prev) => ({ ...prev, sizeRows: validatedRows, ingredientRows: validatedIngredientRows }));
     setNameError(nameInvalid ? 'El nombre es obligatorio.' : null);
     setCategoryError(categoryInvalid ? 'Elegí una categoría.' : null);
 
-    if (nameInvalid || categoryInvalid || hasInvalid) {
+    if (nameInvalid || categoryInvalid || hasInvalid || hasInvalidIngredient) {
       setGeneralError(null);
       return;
     }
@@ -403,6 +524,26 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       return acc;
     }, []);
 
+    // Reemplazo completo de la receta (igual que `sizesPayload`): para cada
+    // fila, una cantidad por cada tamaño activo que la tenga tipeada — el
+    // gate de arriba ya garantizó que ningún tamaño activo quedó vacío o con
+    // sintaxis inválida, así que acá sólo queda convertir a milésimas.
+    const ingredientsPayload = validatedIngredientRows.reduce<ProductFormInput['ingredients']>((acc, row) => {
+      const quantities = activeSizeIds.reduce<ProductFormInput['ingredients'][number]['quantities']>(
+        (quantitiesAcc, { sizeId }) => {
+          const text = (row.quantityTextBySizeId[sizeId] ?? '').trim();
+          const quantityThousandths = text === '' ? null : parseQuantityToThousandths(text);
+          if (quantityThousandths !== null) {
+            quantitiesAcc.push({ sizeId, quantityThousandths });
+          }
+          return quantitiesAcc;
+        },
+        [],
+      );
+      acc.push({ ingredientId: row.ingredientId, visibleToCustomer: row.visibleToCustomer, quantities });
+      return acc;
+    }, []);
+
     const input: ProductFormInput = {
       categoryId: form.categoryId,
       name: trimmedName,
@@ -410,6 +551,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       allowsHalves: form.allowsHalves,
       active: form.active,
       sizes: sizesPayload,
+      ingredients: ingredientsPayload,
       // "Quitar" viaja como parte del mismo guardado — nunca como su propio
       // llamado — mandando estos dos campos en null (ver `ProductFormInput`).
       ...(removePhoto ? { imageUrl: null, imageThumbUrl: null } : {}),
@@ -634,6 +776,14 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                   </select>
                 )}
               </fieldset>
+
+              <ProductIngredientsSection
+                rows={form.ingredientRows}
+                activeSizes={activeSizesForIngredients}
+                ingredientOptions={ingredients}
+                disabled={isBusy}
+                onChange={(ingredientRows) => setForm((prev) => ({ ...prev, ingredientRows }))}
+              />
 
               <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 <input

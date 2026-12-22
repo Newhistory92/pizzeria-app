@@ -1,6 +1,7 @@
 import { apiFetch } from '../api/client';
 import type {
   CategoryOption,
+  IngredientOption,
   ProductDetail,
   ProductFormInput,
   ProductListItem,
@@ -36,6 +37,10 @@ export function fetchCategories(token: string): Promise<CategoryOption[]> {
 
 export function fetchSizes(token: string): Promise<SizeOption[]> {
   return apiFetch<SizeOption[]>('/admin/sizes', { token });
+}
+
+export function fetchIngredients(token: string): Promise<IngredientOption[]> {
+  return apiFetch<IngredientOption[]>('/admin/ingredients', { token });
 }
 
 /** Admin y staff pueden pausar/reactivar un producto sin tocar el resto del catálogo. */

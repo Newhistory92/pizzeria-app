@@ -12,6 +12,16 @@ const FK_VIOLATION = '23503';
 /** Código de error de Postgres para violación de unique constraint. */
 const UNIQUE_VIOLATION = '23505';
 
+/**
+ * Revisión de la ronda final (Minor 6): `product_ingredients.quantity` es
+ * `numeric(10,3)`, así que el valor máximo representable es 9.999.999,999
+ * (kg/unidades) → 9_999_999_999 en milésimas enteras. Sin este tope, una
+ * cantidad fuera de rango llegaba a la base y el overflow salía como 500
+ * crudo a mitad de la transacción, en vez de un 400 limpio desde la
+ * validación.
+ */
+const MAX_RECIPE_QUANTITY_THOUSANDTHS = 9_999_999_999;
+
 export interface PublicCatalogProductDto {
   id: string;
   name: string;
@@ -121,6 +131,28 @@ export interface CreateProductInput {
   allowsHalves?: boolean;
   active?: boolean;
   sizes?: AdminProductSizeInput[];
+  /**
+   * Revisión de la ronda final (Critical 1): el dashboard ya manda
+   * `ingredients` en el `POST` de alta (el editor muestra la sección de
+   * receta también al crear), pero este campo faltaba en el DTO y el
+   * backend lo ignoraba en silencio — el admin cargaba la receta, guardaba
+   * sin error, y al reabrir el producto la receta no estaba. Misma forma
+   * que en `UpdateProductInput`.
+   */
+  ingredients?: AdminProductIngredientInput[];
+}
+
+/**
+ * Receta de un ingrediente en el body de `PATCH /admin/products/:id` (Task 4
+ * del plan de receta de producto): una cantidad por cada tamaño donde
+ * aplica. A diferencia de `AdminProductIngredientDto` (lectura) nunca trae
+ * una fila `size_id is null` — ese atajo "genérico" sólo se puede cargar
+ * hoy por seed/migración, nunca por este endpoint.
+ */
+export interface AdminProductIngredientInput {
+  ingredientId: string;
+  visibleToCustomer: boolean;
+  quantities: Array<{ sizeId: string; quantityThousandths: number }>;
 }
 
 export interface UpdateProductInput {
@@ -132,6 +164,7 @@ export interface UpdateProductInput {
   allowsHalves?: boolean;
   active?: boolean;
   sizes?: AdminProductSizeInput[];
+  ingredients?: AdminProductIngredientInput[];
 }
 
 export interface AdminProductDto {
@@ -182,8 +215,32 @@ export interface AdminProductSizeDto {
   active: boolean;
 }
 
+/**
+ * Cantidad de un ingrediente para un tamaño activo puntual, ya resuelta
+ * (genérica vs. puntual — ver `getProductForAdmin`). En milésimas enteras,
+ * igual que `recipeFor` en `inventory.service.ts`.
+ */
+export interface AdminProductIngredientQuantityDto {
+  sizeId: string;
+  quantityThousandths: number;
+}
+
+/**
+ * Receta de un ingrediente en `GET /admin/products/:id`: una entrada por
+ * ingrediente, con una cantidad por cada tamaño activo del producto donde
+ * se pudo resolver (puntual o genérica expandida).
+ */
+export interface AdminProductIngredientDto {
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  visibleToCustomer: boolean;
+  quantities: AdminProductIngredientQuantityDto[];
+}
+
 export interface AdminProductDetailDto extends AdminProductDto {
   sizes: AdminProductSizeDto[];
+  ingredients: AdminProductIngredientDto[];
 }
 
 export interface CreateSizeInput {
@@ -245,6 +302,18 @@ export interface AdminIngredientDto {
   stockQuantity: string;
   minStock: string;
   costPerUnitCents: number;
+}
+
+/**
+ * Forma liviana de un insumo para el selector de recetas del editor de
+ * productos (Task 2 del plan de receta de producto). A diferencia de
+ * `AdminIngredientDto` no expone stock/costo: el picker solo necesita
+ * nombre y unidad.
+ */
+export interface AdminIngredientOptionDto {
+  id: string;
+  name: string;
+  unit: string;
 }
 
 export interface CreateModifierGroupInput {
@@ -457,6 +526,10 @@ export class CatalogService {
       [id],
     );
 
+    const activeSizeIds = sizeRows
+      .filter((row) => row.active)
+      .map((row) => row.size_id);
+
     return {
       ...product,
       sizes: sizeRows.map((row) => ({
@@ -465,7 +538,137 @@ export class CatalogService {
         basePriceCents: Number(row.base_price_cents),
         active: row.active,
       })),
+      ingredients: await this.loadRecipeForAdmin(id, activeSizeIds),
     };
+  }
+
+  /**
+   * Receta de `GET /admin/products/:id`: una entrada por ingrediente,
+   * ordenada por `ingredientName asc` (orden que ya trae la query), con una
+   * cantidad por cada tamaño ACTIVO del producto.
+   *
+   * La resolución genérica-vs-puntual es la misma que `recipeFor` en
+   * `inventory.service.ts`: primero se cargan las filas con `size_id is
+   * null` (aplican a todos los tamaños activos), después se pisan con las
+   * filas puntuales de ese tamaño. Si ninguna de las dos existe para un
+   * tamaño, ese tamaño se omite de `quantities` (no se inventa un 0).
+   *
+   * `visibleToCustomer` sale de cualquiera de las filas del ingrediente (la
+   * UI las mantiene iguales entre sí); si filas legacy discrepan, gana
+   * `true` sólo si lo es en TODAS (AND, no OR).
+   */
+  private async loadRecipeForAdmin(
+    productId: string,
+    activeSizeIds: string[],
+  ): Promise<AdminProductIngredientDto[]> {
+    const rows: Array<{
+      size_id: string | null;
+      ingredient_id: string;
+      ingredient_name: string;
+      unit: string;
+      quantity: string;
+      visible_to_customer: boolean;
+    }> = await this.dataSource.query(
+      `select pi.size_id, pi.ingredient_id, i.name as ingredient_name,
+              i.unit, pi.quantity, pi.visible_to_customer
+       from product_ingredients pi
+       join ingredients i on i.id = pi.ingredient_id
+       where pi.product_id = $1
+       order by i.name asc`,
+      [productId],
+    );
+
+    /** Única conversión de string decimal a número: milésimas enteras. */
+    const toThousandths = (quantity: string): number =>
+      Math.round(Number(quantity) * 1000);
+
+    interface IngredientMeta {
+      ingredientName: string;
+      unit: string;
+      visibleToCustomer: boolean;
+    }
+    // El orden de inserción de este Map sigue el de `rows` (ya viene
+    // `order by i.name asc`), así que recorrerlo alcanza para cumplir el
+    // orden pedido sin un sort adicional en JS.
+    const metaByIngredient = new Map<string, IngredientMeta>();
+    for (const row of rows) {
+      const existing = metaByIngredient.get(row.ingredient_id);
+      if (existing) {
+        existing.visibleToCustomer =
+          existing.visibleToCustomer && row.visible_to_customer;
+      } else {
+        metaByIngredient.set(row.ingredient_id, {
+          ingredientName: row.ingredient_name,
+          unit: row.unit,
+          visibleToCustomer: row.visible_to_customer,
+        });
+      }
+    }
+
+    const quantitiesByIngredient = new Map<string, Map<string, number>>();
+    const setQuantity = (
+      ingredientId: string,
+      sizeId: string,
+      quantityThousandths: number,
+    ): void => {
+      let bySize = quantitiesByIngredient.get(ingredientId);
+      if (!bySize) {
+        bySize = new Map<string, number>();
+        quantitiesByIngredient.set(ingredientId, bySize);
+      }
+      bySize.set(sizeId, quantityThousandths);
+    };
+
+    // 1º paso: las genéricas (`size_id is null`) expandidas a cada tamaño activo.
+    for (const row of rows) {
+      if (row.size_id !== null) {
+        continue;
+      }
+      for (const sizeId of activeSizeIds) {
+        setQuantity(row.ingredient_id, sizeId, toThousandths(row.quantity));
+      }
+    }
+    // 2º paso: las puntuales pisan la genérica para ese tamaño puntual.
+    for (const row of rows) {
+      if (row.size_id === null || !activeSizeIds.includes(row.size_id)) {
+        continue;
+      }
+      setQuantity(row.ingredient_id, row.size_id, toThousandths(row.quantity));
+    }
+
+    // Revisión de la ronda final (Important 3): un ingrediente cuyas filas
+    // sólo aplican a un tamaño inactivo (o a una fila `size_id is null` que,
+    // tras el 1er paso de arriba, no tenía ningún tamaño activo al cual
+    // expandirse) llega hasta acá con `quantities: []`. Devolverlo así es una
+    // fila "fantasma": el editor la muestra editable pero sin ninguna celda
+    // que llenar, y `validateIngredientRows` la marca "obligatoria" para
+    // cada tamaño activo — bloqueando CUALQUIER guardado futuro (incluso uno
+    // que no toca la receta) hasta que el admin la vuelva a sacar a mano. Se
+    // descarta acá, nunca en la base: las filas subyacentes (inactivas o
+    // `size_id is null`) quedan intactas, igual que exige la Decisión 3;
+    // sólo se las deja de ofrecer como fila editable cuando no hay ningún
+    // tamaño activo al que aplicarían. Si el producto no tiene NINGÚN
+    // tamaño activo (`activeSizeIds` vacío), no hay nada que bloquear —
+    // ninguna celda es exigible — así que no se filtra nada en ese caso.
+    return Array.from(metaByIngredient.entries())
+      .map(([ingredientId, meta]) => {
+        const bySize = quantitiesByIngredient.get(ingredientId);
+        return {
+          ingredientId,
+          ingredientName: meta.ingredientName,
+          unit: meta.unit,
+          visibleToCustomer: meta.visibleToCustomer,
+          quantities: activeSizeIds
+            .filter((sizeId) => bySize?.has(sizeId))
+            .map((sizeId) => ({
+              sizeId,
+              quantityThousandths: bySize!.get(sizeId)!,
+            })),
+        };
+      })
+      .filter(
+        (entry) => activeSizeIds.length === 0 || entry.quantities.length > 0,
+      );
   }
 
   /**
@@ -637,8 +840,24 @@ export class CatalogService {
   }
 
   /**
-   * Ingredientes base de la receta. `size_id` nulo aplica a todos los
-   * tamaños; una fila ligada a un tamaño inactivo del producto se excluye.
+   * Ingredientes visibles de la receta, uno por ingrediente.
+   *
+   * Revisión de la ronda final (Important 2): ANTES de aplicar el filtro de
+   * visibilidad, cada fila se resuelve por el mismo patrón de OVERRIDE que
+   * `recipeFor` (`inventory.service.ts`) y `loadRecipeForAdmin` usan: las
+   * filas genéricas (`size_id is null`) expanden primero a cada tamaño
+   * ACTIVO del producto, y después las filas puntuales de ese tamaño pisan
+   * esa expansión. Filtrar `visible_to_customer = true` directamente sobre
+   * las filas crudas (como hacía esta función antes) ignoraba ese override:
+   * una fila activa recién escrita por `writeRecipe` con `visible_to_customer
+   * = false` convivía con una fila legacy `size_id is null` del MISMO
+   * insumo que había quedado en `true`, y esta función encontraba esa fila
+   * vieja y seguía mostrando el insumo al cliente.
+   *
+   * Después de resolver, se colapsa a una entrada por ingrediente: incluido
+   * si es visible en al menos uno de sus tamaños activos resueltos, con
+   * `removable` en `true` sólo si lo es en TODOS los tamaños incluidos (AND,
+   * no OR) — mismo criterio que `loadRecipeForAdmin`.
    */
   private async loadIngredients(
     productId: string,
@@ -649,21 +868,72 @@ export class CatalogService {
       ingredient_id: string;
       ingredient_name: string;
       removable: boolean;
+      visible_to_customer: boolean;
     }> = await this.dataSource.query(
-      `select pi.size_id, i.id as ingredient_id, i.name as ingredient_name, pi.removable
+      `select pi.size_id, i.id as ingredient_id, i.name as ingredient_name,
+              pi.removable, pi.visible_to_customer
        from product_ingredients pi
        join ingredients i on i.id = pi.ingredient_id
        where pi.product_id = $1
-         and (pi.size_id is null or pi.size_id = any($2))
        order by i.name asc`,
-      [productId, activeSizeIds],
+      [productId],
     );
-    return rows.map((row) => ({
-      id: row.ingredient_id,
-      name: row.ingredient_name,
-      sizeId: row.size_id,
-      removable: row.removable,
-    }));
+
+    interface ResolvedRow {
+      ingredientId: string;
+      ingredientName: string;
+      removable: boolean;
+      visibleToCustomer: boolean;
+    }
+    // Clave `${ingredientId}:${sizeId}` — una entrada por (ingrediente,
+    // tamaño activo) resuelta por override, igual que `loadRecipeForAdmin`.
+    const resolvedBySizeKey = new Map<string, ResolvedRow>();
+    const setResolved = (row: (typeof rows)[number], sizeId: string): void => {
+      resolvedBySizeKey.set(`${row.ingredient_id}:${sizeId}`, {
+        ingredientId: row.ingredient_id,
+        ingredientName: row.ingredient_name,
+        removable: row.removable,
+        visibleToCustomer: row.visible_to_customer,
+      });
+    };
+
+    // 1º paso: las genéricas (`size_id is null`) expandidas a cada tamaño activo.
+    for (const row of rows) {
+      if (row.size_id !== null) {
+        continue;
+      }
+      for (const sizeId of activeSizeIds) {
+        setResolved(row, sizeId);
+      }
+    }
+    // 2º paso: las puntuales pisan la genérica para ese tamaño puntual.
+    for (const row of rows) {
+      if (row.size_id === null || !activeSizeIds.includes(row.size_id)) {
+        continue;
+      }
+      setResolved(row, row.size_id);
+    }
+
+    const ingredientsById = new Map<string, ProductCustomizationIngredientDto>();
+    for (const resolved of resolvedBySizeKey.values()) {
+      if (!resolved.visibleToCustomer) {
+        continue;
+      }
+      const existing = ingredientsById.get(resolved.ingredientId);
+      if (existing) {
+        existing.removable = existing.removable && resolved.removable;
+      } else {
+        ingredientsById.set(resolved.ingredientId, {
+          id: resolved.ingredientId,
+          name: resolved.ingredientName,
+          sizeId: null,
+          removable: resolved.removable,
+        });
+      }
+    }
+    return Array.from(ingredientsById.values()).sort((a, b) =>
+      a.name.localeCompare(b.name),
+    );
   }
 
   /**
@@ -871,8 +1141,245 @@ export class CatalogService {
     }
   }
 
+  /**
+   * Valida la FORMA de cada cantidad (sin tocar la base) antes de abrir la
+   * transacción, misma razón que `assertSizesCents`.
+   *
+   * Revisión de la ronda final (Minor 5 y 6): el spec ("Validación de
+   * cantidad") pide mayor a 0, no sólo no negativo — `0` ya se rechaza del
+   * lado del dashboard (`parseQuantityToThousandths`) pero el backend lo
+   * dejaba pasar. También se acota el máximo representable por
+   * `numeric(10,3)` (ver `MAX_RECIPE_QUANTITY_THOUSANDTHS`), para que un
+   * valor fuera de rango dé 400 acá en vez de un overflow 500 en el INSERT.
+   */
+  private assertRecipeQuantities(
+    ingredients: AdminProductIngredientInput[] | undefined,
+  ): void {
+    for (const ingredient of ingredients ?? []) {
+      for (const quantity of ingredient.quantities) {
+        if (
+          typeof quantity.quantityThousandths !== 'number' ||
+          !Number.isInteger(quantity.quantityThousandths) ||
+          quantity.quantityThousandths <= 0 ||
+          quantity.quantityThousandths > MAX_RECIPE_QUANTITY_THOUSANDTHS
+        ) {
+          throw new BadRequestException(
+            `ingredients[].quantities[].quantityThousandths debe ser un entero mayor a 0 y hasta ${MAX_RECIPE_QUANTITY_THOUSANDTHS}`,
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Tamaños activos del producto DESPUÉS de aplicar los cambios de
+   * `sizes` de este mismo PATCH (que puede llegar en el mismo body que
+   * `ingredients`): un tamaño nuevo o reactivado en `sizes` ya cuenta como
+   * activo acá, y uno desactivado deja de contar, aunque todavía no se haya
+   * escrito nada en la base.
+   */
+  private async resolveActiveSizeIdsAfterPatch(
+    productId: string,
+    sizesInput: AdminProductSizeInput[] | undefined,
+  ): Promise<string[]> {
+    const currentRows: Array<{ size_id: string; active: boolean }> =
+      await this.dataSource.query(
+        `select size_id, active from product_sizes where product_id = $1`,
+        [productId],
+      );
+
+    const activeById = new Map<string, boolean>();
+    for (const row of currentRows) {
+      activeById.set(row.size_id, row.active);
+    }
+    for (const size of sizesInput ?? []) {
+      activeById.set(size.sizeId, size.active ?? true);
+    }
+
+    return Array.from(activeById.entries())
+      .filter(([, active]) => active)
+      .map(([sizeId]) => sizeId);
+  }
+
+  /**
+   * Validación contra catálogo (Task 4): corre ANTES de abrir la
+   * transacción, así un `ingredientId`/`sizeId` inválido o un par
+   * duplicado da `BadRequestException` en vez de reventar el `INSERT` con
+   * un 500 de FK/unique a mitad de la escritura.
+   */
+  private async assertRecipeAgainstCatalog(
+    ingredients: AdminProductIngredientInput[],
+    activeSizeIds: string[],
+  ): Promise<void> {
+    const ingredientIds = [...new Set(ingredients.map((i) => i.ingredientId))];
+    if (ingredientIds.length > 0) {
+      const rows: Array<{ id: string }> = await this.dataSource.query(
+        `select id from ingredients where id = any($1)`,
+        [ingredientIds],
+      );
+      const existingIds = new Set(rows.map((row) => row.id));
+      for (const ingredientId of ingredientIds) {
+        if (!existingIds.has(ingredientId)) {
+          throw new BadRequestException(`El insumo ${ingredientId} no existe`);
+        }
+      }
+    }
+
+    const seenPairs = new Set<string>();
+    for (const ingredient of ingredients) {
+      for (const quantity of ingredient.quantities) {
+        if (!activeSizeIds.includes(quantity.sizeId)) {
+          throw new BadRequestException(
+            `El tamaño ${quantity.sizeId} no es un tamaño activo de este producto`,
+          );
+        }
+        const pairKey = `${ingredient.ingredientId}:${quantity.sizeId}`;
+        if (seenPairs.has(pairKey)) {
+          throw new BadRequestException(
+            `El insumo ${ingredient.ingredientId} está repetido para el tamaño ${quantity.sizeId}`,
+          );
+        }
+        seenPairs.add(pairKey);
+      }
+    }
+  }
+
+  /**
+   * Inversa de `toThousandths` (`loadRecipeForAdmin`/`inventory.service.ts`):
+   * milésimas enteras a string `numeric(10,3)`, armada por slicing de
+   * dígitos — nunca `/ 1000` en punto flotante, que para algunas milésimas
+   * (p.ej. 29999) redondearía mal el string final.
+   */
+  private thousandthsToNumeric(quantityThousandths: number): string {
+    const sign = quantityThousandths < 0 ? '-' : '';
+    const digits = Math.abs(quantityThousandths).toString().padStart(4, '0');
+    const integerPart = digits.slice(0, -3);
+    const fractionalPart = digits.slice(-3);
+    return `${sign}${integerPart}.${fractionalPart}`;
+  }
+
+  /**
+   * Escritura de la receta (Task 4), dentro de la transacción de
+   * `updateProduct`, después de que el bucle de `upsertProductSize` ya
+   * aplicó los cambios de `sizes` de este mismo PATCH. Reemplaza la receta
+   * de los tamaños ACTIVOS (post-PATCH): el `DELETE` sólo alcanza esas
+   * filas — las de tamaños inactivos y las de `size_id is null` sobreviven
+   * intactas porque nunca matchean `size_id = any(<activos>)`.
+   *
+   * `removable` de cada fila nueva se copia de la fila previa del mismo
+   * `(ingredientId, sizeId)`; si no existía, de la fila `size_id is null`
+   * de ese insumo; si tampoco, `false`. Por eso las filas existentes se
+   * leen ANTES del `DELETE`, en la misma transacción.
+   */
+  private async writeRecipe(
+    manager: EntityManager,
+    productId: string,
+    ingredients: AdminProductIngredientInput[],
+  ): Promise<void> {
+    const activeSizeRows: Array<{ size_id: string }> = await manager.query(
+      `select size_id from product_sizes where product_id = $1 and active = true`,
+      [productId],
+    );
+    const activeSizeIds = activeSizeRows.map((row) => row.size_id);
+
+    const existingRows: Array<{
+      size_id: string | null;
+      ingredient_id: string;
+      removable: boolean;
+    }> = await manager.query(
+      `select size_id, ingredient_id, removable
+       from product_ingredients
+       where product_id = $1`,
+      [productId],
+    );
+
+    const removableByPair = new Map<string, boolean>();
+    const removableByIngredientGeneric = new Map<string, boolean>();
+    for (const row of existingRows) {
+      if (row.size_id === null) {
+        removableByIngredientGeneric.set(row.ingredient_id, row.removable);
+      } else {
+        removableByPair.set(`${row.ingredient_id}:${row.size_id}`, row.removable);
+      }
+    }
+
+    if (activeSizeIds.length > 0) {
+      await manager.query(
+        `delete from product_ingredients where product_id = $1 and size_id = any($2)`,
+        [productId, activeSizeIds],
+      );
+    }
+
+    for (const ingredient of ingredients) {
+      for (const quantity of ingredient.quantities) {
+        const removable =
+          removableByPair.get(`${ingredient.ingredientId}:${quantity.sizeId}`) ??
+          removableByIngredientGeneric.get(ingredient.ingredientId) ??
+          false;
+        await manager.query(
+          `insert into product_ingredients
+             (product_id, size_id, ingredient_id, quantity, removable, visible_to_customer)
+           values ($1, $2, $3, $4, $5, $6)`,
+          [
+            productId,
+            quantity.sizeId,
+            ingredient.ingredientId,
+            this.thousandthsToNumeric(quantity.quantityThousandths),
+            removable,
+            ingredient.visibleToCustomer,
+          ],
+        );
+      }
+    }
+
+    // Revisión de la ronda final (Important 2): `visibleToCustomer` es una
+    // propiedad del INGREDIENTE (spec Decisión 5), no de cada fila — pero el
+    // DELETE+INSERT de arriba, a propósito (Decisión 3), sólo toca las filas
+    // de los tamaños ACTIVOS. Sin este UPDATE, una fila legacy `size_id is
+    // null` o de un tamaño inactivo del mismo insumo se quedaba con el
+    // `visible_to_customer` viejo (`true` por default) aunque el admin
+    // destildara "visible para el cliente" y guardara: `loadIngredients`
+    // encontraba esa fila vieja en `true` y seguía mostrando el insumo al
+    // cliente. Este UPDATE es intencionalmente incondicional en `size_id`
+    // (toca null e inactivos también) porque sólo pisa el flag booleano —
+    // nunca `quantity`/`removable`, y nunca borra ni inserta filas — así que
+    // no entra en conflicto con el acotamiento del DELETE de la Decisión 3.
+    for (const ingredient of ingredients) {
+      await manager.query(
+        `update product_ingredients
+            set visible_to_customer = $1
+          where product_id = $2 and ingredient_id = $3`,
+        [ingredient.visibleToCustomer, productId, ingredient.ingredientId],
+      );
+    }
+  }
+
+  /**
+   * `POST /admin/products` (sólo admin): alta de producto, con sus tamaños y
+   * (Revisión Critical 1) su receta inicial. La validación de la receta corre
+   * ANTES de abrir la transacción, misma razón que `updateProduct`: un
+   * `ingredientId`/`sizeId` inválido tiene que dar 400 sin dejar un producto
+   * huérfano insertado.
+   *
+   * A diferencia de `updateProduct` (que reemplaza una receta que puede ya
+   * existir, preservando `removable` de filas previas), acá no hay nada
+   * previo que preservar — es un alta. Por eso `assertRecipeAgainstCatalog`
+   * valida contra los tamaños que EL MISMO body va a dejar activos
+   * (`input.sizes`, no una consulta a la base: el producto todavía no existe)
+   * y la escritura reusa `writeRecipe` tal cual: dentro de la transacción,
+   * después de insertar los tamaños, su `DELETE` acotado a tamaños activos no
+   * borra nada (no hay filas previas) y su `INSERT` carga la receta nueva.
+   */
   async createProduct(input: CreateProductInput): Promise<AdminProductDto> {
     this.assertSizesCents(input.sizes);
+    this.assertRecipeQuantities(input.ingredients);
+
+    if (input.ingredients !== undefined) {
+      const activeSizeIds = (input.sizes ?? [])
+        .filter((size) => size.active ?? true)
+        .map((size) => size.sizeId);
+      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds);
+    }
 
     return this.dataSource.transaction(async (manager) => {
       const [row] = await manager.query(
@@ -896,6 +1403,10 @@ export class CatalogService {
         await this.upsertProductSize(manager, row.id, size);
       }
 
+      if (input.ingredients !== undefined) {
+        await this.writeRecipe(manager, row.id, input.ingredients);
+      }
+
       return this.mapProductRow(row);
     });
   }
@@ -911,10 +1422,19 @@ export class CatalogService {
     input: UpdateProductInput,
   ): Promise<AdminProductDto> {
     this.assertSizesCents(input.sizes);
+    this.assertRecipeQuantities(input.ingredients);
 
     const existing = await this.findProductRow(id);
     if (!existing) {
       throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+
+    if (input.ingredients !== undefined) {
+      const activeSizeIds = await this.resolveActiveSizeIdsAfterPatch(
+        id,
+        input.sizes,
+      );
+      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds);
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -948,6 +1468,10 @@ export class CatalogService {
 
       for (const size of input.sizes ?? []) {
         await this.upsertProductSize(manager, id, size);
+      }
+
+      if (input.ingredients !== undefined) {
+        await this.writeRecipe(manager, id, input.ingredients);
       }
     });
 
@@ -1038,6 +1562,24 @@ export class CatalogService {
       id: row.id,
       name: row.name,
       sortOrder: Number(row.sort_order),
+    }));
+  }
+
+  /**
+   * `GET /admin/ingredients`: TODOS los insumos, para el selector de
+   * recetas del editor de productos. Sin filtro de ningún tipo.
+   */
+  async listIngredientsForAdmin(): Promise<AdminIngredientOptionDto[]> {
+    const rows: Array<{ id: string; name: string; unit: string }> =
+      await this.dataSource.query(
+        `select id, name, unit
+         from ingredients
+         order by name asc`,
+      );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      unit: row.unit,
     }));
   }
 
