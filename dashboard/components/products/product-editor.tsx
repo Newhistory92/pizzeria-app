@@ -137,7 +137,7 @@ const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong
 const BUTTON_DANGER = `${BUTTON_BASE} border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`;
 
 const TEXT_INPUT =
-  'w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-primary)]';
+  'w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-text-primary)]';
 
 /**
  * Modal de alta/edición de un producto: foto, nombre, categoría, descripción,
@@ -585,7 +585,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                 {form.sizeRows.map((row) => (
                   <div key={row.sizeId} className="flex flex-col gap-1">
                     <div className="flex items-center gap-2">
-                      <span className="w-24 shrink-0 text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+                      <span className="w-24 shrink-0 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                         {row.sizeName}
                       </span>
                       <input
@@ -596,7 +596,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                         onChange={(event) => handlePriceChange(row.sizeId, event.target.value)}
                         className={TEXT_INPUT}
                       />
-                      <label className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+                      <label className="flex shrink-0 items-center gap-1 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                         <input
                           type="checkbox"
                           aria-label={`A la venta: ${row.sizeName}`}
@@ -635,7 +635,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                 )}
               </fieldset>
 
-              <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+              <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 <input
                   type="checkbox"
                   aria-label="Permite mitad y mitad"
@@ -645,7 +645,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                 Permite mitad y mitad
               </label>
 
-              <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+              <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 <input
                   type="checkbox"
                   aria-label="Disponible para la venta"
