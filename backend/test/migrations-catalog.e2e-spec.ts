@@ -63,4 +63,16 @@ describe('Migración de catálogo (e2e)', () => {
     const col = await columnInfo('product_ingredients', 'size_id');
     expect(col.is_nullable).toBe('YES');
   });
+
+  it('product_ingredients tiene visible_to_customer, no nulo y por default true', async () => {
+    const info = await columnInfo('product_ingredients', 'visible_to_customer');
+    expect(info.is_nullable).toBe('NO');
+    expect(info.data_type).toBe('boolean');
+    const [row] = await dataSource.query(
+      `select column_default from information_schema.columns
+       where table_schema='public' and table_name='product_ingredients'
+         and column_name='visible_to_customer'`,
+    );
+    expect(row.column_default).toBe('true');
+  });
 });
