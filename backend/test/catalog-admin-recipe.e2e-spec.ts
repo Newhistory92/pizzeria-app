@@ -27,6 +27,9 @@ describe('GET /admin/ingredients (e2e)', () => {
   let staffToken: string;
 
   const seededIngredientIds: string[] = [];
+  const seededProductIds: string[] = [];
+  const seededCategoryIds: string[] = [];
+  const seededSizeIds: string[] = [];
 
   const auth = (token: string): Record<string, string> => ({
     Authorization: `Bearer ${token}`,
@@ -62,6 +65,84 @@ describe('GET /admin/ingredients (e2e)', () => {
     return row.id;
   };
 
+  const seedCategory = async (): Promise<string> => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const [row] = await dataSource.query(
+      `insert into categories (name) values ($1) returning id`,
+      [`Categoria receta test ${suffix}`],
+    );
+    seededCategoryIds.push(row.id);
+    return row.id;
+  };
+
+  const seedSize = async (name: string, sortOrder: number): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into sizes (name, sort_order) values ($1, $2) returning id`,
+      [name, sortOrder],
+    );
+    seededSizeIds.push(row.id);
+    return row.id;
+  };
+
+  /**
+   * Producto con sus tamaños (todos activos por default). Devuelve el id
+   * del producto y los ids de tamaño en el mismo orden que `sizes`, para que
+   * los tests puedan desestructurar `[chicaId, grandeId] = sizeIds`.
+   */
+  const seedProductWithSizes = async (
+    name: string,
+    sizes: Array<{
+      name: string;
+      sortOrder: number;
+      basePriceCents: number;
+      active?: boolean;
+    }>,
+  ): Promise<{ productId: string; sizeIds: string[] }> => {
+    const categoryId = await seedCategory();
+    const [row] = await dataSource.query(
+      `insert into products (category_id, name, active)
+       values ($1, $2, true) returning id`,
+      [categoryId, name],
+    );
+    const productId = row.id as string;
+    seededProductIds.push(productId);
+
+    const sizeIds: string[] = [];
+    for (const sizeSpec of sizes) {
+      const sizeId = await seedSize(sizeSpec.name, sizeSpec.sortOrder);
+      sizeIds.push(sizeId);
+      await dataSource.query(
+        `insert into product_sizes (product_id, size_id, base_price_cents, active)
+         values ($1, $2, $3, $4)`,
+        [productId, sizeId, sizeSpec.basePriceCents, sizeSpec.active ?? true],
+      );
+    }
+
+    return { productId, sizeIds };
+  };
+
+  const seedProductIngredient = async (
+    productId: string,
+    sizeId: string | null,
+    ingredientId: string,
+    quantity: number,
+    options: { visibleToCustomer?: boolean; removable?: boolean } = {},
+  ): Promise<void> => {
+    await dataSource.query(
+      `insert into product_ingredients
+         (product_id, size_id, ingredient_id, quantity, removable, visible_to_customer)
+       values ($1, $2, $3, $4, $5, $6)`,
+      [
+        productId,
+        sizeId,
+        ingredientId,
+        quantity.toFixed(3),
+        options.removable ?? false,
+        options.visibleToCustomer ?? true,
+      ],
+    );
+  };
+
   beforeAll(async () => {
     env = loadEnv();
 
@@ -92,6 +173,29 @@ describe('GET /admin/ingredients (e2e)', () => {
   });
 
   afterAll(async () => {
+    if (seededProductIds.length > 0) {
+      await dataSource.query(
+        `delete from product_ingredients where product_id = any($1)`,
+        [seededProductIds],
+      );
+      await dataSource.query(
+        `delete from product_sizes where product_id = any($1)`,
+        [seededProductIds],
+      );
+      await dataSource.query(`delete from products where id = any($1)`, [
+        seededProductIds,
+      ]);
+    }
+    if (seededSizeIds.length > 0) {
+      await dataSource.query(`delete from sizes where id = any($1)`, [
+        seededSizeIds,
+      ]);
+    }
+    if (seededCategoryIds.length > 0) {
+      await dataSource.query(`delete from categories where id = any($1)`, [
+        seededCategoryIds,
+      ]);
+    }
     if (seededIngredientIds.length > 0) {
       await dataSource.query(`delete from ingredients where id = any($1)`, [
         seededIngredientIds,
@@ -129,5 +233,112 @@ describe('GET /admin/ingredients (e2e)', () => {
       .get('/admin/ingredients')
       .set(auth(staffToken));
     expect(response.status).toBe(403);
+  });
+
+  /**
+   * `GET /admin/products/:id` (Task 3 del plan de receta de producto): la
+   * receta viaja expandida a una entrada por tamaño activo.
+   */
+  it('devuelve la receta con una cantidad por tamaño activo', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta tamaños ${suffix}`,
+      [
+        { name: `Chica receta ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        { name: `Grande receta ${suffix}`, sortOrder: 20, basePriceCents: 800000 },
+      ],
+    );
+    const [chicaId, grandeId] = sizeIds;
+    await seedProductIngredient(productId, chicaId, muzzarellaId, 0.2);
+    await seedProductIngredient(productId, grandeId, muzzarellaId, 0.4);
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body.ingredients).toEqual([
+      {
+        ingredientId: muzzarellaId,
+        ingredientName: `Muzzarella ${suffix}`,
+        unit: 'kg',
+        visibleToCustomer: true,
+        quantities: [
+          { sizeId: chicaId, quantityThousandths: 200 },
+          { sizeId: grandeId, quantityThousandths: 400 },
+        ],
+      },
+    ]);
+  });
+
+  it('expande una fila con size_id null a todos los tamaños activos', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const masaId = await seedIngredient(`Masa null ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta masa null ${suffix}`,
+      [
+        { name: `Chica masa null ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        { name: `Grande masa null ${suffix}`, sortOrder: 20, basePriceCents: 800000 },
+      ],
+    );
+    const [chicaId, grandeId] = sizeIds;
+    await seedProductIngredient(productId, null, masaId, 0.1);
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    const masa = response.body.ingredients.find(
+      (i: any) => i.ingredientId === masaId,
+    );
+    expect(masa.quantities).toEqual([
+      { sizeId: chicaId, quantityThousandths: 100 },
+      { sizeId: grandeId, quantityThousandths: 100 },
+    ]);
+  });
+
+  it('la fila puntual del tamaño le gana a la genérica', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const masaId = await seedIngredient(`Masa override ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta masa override ${suffix}`,
+      [
+        { name: `Chica masa override ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        { name: `Grande masa override ${suffix}`, sortOrder: 20, basePriceCents: 800000 },
+      ],
+    );
+    const [chicaId, grandeId] = sizeIds;
+    await seedProductIngredient(productId, null, masaId, 0.1);
+    await seedProductIngredient(productId, grandeId, masaId, 0.15);
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    const masa = response.body.ingredients.find(
+      (i: any) => i.ingredientId === masaId,
+    );
+    expect(masa.quantities).toEqual([
+      { sizeId: chicaId, quantityThousandths: 100 },
+      { sizeId: grandeId, quantityThousandths: 150 },
+    ]);
+  });
+
+  it('un producto sin receta devuelve ingredients vacío', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const { productId } = await seedProductWithSizes(
+      `Receta vacía ${suffix}`,
+      [{ name: `Chica vacía ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body.ingredients).toEqual([]);
   });
 });

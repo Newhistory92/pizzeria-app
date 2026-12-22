@@ -182,8 +182,32 @@ export interface AdminProductSizeDto {
   active: boolean;
 }
 
+/**
+ * Cantidad de un ingrediente para un tamaño activo puntual, ya resuelta
+ * (genérica vs. puntual — ver `getProductForAdmin`). En milésimas enteras,
+ * igual que `recipeFor` en `inventory.service.ts`.
+ */
+export interface AdminProductIngredientQuantityDto {
+  sizeId: string;
+  quantityThousandths: number;
+}
+
+/**
+ * Receta de un ingrediente en `GET /admin/products/:id`: una entrada por
+ * ingrediente, con una cantidad por cada tamaño activo del producto donde
+ * se pudo resolver (puntual o genérica expandida).
+ */
+export interface AdminProductIngredientDto {
+  ingredientId: string;
+  ingredientName: string;
+  unit: string;
+  visibleToCustomer: boolean;
+  quantities: AdminProductIngredientQuantityDto[];
+}
+
 export interface AdminProductDetailDto extends AdminProductDto {
   sizes: AdminProductSizeDto[];
+  ingredients: AdminProductIngredientDto[];
 }
 
 export interface CreateSizeInput {
@@ -469,6 +493,10 @@ export class CatalogService {
       [id],
     );
 
+    const activeSizeIds = sizeRows
+      .filter((row) => row.active)
+      .map((row) => row.size_id);
+
     return {
       ...product,
       sizes: sizeRows.map((row) => ({
@@ -477,7 +505,121 @@ export class CatalogService {
         basePriceCents: Number(row.base_price_cents),
         active: row.active,
       })),
+      ingredients: await this.loadRecipeForAdmin(id, activeSizeIds),
     };
+  }
+
+  /**
+   * Receta de `GET /admin/products/:id`: una entrada por ingrediente,
+   * ordenada por `ingredientName asc` (orden que ya trae la query), con una
+   * cantidad por cada tamaño ACTIVO del producto.
+   *
+   * La resolución genérica-vs-puntual es la misma que `recipeFor` en
+   * `inventory.service.ts`: primero se cargan las filas con `size_id is
+   * null` (aplican a todos los tamaños activos), después se pisan con las
+   * filas puntuales de ese tamaño. Si ninguna de las dos existe para un
+   * tamaño, ese tamaño se omite de `quantities` (no se inventa un 0).
+   *
+   * `visibleToCustomer` sale de cualquiera de las filas del ingrediente (la
+   * UI las mantiene iguales entre sí); si filas legacy discrepan, gana
+   * `true` sólo si lo es en TODAS (AND, no OR).
+   */
+  private async loadRecipeForAdmin(
+    productId: string,
+    activeSizeIds: string[],
+  ): Promise<AdminProductIngredientDto[]> {
+    const rows: Array<{
+      size_id: string | null;
+      ingredient_id: string;
+      ingredient_name: string;
+      unit: string;
+      quantity: string;
+      visible_to_customer: boolean;
+    }> = await this.dataSource.query(
+      `select pi.size_id, pi.ingredient_id, i.name as ingredient_name,
+              i.unit, pi.quantity, pi.visible_to_customer
+       from product_ingredients pi
+       join ingredients i on i.id = pi.ingredient_id
+       where pi.product_id = $1
+       order by i.name asc`,
+      [productId],
+    );
+
+    /** Única conversión de string decimal a número: milésimas enteras. */
+    const toThousandths = (quantity: string): number =>
+      Math.round(Number(quantity) * 1000);
+
+    interface IngredientMeta {
+      ingredientName: string;
+      unit: string;
+      visibleToCustomer: boolean;
+    }
+    // El orden de inserción de este Map sigue el de `rows` (ya viene
+    // `order by i.name asc`), así que recorrerlo alcanza para cumplir el
+    // orden pedido sin un sort adicional en JS.
+    const metaByIngredient = new Map<string, IngredientMeta>();
+    for (const row of rows) {
+      const existing = metaByIngredient.get(row.ingredient_id);
+      if (existing) {
+        existing.visibleToCustomer =
+          existing.visibleToCustomer && row.visible_to_customer;
+      } else {
+        metaByIngredient.set(row.ingredient_id, {
+          ingredientName: row.ingredient_name,
+          unit: row.unit,
+          visibleToCustomer: row.visible_to_customer,
+        });
+      }
+    }
+
+    const quantitiesByIngredient = new Map<string, Map<string, number>>();
+    const setQuantity = (
+      ingredientId: string,
+      sizeId: string,
+      quantityThousandths: number,
+    ): void => {
+      let bySize = quantitiesByIngredient.get(ingredientId);
+      if (!bySize) {
+        bySize = new Map<string, number>();
+        quantitiesByIngredient.set(ingredientId, bySize);
+      }
+      bySize.set(sizeId, quantityThousandths);
+    };
+
+    // 1º paso: las genéricas (`size_id is null`) expandidas a cada tamaño activo.
+    for (const row of rows) {
+      if (row.size_id !== null) {
+        continue;
+      }
+      for (const sizeId of activeSizeIds) {
+        setQuantity(row.ingredient_id, sizeId, toThousandths(row.quantity));
+      }
+    }
+    // 2º paso: las puntuales pisan la genérica para ese tamaño puntual.
+    for (const row of rows) {
+      if (row.size_id === null || !activeSizeIds.includes(row.size_id)) {
+        continue;
+      }
+      setQuantity(row.ingredient_id, row.size_id, toThousandths(row.quantity));
+    }
+
+    return Array.from(metaByIngredient.entries()).map(
+      ([ingredientId, meta]) => {
+        const bySize = quantitiesByIngredient.get(ingredientId);
+        return {
+          ingredientId,
+          ingredientName: meta.ingredientName,
+          unit: meta.unit,
+          visibleToCustomer: meta.visibleToCustomer,
+          quantities: activeSizeIds
+            .filter((sizeId) => bySize?.has(sizeId))
+            .map((sizeId) => ({
+              sizeId,
+              quantityThousandths: bySize!.get(sizeId)!,
+            })),
+        };
+      },
+    );
   }
 
   /**
