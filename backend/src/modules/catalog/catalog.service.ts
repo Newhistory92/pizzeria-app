@@ -247,6 +247,18 @@ export interface AdminIngredientDto {
   costPerUnitCents: number;
 }
 
+/**
+ * Forma liviana de un insumo para el selector de recetas del editor de
+ * productos (Task 2 del plan de receta de producto). A diferencia de
+ * `AdminIngredientDto` no expone stock/costo: el picker solo necesita
+ * nombre y unidad.
+ */
+export interface AdminIngredientOptionDto {
+  id: string;
+  name: string;
+  unit: string;
+}
+
 export interface CreateModifierGroupInput {
   productId?: string | null;
   name: string;
@@ -1038,6 +1050,24 @@ export class CatalogService {
       id: row.id,
       name: row.name,
       sortOrder: Number(row.sort_order),
+    }));
+  }
+
+  /**
+   * `GET /admin/ingredients`: TODOS los insumos, para el selector de
+   * recetas del editor de productos. Sin filtro de ningún tipo.
+   */
+  async listIngredientsForAdmin(): Promise<AdminIngredientOptionDto[]> {
+    const rows: Array<{ id: string; name: string; unit: string }> =
+      await this.dataSource.query(
+        `select id, name, unit
+         from ingredients
+         order by name asc`,
+      );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      unit: row.unit,
     }));
   }
 
