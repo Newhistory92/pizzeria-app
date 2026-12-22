@@ -123,6 +123,19 @@ export interface CreateProductInput {
   sizes?: AdminProductSizeInput[];
 }
 
+/**
+ * Receta de un ingrediente en el body de `PATCH /admin/products/:id` (Task 4
+ * del plan de receta de producto): una cantidad por cada tamaño donde
+ * aplica. A diferencia de `AdminProductIngredientDto` (lectura) nunca trae
+ * una fila `size_id is null` — ese atajo "genérico" sólo se puede cargar
+ * hoy por seed/migración, nunca por este endpoint.
+ */
+export interface AdminProductIngredientInput {
+  ingredientId: string;
+  visibleToCustomer: boolean;
+  quantities: Array<{ sizeId: string; quantityThousandths: number }>;
+}
+
 export interface UpdateProductInput {
   categoryId?: string;
   name?: string;
@@ -132,6 +145,7 @@ export interface UpdateProductInput {
   allowsHalves?: boolean;
   active?: boolean;
   sizes?: AdminProductSizeInput[];
+  ingredients?: AdminProductIngredientInput[];
 }
 
 export interface AdminProductDto {
@@ -1025,6 +1039,190 @@ export class CatalogService {
     }
   }
 
+  /**
+   * Valida la FORMA de cada cantidad (sin tocar la base) antes de abrir la
+   * transacción, misma razón que `assertSizesCents`.
+   */
+  private assertRecipeQuantities(
+    ingredients: AdminProductIngredientInput[] | undefined,
+  ): void {
+    for (const ingredient of ingredients ?? []) {
+      for (const quantity of ingredient.quantities) {
+        if (
+          typeof quantity.quantityThousandths !== 'number' ||
+          !Number.isInteger(quantity.quantityThousandths) ||
+          quantity.quantityThousandths < 0
+        ) {
+          throw new BadRequestException(
+            'ingredients[].quantities[].quantityThousandths debe ser un entero no negativo',
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Tamaños activos del producto DESPUÉS de aplicar los cambios de
+   * `sizes` de este mismo PATCH (que puede llegar en el mismo body que
+   * `ingredients`): un tamaño nuevo o reactivado en `sizes` ya cuenta como
+   * activo acá, y uno desactivado deja de contar, aunque todavía no se haya
+   * escrito nada en la base.
+   */
+  private async resolveActiveSizeIdsAfterPatch(
+    productId: string,
+    sizesInput: AdminProductSizeInput[] | undefined,
+  ): Promise<string[]> {
+    const currentRows: Array<{ size_id: string; active: boolean }> =
+      await this.dataSource.query(
+        `select size_id, active from product_sizes where product_id = $1`,
+        [productId],
+      );
+
+    const activeById = new Map<string, boolean>();
+    for (const row of currentRows) {
+      activeById.set(row.size_id, row.active);
+    }
+    for (const size of sizesInput ?? []) {
+      activeById.set(size.sizeId, size.active ?? true);
+    }
+
+    return Array.from(activeById.entries())
+      .filter(([, active]) => active)
+      .map(([sizeId]) => sizeId);
+  }
+
+  /**
+   * Validación contra catálogo (Task 4): corre ANTES de abrir la
+   * transacción, así un `ingredientId`/`sizeId` inválido o un par
+   * duplicado da `BadRequestException` en vez de reventar el `INSERT` con
+   * un 500 de FK/unique a mitad de la escritura.
+   */
+  private async assertRecipeAgainstCatalog(
+    ingredients: AdminProductIngredientInput[],
+    activeSizeIds: string[],
+  ): Promise<void> {
+    const ingredientIds = [...new Set(ingredients.map((i) => i.ingredientId))];
+    if (ingredientIds.length > 0) {
+      const rows: Array<{ id: string }> = await this.dataSource.query(
+        `select id from ingredients where id = any($1)`,
+        [ingredientIds],
+      );
+      const existingIds = new Set(rows.map((row) => row.id));
+      for (const ingredientId of ingredientIds) {
+        if (!existingIds.has(ingredientId)) {
+          throw new BadRequestException(`El insumo ${ingredientId} no existe`);
+        }
+      }
+    }
+
+    const seenPairs = new Set<string>();
+    for (const ingredient of ingredients) {
+      for (const quantity of ingredient.quantities) {
+        if (!activeSizeIds.includes(quantity.sizeId)) {
+          throw new BadRequestException(
+            `El tamaño ${quantity.sizeId} no es un tamaño activo de este producto`,
+          );
+        }
+        const pairKey = `${ingredient.ingredientId}:${quantity.sizeId}`;
+        if (seenPairs.has(pairKey)) {
+          throw new BadRequestException(
+            `El insumo ${ingredient.ingredientId} está repetido para el tamaño ${quantity.sizeId}`,
+          );
+        }
+        seenPairs.add(pairKey);
+      }
+    }
+  }
+
+  /**
+   * Inversa de `toThousandths` (`loadRecipeForAdmin`/`inventory.service.ts`):
+   * milésimas enteras a string `numeric(10,3)`, armada por slicing de
+   * dígitos — nunca `/ 1000` en punto flotante, que para algunas milésimas
+   * (p.ej. 29999) redondearía mal el string final.
+   */
+  private thousandthsToNumeric(quantityThousandths: number): string {
+    const sign = quantityThousandths < 0 ? '-' : '';
+    const digits = Math.abs(quantityThousandths).toString().padStart(4, '0');
+    const integerPart = digits.slice(0, -3);
+    const fractionalPart = digits.slice(-3);
+    return `${sign}${integerPart}.${fractionalPart}`;
+  }
+
+  /**
+   * Escritura de la receta (Task 4), dentro de la transacción de
+   * `updateProduct`, después de que el bucle de `upsertProductSize` ya
+   * aplicó los cambios de `sizes` de este mismo PATCH. Reemplaza la receta
+   * de los tamaños ACTIVOS (post-PATCH): el `DELETE` sólo alcanza esas
+   * filas — las de tamaños inactivos y las de `size_id is null` sobreviven
+   * intactas porque nunca matchean `size_id = any(<activos>)`.
+   *
+   * `removable` de cada fila nueva se copia de la fila previa del mismo
+   * `(ingredientId, sizeId)`; si no existía, de la fila `size_id is null`
+   * de ese insumo; si tampoco, `false`. Por eso las filas existentes se
+   * leen ANTES del `DELETE`, en la misma transacción.
+   */
+  private async writeRecipe(
+    manager: EntityManager,
+    productId: string,
+    ingredients: AdminProductIngredientInput[],
+  ): Promise<void> {
+    const activeSizeRows: Array<{ size_id: string }> = await manager.query(
+      `select size_id from product_sizes where product_id = $1 and active = true`,
+      [productId],
+    );
+    const activeSizeIds = activeSizeRows.map((row) => row.size_id);
+
+    const existingRows: Array<{
+      size_id: string | null;
+      ingredient_id: string;
+      removable: boolean;
+    }> = await manager.query(
+      `select size_id, ingredient_id, removable
+       from product_ingredients
+       where product_id = $1`,
+      [productId],
+    );
+
+    const removableByPair = new Map<string, boolean>();
+    const removableByIngredientGeneric = new Map<string, boolean>();
+    for (const row of existingRows) {
+      if (row.size_id === null) {
+        removableByIngredientGeneric.set(row.ingredient_id, row.removable);
+      } else {
+        removableByPair.set(`${row.ingredient_id}:${row.size_id}`, row.removable);
+      }
+    }
+
+    if (activeSizeIds.length > 0) {
+      await manager.query(
+        `delete from product_ingredients where product_id = $1 and size_id = any($2)`,
+        [productId, activeSizeIds],
+      );
+    }
+
+    for (const ingredient of ingredients) {
+      for (const quantity of ingredient.quantities) {
+        const removable =
+          removableByPair.get(`${ingredient.ingredientId}:${quantity.sizeId}`) ??
+          removableByIngredientGeneric.get(ingredient.ingredientId) ??
+          false;
+        await manager.query(
+          `insert into product_ingredients
+             (product_id, size_id, ingredient_id, quantity, removable, visible_to_customer)
+           values ($1, $2, $3, $4, $5, $6)`,
+          [
+            productId,
+            quantity.sizeId,
+            ingredient.ingredientId,
+            this.thousandthsToNumeric(quantity.quantityThousandths),
+            removable,
+            ingredient.visibleToCustomer,
+          ],
+        );
+      }
+    }
+  }
+
   async createProduct(input: CreateProductInput): Promise<AdminProductDto> {
     this.assertSizesCents(input.sizes);
 
@@ -1065,10 +1263,19 @@ export class CatalogService {
     input: UpdateProductInput,
   ): Promise<AdminProductDto> {
     this.assertSizesCents(input.sizes);
+    this.assertRecipeQuantities(input.ingredients);
 
     const existing = await this.findProductRow(id);
     if (!existing) {
       throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+
+    if (input.ingredients !== undefined) {
+      const activeSizeIds = await this.resolveActiveSizeIdsAfterPatch(
+        id,
+        input.sizes,
+      );
+      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds);
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -1102,6 +1309,10 @@ export class CatalogService {
 
       for (const size of input.sizes ?? []) {
         await this.upsertProductSize(manager, id, size);
+      }
+
+      if (input.ingredients !== undefined) {
+        await this.writeRecipe(manager, id, input.ingredients);
       }
     });
 

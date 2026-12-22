@@ -341,4 +341,327 @@ describe('GET /admin/ingredients (e2e)', () => {
     expect(response.status).toBe(200);
     expect(response.body.ingredients).toEqual([]);
   });
+
+  /**
+   * `PATCH /admin/products/:id` (Task 4 del plan de receta de producto):
+   * la receta se reemplaza, acotada a los tamaños activos del producto.
+   */
+  it('guarda una cantidad distinta por tamaño', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella patch ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta patch ${suffix}`,
+      [
+        { name: `Chica patch ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        { name: `Grande patch ${suffix}`, sortOrder: 20, basePriceCents: 800000 },
+      ],
+    );
+    const [chicaId, grandeId] = sizeIds;
+
+    const okResponse = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [
+              { sizeId: chicaId, quantityThousandths: 200 },
+              { sizeId: grandeId, quantityThousandths: 400 },
+            ],
+          },
+        ],
+      });
+    expect(okResponse.status).toBe(200);
+
+    const getResponse = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    expect(getResponse.body.ingredients).toEqual([
+      {
+        ingredientId: muzzarellaId,
+        ingredientName: `Muzzarella patch ${suffix}`,
+        unit: 'kg',
+        visibleToCustomer: true,
+        quantities: [
+          { sizeId: chicaId, quantityThousandths: 200 },
+          { sizeId: grandeId, quantityThousandths: 400 },
+        ],
+      },
+    ]);
+
+    // Un PATCH que falla la validación (sizeId que no es del producto) no
+    // debe tocar la receta ya guardada.
+    const badResponse = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [
+              { sizeId: '00000000-0000-0000-0000-000000000000', quantityThousandths: 999 },
+            ],
+          },
+        ],
+      });
+    expect(badResponse.status).toBe(400);
+
+    const afterBadResponse = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    expect(afterBadResponse.body.ingredients).toEqual(getResponse.body.ingredients);
+  });
+
+  it('sacar un ingrediente del payload lo borra de la receta', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella sacar ${suffix}`, 'kg');
+    const jamonId = await seedIngredient(`Jamón sacar ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta sacar ${suffix}`,
+      [{ name: `Chica sacar ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+    await seedProductIngredient(productId, chicaId, muzzarellaId, 0.2);
+    await seedProductIngredient(productId, chicaId, jamonId, 0.1);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(200);
+
+    const getResponse = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    expect(
+      getResponse.body.ingredients.map((i: any) => i.ingredientId),
+    ).toEqual([muzzarellaId]);
+  });
+
+  it('no toca la receta cuando ingredients viene undefined', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella undefined ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta undefined ${suffix}`,
+      [{ name: `Chica undefined ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+    await seedProductIngredient(productId, chicaId, muzzarellaId, 0.2);
+
+    await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({ name: `Otro nombre ${suffix}` });
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    expect(response.body.ingredients).toHaveLength(1);
+  });
+
+  it('no borra la receta de un tamaño inactivo', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella inactivo ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta inactivo ${suffix}`,
+      [
+        { name: `Chica inactivo ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        {
+          name: `Grande inactivo ${suffix}`,
+          sortOrder: 20,
+          basePriceCents: 800000,
+          active: false,
+        },
+      ],
+    );
+    const [chicaId, grandeId] = sizeIds;
+    await seedProductIngredient(productId, grandeId, muzzarellaId, 0.4);
+
+    await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+
+    const [row] = await dataSource.query(
+      `select quantity from product_ingredients where product_id = $1 and size_id = $2 and ingredient_id = $3`,
+      [productId, grandeId, muzzarellaId],
+    );
+    expect(row.quantity).toBe('0.400');
+  });
+
+  it('no borra la fila con size_id null', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const masaId = await seedIngredient(`Masa null patch ${suffix}`, 'kg');
+    const muzzarellaId = await seedIngredient(`Muzzarella null patch ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta null patch ${suffix}`,
+      [{ name: `Chica null patch ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+    await seedProductIngredient(productId, null, masaId, 0.1);
+
+    await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+
+    const [row] = await dataSource.query(
+      `select quantity from product_ingredients where product_id = $1 and size_id is null and ingredient_id = $2`,
+      [productId, masaId],
+    );
+    expect(row.quantity).toBe('0.100');
+  });
+
+  it('preserva removable al reescribir la receta', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const cebollaId = await seedIngredient(`Cebolla removable ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta removable ${suffix}`,
+      [{ name: `Chica removable ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+    await seedProductIngredient(productId, chicaId, cebollaId, 0.05, {
+      removable: true,
+    });
+
+    await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: cebollaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 60 }],
+          },
+        ],
+      });
+
+    const [row] = await dataSource.query(
+      `select removable from product_ingredients where product_id = $1 and size_id = $2 and ingredient_id = $3`,
+      [productId, chicaId, cebollaId],
+    );
+    expect(row.removable).toBe(true);
+  });
+
+  it('rechaza con 400 un ingredientId inexistente', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta ingrediente inexistente ${suffix}`,
+      [
+        {
+          name: `Chica ingrediente inexistente ${suffix}`,
+          sortOrder: 10,
+          basePriceCents: 500000,
+        },
+      ],
+    );
+    const [chicaId] = sizeIds;
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: '00000000-0000-0000-0000-000000000000',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+  });
+
+  it('rechaza con 400 un sizeId que no es del producto', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella size ajeno ${suffix}`, 'kg');
+    const { productId } = await seedProductWithSizes(
+      `Receta size ajeno ${suffix}`,
+      [
+        {
+          name: `Chica size ajeno ${suffix}`,
+          sortOrder: 10,
+          basePriceCents: 500000,
+        },
+      ],
+    );
+    const otroSizeId = await seedSize(`Tamaño ajeno ${suffix}`, 30);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: otroSizeId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+  });
+
+  it('rechaza con 400 un par (ingrediente, tamaño) duplicado', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella duplicado ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta duplicado ${suffix}`,
+      [
+        {
+          name: `Chica duplicado ${suffix}`,
+          sortOrder: 10,
+          basePriceCents: 500000,
+        },
+      ],
+    );
+    const [chicaId] = sizeIds;
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 200 }],
+          },
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 300 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+  });
 });
