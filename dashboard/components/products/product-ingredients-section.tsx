@@ -1,5 +1,6 @@
 'use client';
 
+import { BUTTON_SECONDARY, TEXT_INPUT } from './product-editor';
 import { parseQuantityToThousandths } from '../../lib/products/quantity';
 import type { IngredientOption } from '../../lib/products/types';
 
@@ -27,16 +28,6 @@ export interface ProductIngredientsSectionProps {
   disabled: boolean;
   onChange(rows: IngredientRowState[]): void;
 }
-
-// Mismas constantes de clase que el fieldset "Precios por tamaño" de
-// `product-editor.tsx` (no exportadas desde ahí) — misma apariencia, mismo
-// uso de tokens Tailwind v4 vía valor arbitrario, nunca hex crudo.
-const TEXT_INPUT =
-  'w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-text-primary)]';
-
-const BUTTON_BASE =
-  'rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold shadow-[var(--shadow-button)] transition-colors disabled:cursor-not-allowed disabled:opacity-50';
-const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
 
 /**
  * Marca error en toda celda de un tamaño activo que esté vacía o no parsee
