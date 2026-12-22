@@ -840,6 +840,119 @@ describe('ProductEditor', () => {
     ]);
   });
 
+  it('borrar el precio de un tamaño YA activo no pierde su celda de receta ni la cantidad guardada (regresión post-revisión final)', async () => {
+    // Revisión post-revisión final: `willBeActiveAfterSave` tiene que seguir
+    // contando "Chica" como activo cuando su precio queda sin parsear, si ya
+    // estaba activo en la base (`originallyActiveSizeIds`) — el backend
+    // (`resolveActiveSizeIdsAfterPatch`) conserva su `active`/precio
+    // persistidos porque `sizesPayload` directamente no manda ese `sizeId`
+    // sin un precio que parsee. Si la grilla dejara de contarlo como activo
+    // acá, perdería en silencio la celda (y la cantidad ya guardada) de un
+    // tamaño que en la base sigue activo y vendible.
+    let captured: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(
+      buildDetail({
+        sizes: [
+          { sizeId: 'size-chica', sizeName: 'Chica', basePriceCents: 450000, active: true },
+          { sizeId: 'size-grande', sizeName: 'Grande', basePriceCents: 650000, active: true },
+        ],
+        ingredients: [
+          {
+            ingredientId: 'ing-queso',
+            ingredientName: 'Queso',
+            unit: 'kg',
+            visibleToCustomer: true,
+            quantities: [
+              { sizeId: 'size-chica', quantityThousandths: 200 },
+              { sizeId: 'size-grande', quantityThousandths: 300 },
+            ],
+          },
+        ],
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    // El admin borra el precio de "Chica" (tamaño ya activo) para retipearlo.
+    fireEvent.change(screen.getByLabelText('Precio Chica'), { target: { value: '' } });
+
+    // La celda de receta de "Chica" sigue mostrada y con su cantidad intacta
+    // — el dato no se pierde del estado de la UI, no sólo "no se exige".
+    expect(screen.getByLabelText('Cantidad Queso Chica')).toHaveValue('0,2');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(captured).not.toBeNull());
+    const body = captured as ProductFormInput;
+    expect(body.ingredients).toEqual([
+      {
+        ingredientId: 'ing-queso',
+        visibleToCustomer: true,
+        quantities: [
+          { sizeId: 'size-chica', quantityThousandths: 200 },
+          { sizeId: 'size-grande', quantityThousandths: 300 },
+        ],
+      },
+    ]);
+    // "Chica" no viaja en `sizes` (sin precio que parsee, el backend
+    // conserva su precio/`active` persistidos) — pero su receta sí viaja.
+    expect(body.sizes).toEqual([{ sizeId: 'size-grande', basePriceCents: 650000, active: true }]);
+  });
+
+  it('un tamaño recién agregado con precio válido sigue contando como activo y manda su receta (sin regresión)', async () => {
+    // Caso normal que `willBeActiveAfterSave` no debe romper: un tamaño que
+    // NO estaba en `originallyActiveSizeIds` (recién agregado esta sesión)
+    // pero con un precio que sí parsea cuenta como activo igual que antes
+    // del fix — primera rama del predicado, independiente de la segunda.
+    let captured: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(
+      buildDetail({
+        ingredients: [
+          {
+            ingredientId: 'ing-queso',
+            ingredientName: 'Queso',
+            unit: 'kg',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+          },
+        ],
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.change(screen.getByLabelText('+ agregar tamaño'), { target: { value: 'size-grande' } });
+    fireEvent.change(screen.getByLabelText('Precio Grande'), { target: { value: '8000' } });
+    expect(screen.getByLabelText('Cantidad Queso Grande')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Cantidad Queso Grande'), { target: { value: '0,3' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(captured).not.toBeNull());
+    expect((captured as ProductFormInput).ingredients).toEqual([
+      {
+        ingredientId: 'ing-queso',
+        visibleToCustomer: true,
+        quantities: [
+          { sizeId: 'size-chica', quantityThousandths: 200 },
+          { sizeId: 'size-grande', quantityThousandths: 300 },
+        ],
+      },
+    ]);
+  });
+
   it('guarda sin ingredients cuando la receta está vacía', async () => {
     let captured: unknown = null;
     server.use(

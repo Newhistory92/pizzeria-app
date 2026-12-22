@@ -139,6 +139,42 @@ function categoryOptionsFor(categories: CategoryOption[], currentCategoryId: str
   return active;
 }
 
+/**
+ * ¿Va a quedar este tamaño realmente activo DESPUÉS de este guardado?
+ *
+ * Tiene que calzar exacto con `resolveActiveSizeIdsAfterPatch`
+ * (`backend/src/modules/catalog/catalog.service.ts`), que arranca del
+ * `active` YA persistido en `product_sizes` y sólo lo pisa con lo que este
+ * guardado mande explícitamente para ese `sizeId` en `sizesPayload`:
+ *
+ * - Si el precio tipeado ahora parsea, `sizesPayload` (ver `handleSave`) SÍ
+ *   manda ese `sizeId` con un `active` explícito — el checkbox de la fila
+ *   (`row.active`) es lo que decide (comportamiento de Important 4, no debe
+ *   regresionar: un tamaño recién agregado o reactivado con precio válido
+ *   cuenta como activo; uno al que se le destildó "a la venta" no, aunque su
+ *   precio siga siendo válido).
+ * - Si el precio tipeado NO parsea (vacío o inválido), `sizesPayload` omite
+ *   por completo ese `sizeId` — el backend nunca se entera de este tamaño en
+ *   este guardado y conserva tal cual su `active` ya persistido. El
+ *   checkbox de la fila no importa acá: no viaja nada que lo exprese. Por
+ *   eso un tamaño que YA estaba activo en el producto (antes de que se
+ *   abriera este editor) sigue contando como activo si el admin sólo borró
+ *   el precio para retipearlo — si no, la grilla de ingredientes perdía la
+ *   celda (y la cantidad ya guardada) de un tamaño que en la base sigue
+ *   activo y vendible.
+ *
+ * `originallyActiveSizeIds` es el `active` persistido tal como estaba al
+ * abrir el editor (`productQuery.data?.sizes`, nunca lo que haya cambiado
+ * en esta sesión) — en alta (`productId === null`) no hay nada persistido
+ * todavía, así que llega vacío y esta segunda rama nunca aplica.
+ */
+function willBeActiveAfterSave(row: SizeRowState, originallyActiveSizeIds: ReadonlySet<string>): boolean {
+  if (parsePriceToCents(row.priceText) !== null) {
+    return row.active;
+  }
+  return originallyActiveSizeIds.has(row.sizeId);
+}
+
 /** Valida los precios tipeados: vacío no es error, inválido sí. Devuelve si hay al menos uno válido. */
 function validateRows(rows: SizeRowState[]): { rows: SizeRowState[]; hasValidPrice: boolean; hasInvalid: boolean } {
   let hasValidPrice = false;
@@ -277,6 +313,18 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
   );
 
   /**
+   * `sizeId`s activos tal como estaban persistidos al abrir este editor —
+   * NUNCA lo que haya cambiado en esta sesión. Es el segundo insumo de
+   * `willBeActiveAfterSave` (ver su comentario): en alta `productQuery.data`
+   * no existe (la query está `enabled: productId !== null`), así que esto
+   * queda vacío, tal como tiene que ser.
+   */
+  const originallyActiveSizeIds = useMemo(
+    () => new Set((productQuery.data?.sizes ?? []).filter((size) => size.active).map((size) => size.sizeId)),
+    [productQuery.data],
+  );
+
+  /**
    * Tamaños activos del producto, para la grilla de cantidades de la receta.
    *
    * Revisión de la ronda final (Important 4): no alcanza con `row.active` —
@@ -287,16 +335,22 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
    * para un tamaño que el guardado ni siquiera va a dejar activo, bloqueando
    * un guardado por lo demás válido o, si se completaba la celda, mandando
    * al backend un `sizeId` que `assertRecipeAgainstCatalog` rechaza con 400
-   * por "no es un tamaño activo". Mismo predicado que usa `handleSave` para
-   * `activeSizeIds` más abajo — una sola fuente de verdad para "qué tamaño
-   * va a quedar realmente activo tras este guardado".
+   * por "no es un tamaño activo".
+   *
+   * Revisión post-revisión final: ese mismo predicado overshooteaba para el
+   * caso inverso — un tamaño YA activo en la base a cuyo precio el admin le
+   * borró el texto (para retipearlo) dejaba de contar como activo acá
+   * aunque `resolveActiveSizeIdsAfterPatch` lo siga viendo activo (ver
+   * `willBeActiveAfterSave`). Ese predicado compartido es ahora la única
+   * fuente de verdad — mismo que usa `handleSave` para `activeSizeIds` más
+   * abajo, para que los dos spots no puedan volver a divergir.
    */
   const activeSizesForIngredients = useMemo(
     () =>
       form.sizeRows
-        .filter((row) => row.active && parsePriceToCents(row.priceText) !== null)
+        .filter((row) => willBeActiveAfterSave(row, originallyActiveSizeIds))
         .map((row) => ({ sizeId: row.sizeId, sizeName: row.sizeName })),
-    [form.sizeRows],
+    [form.sizeRows, originallyActiveSizeIds],
   );
 
   const saveMutation = useMutation({
@@ -436,12 +490,12 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
     // el error crudo del `PATCH`/`POST`, no un mensaje propio del editor.
     const categoryInvalid = form.categoryId === '';
     const { rows: validatedRows, hasValidPrice, hasInvalid } = validateRows(form.sizeRows);
-    // Revisión (Important 4): mismo predicado que `activeSizesForIngredients`
-    // y que el filtro de `sizesPayload` más abajo (`cents !== null`) — un
-    // tamaño activo con precio vacío/inválido no cuenta acá, porque no va a
-    // quedar realmente activo después de este guardado.
+    // Mismo predicado que `activeSizesForIngredients` (`willBeActiveAfterSave`,
+    // ver su comentario) — una sola fuente de verdad para "qué tamaño va a
+    // quedar realmente activo tras este guardado", para que estos dos spots
+    // no puedan divergir.
     const activeSizeIds = validatedRows
-      .filter((row) => row.active && parsePriceToCents(row.priceText) !== null)
+      .filter((row) => willBeActiveAfterSave(row, originallyActiveSizeIds))
       .map((row) => ({ sizeId: row.sizeId }));
     const { rows: validatedIngredientRows, hasInvalid: hasInvalidIngredient } = validateIngredientRows(
       form.ingredientRows,
