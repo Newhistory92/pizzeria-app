@@ -664,4 +664,235 @@ describe('GET /admin/ingredients (e2e)', () => {
       });
     expect(response.status).toBe(400);
   });
+
+  /**
+   * Revisión final (Critical 1): `POST /admin/products` ignoraba
+   * `ingredients` en silencio — el admin cargaba la receta al crear,
+   * guardaba sin error, y al reabrir el producto la receta no estaba.
+   */
+  it('POST /admin/products guarda la receta inicial (Critical 1)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const categoryId = await seedCategory();
+    const chicaSizeId = await seedSize(`Chica alta receta ${suffix}`, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella alta ${suffix}`, 'kg');
+
+    const createResponse = await request(server)
+      .post('/admin/products')
+      .set(auth(adminToken))
+      .send({
+        categoryId,
+        name: `Receta en alta ${suffix}`,
+        sizes: [{ sizeId: chicaSizeId, basePriceCents: 500000, active: true }],
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaSizeId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+    expect(createResponse.status).toBe(201);
+    seededProductIds.push(createResponse.body.id);
+
+    const getResponse = await request(server)
+      .get(`/admin/products/${createResponse.body.id}`)
+      .set(auth(adminToken));
+    expect(getResponse.status).toBe(200);
+    expect(getResponse.body.ingredients).toEqual([
+      {
+        ingredientId: muzzarellaId,
+        ingredientName: `Muzzarella alta ${suffix}`,
+        unit: 'kg',
+        visibleToCustomer: true,
+        quantities: [{ sizeId: chicaSizeId, quantityThousandths: 200 }],
+      },
+    ]);
+  });
+
+  it('rechaza con 400 un ingredientId inexistente en el alta y no crea el producto huérfano', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const categoryId = await seedCategory();
+    const chicaSizeId = await seedSize(`Chica alta invalida ${suffix}`, 10);
+
+    const response = await request(server)
+      .post('/admin/products')
+      .set(auth(adminToken))
+      .send({
+        categoryId,
+        name: `Receta en alta invalida ${suffix}`,
+        sizes: [{ sizeId: chicaSizeId, basePriceCents: 500000, active: true }],
+        ingredients: [
+          {
+            ingredientId: '00000000-0000-0000-0000-000000000000',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaSizeId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+
+    const [row] = await dataSource.query(
+      `select id from products where category_id = $1`,
+      [categoryId],
+    );
+    expect(row).toBeUndefined();
+  });
+
+  /**
+   * Revisión final (Important 2): `visibleToCustomer` es una propiedad del
+   * INGREDIENTE (Decisión 5), pero `writeRecipe` sólo reescribía las filas
+   * de tamaños activos. Una fila legacy `size_id is null` del mismo insumo
+   * se quedaba con el flag viejo (`true` por default) y el endpoint público
+   * seguía mostrando el insumo al cliente aunque el admin lo hubiera
+   * destildado y guardado.
+   */
+  it('destildar "visible para el cliente" apaga TODAS las filas del ingrediente, incluida una legacy size_id null (Important 2)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const masaId = await seedIngredient(`Masa visibilidad ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta visibilidad ${suffix}`,
+      [{ name: `Chica visibilidad ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+    // Fila legacy con size_id null, visible_to_customer = true (el default
+    // de la columna) — nunca tocada por el editor hasta este PATCH.
+    await seedProductIngredient(productId, null, masaId, 0.1, {
+      visibleToCustomer: true,
+    });
+
+    const patchResponse = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: masaId,
+            visibleToCustomer: false,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 100 }],
+          },
+        ],
+      });
+    expect(patchResponse.status).toBe(200);
+
+    // (a) el admin GET muestra visibleToCustomer: false.
+    const getResponse = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    const masa = getResponse.body.ingredients.find(
+      (i: any) => i.ingredientId === masaId,
+    );
+    expect(masa.visibleToCustomer).toBe(false);
+
+    // La fila legacy `size_id is null`, nunca tocada por el DELETE+INSERT
+    // (acotado a tamaños activos), también quedó en `false` por el UPDATE
+    // nuevo — no sólo la fila activa recién reescrita.
+    const [legacyRow] = await dataSource.query(
+      `select visible_to_customer from product_ingredients
+       where product_id = $1 and size_id is null and ingredient_id = $2`,
+      [productId, masaId],
+    );
+    expect(legacyRow.visible_to_customer).toBe(false);
+
+    // (b) el público ya no lo incluye.
+    const publicResponse = await request(server).get(
+      `/catalog/products/${productId}`,
+    );
+    expect(publicResponse.status).toBe(200);
+    const names = publicResponse.body.ingredients.map((i: any) => i.name);
+    expect(names).not.toContain(`Masa visibilidad ${suffix}`);
+  });
+
+  /**
+   * Revisión final (Important 3): un ingrediente cuyas filas sólo aplican a
+   * un tamaño inactivo del producto (sin fila `size_id null` ni fila de
+   * tamaño activo) no se resuelve a ninguna cantidad — antes se devolvía
+   * igual con `quantities: []`, una fila "fantasma" que el editor mostraba
+   * editable pero sin ninguna celda completable, bloqueando cualquier
+   * guardado futuro.
+   */
+  it('no ofrece una fila fantasma para un ingrediente que sólo tiene filas de un tamaño inactivo (Important 3)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const jamonId = await seedIngredient(`Jamón fantasma ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta fantasma ${suffix}`,
+      [
+        { name: `Chica fantasma ${suffix}`, sortOrder: 10, basePriceCents: 500000 },
+        {
+          name: `Grande fantasma ${suffix}`,
+          sortOrder: 20,
+          basePriceCents: 800000,
+          active: false,
+        },
+      ],
+    );
+    const [, grandeId] = sizeIds;
+    // Única fila: tamaño INACTIVO. Ninguna fila activa ni `size_id null`.
+    await seedProductIngredient(productId, grandeId, jamonId, 0.3);
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+    expect(response.status).toBe(200);
+    expect(
+      response.body.ingredients.some((i: any) => i.ingredientId === jamonId),
+    ).toBe(false);
+  });
+
+  /**
+   * Revisión final (Minor 5): el spec pide "mayor a 0", no sólo "no
+   * negativo" — `0` se colaba.
+   */
+  it('rechaza con 400 quantityThousandths = 0 (Minor 5)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella cero ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta cero ${suffix}`,
+      [{ name: `Chica cero ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 0 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+  });
+
+  /**
+   * Revisión final (Minor 6): `product_ingredients.quantity` es
+   * `numeric(10,3)` (máximo 9.999.999,999 → 9_999_999_999 en milésimas).
+   * Antes, un valor por encima de ese tope llegaba al `INSERT` y Postgres
+   * tiraba un overflow crudo (500) a mitad de la transacción.
+   */
+  it('rechaza con 400 (no 500) una cantidad fuera del rango de numeric(10,3) (Minor 6)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const muzzarellaId = await seedIngredient(`Muzzarella overflow ${suffix}`, 'kg');
+    const { productId, sizeIds } = await seedProductWithSizes(
+      `Receta overflow ${suffix}`,
+      [{ name: `Chica overflow ${suffix}`, sortOrder: 10, basePriceCents: 500000 }],
+    );
+    const [chicaId] = sizeIds;
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: muzzarellaId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId: chicaId, quantityThousandths: 10_000_000_000 }],
+          },
+        ],
+      });
+    expect(response.status).toBe(400);
+  });
 });
