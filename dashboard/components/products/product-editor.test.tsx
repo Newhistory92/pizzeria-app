@@ -35,6 +35,7 @@ function buildDetail(overrides: Partial<ProductDetail> = {}): ProductDetail {
     active: true,
     deletedAt: null,
     sizes: [{ sizeId: 'size-chica', sizeName: 'Chica', basePriceCents: 450000, active: true }],
+    ingredients: [],
     ...overrides,
   };
 }

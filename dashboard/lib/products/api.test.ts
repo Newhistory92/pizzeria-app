@@ -15,6 +15,7 @@ import {
   createProduct,
   deleteProduct,
   fetchCategories,
+  fetchIngredients,
   fetchProduct,
   fetchProducts,
   fetchSizes,
@@ -71,6 +72,7 @@ function buildDetail(overrides: Partial<ProductDetail> = {}): ProductDetail {
     sizes: [
       { sizeId: 'size-1', sizeName: 'Chica', basePriceCents: 450000, active: true },
     ],
+    ingredients: [],
     ...overrides,
   };
 }
@@ -123,6 +125,15 @@ describe('fetchSizes', () => {
   });
 });
 
+describe('fetchIngredients', () => {
+  it('pide los insumos para el selector de la receta', async () => {
+    const ingredients = [{ id: 'ingredient-1', name: 'Muzzarella', unit: 'kg' }];
+    server.use(http.get('*/admin/ingredients', () => HttpResponse.json(ingredients)));
+
+    await expect(fetchIngredients(TOKEN)).resolves.toEqual(ingredients);
+  });
+});
+
 describe('setProductAvailability', () => {
   it('manda el nuevo estado de disponibilidad', async () => {
     let capturedBody: unknown = null;
@@ -147,6 +158,7 @@ describe('createProduct', () => {
       allowsHalves: true,
       active: true,
       sizes: [{ sizeId: 'size-1', basePriceCents: 450000, active: true }],
+      ingredients: [],
     };
     let capturedBody: unknown = null;
     server.use(

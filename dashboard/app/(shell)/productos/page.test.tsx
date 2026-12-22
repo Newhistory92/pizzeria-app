@@ -55,6 +55,7 @@ const PRODUCT_DETAIL: ProductDetail = {
   active: true,
   deletedAt: null,
   sizes: [{ sizeId: 'size-chica', sizeName: 'Chica', basePriceCents: 450000, active: true }],
+  ingredients: [],
 };
 
 function mockProducts(products: ProductListItem[]) {
