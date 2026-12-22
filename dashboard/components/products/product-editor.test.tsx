@@ -754,7 +754,15 @@ describe('ProductEditor', () => {
     expect(called).toBe(false);
   });
 
-  it('agregar un tamaño con la receta cargada deja celdas vacías que bloquean el guardado', async () => {
+  it('agregar un tamaño con precio y la receta cargada deja celdas vacías que bloquean el guardado', async () => {
+    // Revisión (Important 4): a este test se le agregó el precio del tamaño
+    // nuevo (antes se dejaba vacío) — sin precio, ese tamaño NUNCA iba a
+    // quedar activo después de este guardado (`sizesPayload` lo descarta en
+    // silencio), así que exigirle una celda de receta era el bug mismo, no
+    // el comportamiento de la Decisión 6 que este test cubre. Con un precio
+    // válido, el tamaño sí va a quedar activo, y la Decisión 6 aplica: cada
+    // ingrediente ya cargado necesita cantidad también para ese tamaño
+    // nuevo.
     let called = false;
     server.use(
       http.patch(`*/admin/products/${PRODUCT_ID}`, () => {
@@ -779,10 +787,57 @@ describe('ProductEditor', () => {
     await waitForLoaded();
 
     fireEvent.change(screen.getByLabelText('+ agregar tamaño'), { target: { value: 'size-grande' } });
+    fireEvent.change(screen.getByLabelText('Precio Grande'), { target: { value: '8000' } });
     fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
 
     expect(await screen.findByText('Cantidad obligatoria.')).toBeInTheDocument();
     expect(called).toBe(false);
+  });
+
+  it('agregar un tamaño con precio vacío no exige ni manda cantidad de receta para ese tamaño (Important 4)', async () => {
+    // Revisión (Important 4): un tamaño recién agregado SIN precio no va a
+    // quedar activo tras el guardado (`sizesPayload` lo descarta), así que
+    // la grilla de ingredientes no debe mostrarle una celda, no debe exigir
+    // que se complete, y el PATCH final no debe mandar esa cantidad ni ese
+    // `sizeId` — nada de esto debería disparar el 400 de
+    // `assertRecipeAgainstCatalog` ("no es un tamaño activo").
+    let captured: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(
+      buildDetail({
+        ingredients: [
+          {
+            ingredientId: 'ing-queso',
+            ingredientName: 'Queso',
+            unit: 'kg',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+          },
+        ],
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.change(screen.getByLabelText('+ agregar tamaño'), { target: { value: 'size-grande' } });
+    // El precio de "Grande" queda vacío a propósito.
+    expect(screen.queryByLabelText('Cantidad Queso Grande')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(captured).not.toBeNull());
+    expect((captured as ProductFormInput).ingredients).toEqual([
+      {
+        ingredientId: 'ing-queso',
+        visibleToCustomer: true,
+        quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+      },
+    ]);
   });
 
   it('guarda sin ingredients cuando la receta está vacía', async () => {
@@ -801,5 +856,37 @@ describe('ProductEditor', () => {
 
     await waitFor(() => expect(captured).not.toBeNull());
     expect((captured as ProductFormInput).ingredients).toEqual([]);
+  });
+
+  it('manda ingredients en el POST al crear un producto (Critical 1)', async () => {
+    // Revisión (Critical 1): el editor ya muestra la sección de ingredientes
+    // también al dar de alta un producto, y `handleSave` arma `ingredients`
+    // para el mismo `ProductFormInput` sin importar si el guardado es
+    // `createProduct` o `updateProduct` — este test fija ese contrato del
+    // lado del dashboard (espejo de "manda ingredients en el PATCH..." pero
+    // para el `POST` de alta), para que una futura regresión que vuelva a
+    // omitir la receta en el alta se note acá, no sólo en el backend.
+    let captured: unknown = null;
+    server.use(
+      http.post('*/admin/products', async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ id: 'new-product' });
+      }),
+    );
+    const { onClose } = renderEditor({ productId: null, ingredients: INGREDIENTS });
+
+    fillMinimalNewProductForm();
+    fireEvent.change(screen.getByLabelText('+ agregar ingrediente'), { target: { value: 'ing-queso' } });
+    fireEvent.change(screen.getByLabelText('Cantidad Queso Chica'), { target: { value: '0,2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect((captured as ProductFormInput).ingredients).toEqual([
+      {
+        ingredientId: 'ing-queso',
+        visibleToCustomer: true,
+        quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+      },
+    ]);
   });
 });

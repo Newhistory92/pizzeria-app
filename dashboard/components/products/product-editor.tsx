@@ -276,11 +276,25 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
     [sizes, form.sizeRows],
   );
 
-  /** Tamaños activos del producto, para la grilla de cantidades de la receta. */
+  /**
+   * Tamaños activos del producto, para la grilla de cantidades de la receta.
+   *
+   * Revisión de la ronda final (Important 4): no alcanza con `row.active` —
+   * un tamaño recién agregado (o reactivado) sin precio todavía tipeado es
+   * "activo" en el form pero `sizesPayload` (ver `handleSave`) lo descarta en
+   * silencio porque su precio no parsea a centavos. Si este memo lo siguiera
+   * contando como activo, la grilla de ingredientes exigiría una cantidad
+   * para un tamaño que el guardado ni siquiera va a dejar activo, bloqueando
+   * un guardado por lo demás válido o, si se completaba la celda, mandando
+   * al backend un `sizeId` que `assertRecipeAgainstCatalog` rechaza con 400
+   * por "no es un tamaño activo". Mismo predicado que usa `handleSave` para
+   * `activeSizeIds` más abajo — una sola fuente de verdad para "qué tamaño
+   * va a quedar realmente activo tras este guardado".
+   */
   const activeSizesForIngredients = useMemo(
     () =>
       form.sizeRows
-        .filter((row) => row.active)
+        .filter((row) => row.active && parsePriceToCents(row.priceText) !== null)
         .map((row) => ({ sizeId: row.sizeId, sizeName: row.sizeName })),
     [form.sizeRows],
   );
@@ -422,7 +436,13 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
     // el error crudo del `PATCH`/`POST`, no un mensaje propio del editor.
     const categoryInvalid = form.categoryId === '';
     const { rows: validatedRows, hasValidPrice, hasInvalid } = validateRows(form.sizeRows);
-    const activeSizeIds = form.sizeRows.filter((row) => row.active).map((row) => ({ sizeId: row.sizeId }));
+    // Revisión (Important 4): mismo predicado que `activeSizesForIngredients`
+    // y que el filtro de `sizesPayload` más abajo (`cents !== null`) — un
+    // tamaño activo con precio vacío/inválido no cuenta acá, porque no va a
+    // quedar realmente activo después de este guardado.
+    const activeSizeIds = validatedRows
+      .filter((row) => row.active && parsePriceToCents(row.priceText) !== null)
+      .map((row) => ({ sizeId: row.sizeId }));
     const { rows: validatedIngredientRows, hasInvalid: hasInvalidIngredient } = validateIngredientRows(
       form.ingredientRows,
       activeSizeIds,
