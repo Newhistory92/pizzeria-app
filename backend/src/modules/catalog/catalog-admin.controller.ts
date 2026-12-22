@@ -22,10 +22,12 @@ import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
 import {
+  AdminCategoryDto,
   AdminCrustDto,
   AdminIngredientDto,
   AdminModifierGroupDto,
   AdminModifierOptionDto,
+  AdminProductDetailDto,
   AdminProductDto,
   AdminProductListItem,
   AdminSizeDto,
@@ -155,6 +157,15 @@ export class CatalogAdminController {
     });
   }
 
+  /**
+   * `GET /admin/products/:id` (sólo admin, sin override de `@Roles`): el
+   * detalle del producto con todos sus tamaños, incluidos los inactivos.
+   */
+  @Get('products/:id')
+  getProduct(@Param('id') id: string): Promise<AdminProductDetailDto> {
+    return this.catalogService.getProductForAdmin(id);
+  }
+
   @Post('products')
   createProduct(@Body() body: CreateProductInput): Promise<AdminProductDto> {
     return this.catalogService.createProduct(body);
@@ -245,6 +256,18 @@ export class CatalogAdminController {
   ): Promise<{ ok: true }> {
     await this.catalogService.setProductAvailability(id, body.active);
     return { ok: true };
+  }
+
+  // --- Categories / sizes (lectura para los selectores del editor) -----
+
+  @Get('categories')
+  listCategories(): Promise<AdminCategoryDto[]> {
+    return this.catalogService.listCategoriesForAdmin();
+  }
+
+  @Get('sizes')
+  listSizes(): Promise<AdminSizeDto[]> {
+    return this.catalogService.listSizesForAdmin();
   }
 
   // --- Sizes -----------------------------------------------------------

@@ -167,6 +167,23 @@ export interface AdminProductListItem {
   active: boolean;
   deletedAt: string | null;
   fromPriceCents: number | null;
+  activeSizeCount: number;
+}
+
+/**
+ * Tamaño de `GET /admin/products/:id`. A diferencia del catálogo público,
+ * `active` viaja explícito: el admin necesita ver un tamaño pausado para
+ * poder reactivarlo.
+ */
+export interface AdminProductSizeDto {
+  sizeId: string;
+  sizeName: string;
+  basePriceCents: number;
+  active: boolean;
+}
+
+export interface AdminProductDetailDto extends AdminProductDto {
+  sizes: AdminProductSizeDto[];
 }
 
 export interface CreateSizeInput {
@@ -183,6 +200,13 @@ export interface AdminSizeDto {
   id: string;
   name: string;
   sortOrder: number;
+}
+
+export interface AdminCategoryDto {
+  id: string;
+  name: string;
+  sortOrder: number;
+  active: boolean;
 }
 
 export interface CreateCrustInput {
@@ -364,6 +388,7 @@ export class CatalogService {
       active: boolean;
       deleted_at: Date | null;
       from_price_cents: string | null;
+      active_size_count: string;
     }> = await this.dataSource.query(
       `
       select
@@ -374,11 +399,14 @@ export class CatalogService {
         p.image_thumb_url,
         p.active,
         p.deleted_at,
-        prices.from_price_cents
+        prices.from_price_cents,
+        coalesce(prices.active_size_count, 0) as active_size_count
       from products p
       join categories c on c.id = p.category_id
       left join (
-        select product_id, min(base_price_cents) as from_price_cents
+        select product_id,
+          min(base_price_cents) as from_price_cents,
+          count(*) as active_size_count
         from product_sizes
         where active = true
         group by product_id
@@ -399,7 +427,45 @@ export class CatalogService {
       deletedAt: row.deleted_at ? row.deleted_at.toISOString() : null,
       fromPriceCents:
         row.from_price_cents === null ? null : Number(row.from_price_cents),
+      activeSizeCount: Number(row.active_size_count),
     }));
+  }
+
+  /**
+   * Detalle de `GET /admin/products/:id`: el producto con TODOS sus
+   * tamaños, incluidos los inactivos (`active: false`), que el catálogo
+   * público esconde. No filtra por `ps.active` a propósito.
+   */
+  async getProductForAdmin(id: string): Promise<AdminProductDetailDto> {
+    const product = await this.findProductRow(id);
+    if (!product) {
+      throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+
+    const sizeRows: Array<{
+      size_id: string;
+      size_name: string;
+      base_price_cents: number;
+      active: boolean;
+    }> = await this.dataSource.query(
+      `select s.id as size_id, s.name as size_name,
+              ps.base_price_cents, ps.active
+       from product_sizes ps
+       join sizes s on s.id = ps.size_id
+       where ps.product_id = $1
+       order by s.sort_order asc`,
+      [id],
+    );
+
+    return {
+      ...product,
+      sizes: sizeRows.map((row) => ({
+        sizeId: row.size_id,
+        sizeName: row.size_name,
+        basePriceCents: Number(row.base_price_cents),
+        active: row.active,
+      })),
+    };
   }
 
   /**
@@ -933,6 +999,47 @@ export class CatalogService {
   }
 
   // --- Sizes ---------------------------------------------------------
+
+  /**
+   * `GET /admin/categories`: TODAS las categorías, incluidas las inactivas,
+   * para los selectores del editor de productos. Sin filtro de `active`.
+   */
+  async listCategoriesForAdmin(): Promise<AdminCategoryDto[]> {
+    const rows: Array<{
+      id: string;
+      name: string;
+      sort_order: number;
+      active: boolean;
+    }> = await this.dataSource.query(
+      `select id, name, sort_order, active
+       from categories
+       order by sort_order asc, name asc`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      sortOrder: Number(row.sort_order),
+      active: row.active,
+    }));
+  }
+
+  /**
+   * `GET /admin/sizes`: TODOS los tamaños, para los selectores del editor
+   * de productos. Sin filtro de ningún tipo.
+   */
+  async listSizesForAdmin(): Promise<AdminSizeDto[]> {
+    const rows: Array<{ id: string; name: string; sort_order: number }> =
+      await this.dataSource.query(
+        `select id, name, sort_order
+         from sizes
+         order by sort_order asc, name asc`,
+      );
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      sortOrder: Number(row.sort_order),
+    }));
+  }
 
   async createSize(input: CreateSizeInput): Promise<AdminSizeDto> {
     const [row] = await this.dataSource.query(
