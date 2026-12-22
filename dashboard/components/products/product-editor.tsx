@@ -11,9 +11,21 @@ import {
   uploadProductImage,
 } from '../../lib/products/api';
 import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
+import { formatThousandthsForInput, parseQuantityToThousandths } from '../../lib/products/quantity';
 import { PRODUCTS_QUERY_KEY } from '../../lib/products/use-products';
-import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
+import type {
+  CategoryOption,
+  IngredientOption,
+  ProductDetail,
+  ProductFormInput,
+  SizeOption,
+} from '../../lib/products/types';
 import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
+import {
+  ProductIngredientsSection,
+  validateIngredientRows,
+} from './product-ingredients-section';
+import type { IngredientRowState } from './product-ingredients-section';
 
 /**
  * Mensaje de un fallo de imagen tras un guardado de datos exitoso (Task 9).
@@ -35,6 +47,7 @@ export interface ProductEditorProps {
   productId: string | null;
   categories: CategoryOption[];
   sizes: SizeOption[];
+  ingredients: IngredientOption[];
   /**
    * `photoUploadError` sólo viene seteado cuando el guardado de datos salió
    * bien pero la subida de la imagen después falló (Task 9) — nunca ante un
@@ -61,6 +74,7 @@ interface FormState {
   allowsHalves: boolean;
   active: boolean;
   sizeRows: SizeRowState[];
+  ingredientRows: IngredientRowState[];
 }
 
 /** Clave estable para saber de qué carga viene el form actual: el id del producto, o un alta. */
@@ -74,6 +88,7 @@ function emptyForm(categories: CategoryOption[]): FormState {
     allowsHalves: false,
     active: true,
     sizeRows: [],
+    ingredientRows: [],
   };
 }
 
@@ -90,6 +105,19 @@ function formFromDetail(detail: ProductDetail): FormState {
       priceText: formatCentsForInput(size.basePriceCents),
       active: size.active,
       error: null,
+    })),
+    ingredientRows: detail.ingredients.map((ingredient) => ({
+      ingredientId: ingredient.ingredientId,
+      ingredientName: ingredient.ingredientName,
+      unit: ingredient.unit,
+      visibleToCustomer: ingredient.visibleToCustomer,
+      quantityTextBySizeId: Object.fromEntries(
+        ingredient.quantities.map((quantity) => [
+          quantity.sizeId,
+          formatThousandthsForInput(quantity.quantityThousandths),
+        ]),
+      ),
+      errorBySizeId: {},
     })),
   };
 }
@@ -164,7 +192,7 @@ export const TEXT_INPUT =
  * reversible (no hay borrado de imagen), así que subir antes de confirmar
  * dejaría una foto nueva persistida aunque el usuario apretara Cancelar.
  */
-export function ProductEditor({ token, productId, categories, sizes, onClose }: ProductEditorProps) {
+export function ProductEditor({ token, productId, categories, sizes, ingredients, onClose }: ProductEditorProps) {
   const queryClient = useQueryClient();
   const titleId = useId();
 
@@ -246,6 +274,15 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
   const sizesToAdd = useMemo(
     () => sizes.filter((size) => !form.sizeRows.some((row) => row.sizeId === size.id)),
     [sizes, form.sizeRows],
+  );
+
+  /** Tamaños activos del producto, para la grilla de cantidades de la receta. */
+  const activeSizesForIngredients = useMemo(
+    () =>
+      form.sizeRows
+        .filter((row) => row.active)
+        .map((row) => ({ sizeId: row.sizeId, sizeName: row.sizeName })),
+    [form.sizeRows],
   );
 
   const saveMutation = useMutation({
@@ -385,12 +422,17 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
     // el error crudo del `PATCH`/`POST`, no un mensaje propio del editor.
     const categoryInvalid = form.categoryId === '';
     const { rows: validatedRows, hasValidPrice, hasInvalid } = validateRows(form.sizeRows);
+    const activeSizeIds = form.sizeRows.filter((row) => row.active).map((row) => ({ sizeId: row.sizeId }));
+    const { rows: validatedIngredientRows, hasInvalid: hasInvalidIngredient } = validateIngredientRows(
+      form.ingredientRows,
+      activeSizeIds,
+    );
 
-    setForm((prev) => ({ ...prev, sizeRows: validatedRows }));
+    setForm((prev) => ({ ...prev, sizeRows: validatedRows, ingredientRows: validatedIngredientRows }));
     setNameError(nameInvalid ? 'El nombre es obligatorio.' : null);
     setCategoryError(categoryInvalid ? 'Elegí una categoría.' : null);
 
-    if (nameInvalid || categoryInvalid || hasInvalid) {
+    if (nameInvalid || categoryInvalid || hasInvalid || hasInvalidIngredient) {
       setGeneralError(null);
       return;
     }
@@ -408,6 +450,26 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       return acc;
     }, []);
 
+    // Reemplazo completo de la receta (igual que `sizesPayload`): para cada
+    // fila, una cantidad por cada tamaño activo que la tenga tipeada — el
+    // gate de arriba ya garantizó que ningún tamaño activo quedó vacío o con
+    // sintaxis inválida, así que acá sólo queda convertir a milésimas.
+    const ingredientsPayload = validatedIngredientRows.reduce<ProductFormInput['ingredients']>((acc, row) => {
+      const quantities = activeSizeIds.reduce<ProductFormInput['ingredients'][number]['quantities']>(
+        (quantitiesAcc, { sizeId }) => {
+          const text = (row.quantityTextBySizeId[sizeId] ?? '').trim();
+          const quantityThousandths = text === '' ? null : parseQuantityToThousandths(text);
+          if (quantityThousandths !== null) {
+            quantitiesAcc.push({ sizeId, quantityThousandths });
+          }
+          return quantitiesAcc;
+        },
+        [],
+      );
+      acc.push({ ingredientId: row.ingredientId, visibleToCustomer: row.visibleToCustomer, quantities });
+      return acc;
+    }, []);
+
     const input: ProductFormInput = {
       categoryId: form.categoryId,
       name: trimmedName,
@@ -415,6 +477,7 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
       allowsHalves: form.allowsHalves,
       active: form.active,
       sizes: sizesPayload,
+      ingredients: ingredientsPayload,
       // "Quitar" viaja como parte del mismo guardado — nunca como su propio
       // llamado — mandando estos dos campos en null (ver `ProductFormInput`).
       ...(removePhoto ? { imageUrl: null, imageThumbUrl: null } : {}),
@@ -639,6 +702,14 @@ export function ProductEditor({ token, productId, categories, sizes, onClose }: 
                   </select>
                 )}
               </fieldset>
+
+              <ProductIngredientsSection
+                rows={form.ingredientRows}
+                activeSizes={activeSizesForIngredients}
+                ingredientOptions={ingredients}
+                disabled={isBusy}
+                onChange={(ingredientRows) => setForm((prev) => ({ ...prev, ingredientRows }))}
+              />
 
               <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 <input

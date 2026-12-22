@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useGateSession } from '../../../components/session/session-gate';
 import { useProducts } from '../../../lib/products/use-products';
-import { fetchCategories, fetchSizes } from '../../../lib/products/api';
+import { fetchCategories, fetchIngredients, fetchSizes } from '../../../lib/products/api';
 import { ProductGrid } from '../../../components/products/product-grid';
 import { ProductEditor } from '../../../components/products/product-editor';
 
@@ -23,13 +23,14 @@ type EditorTarget = { productId: string | null } | null;
  * editor (alta o edición) y, desde ahí, eliminar.
  *
  * El punto crítico de esta pantalla (ver brief, revisión de la Task 9):
- * `fetchCategories`/`fetchSizes` SOLO alimentan los selectores del editor,
- * que solo admin llega a abrir — `ProductGrid` (Task 7) ya deriva sus chips
- * de categoría de los propios productos, justamente para no depender de
- * `GET /admin/categories` (admin-only). Por eso las dos queries van acá con
- * `enabled: role === 'admin'`: si el browser de un staff llegara a
- * dispararlas igual, el backend les contestaría 403 (`RolesGuard`). Nunca se
- * dispara una request que nunca puede tener éxito para ese rol.
+ * `fetchCategories`/`fetchSizes`/`fetchIngredients` SOLO alimentan los
+ * selectores del editor, que solo admin llega a abrir — `ProductGrid`
+ * (Task 7) ya deriva sus chips de categoría de los propios productos,
+ * justamente para no depender de `GET /admin/categories` (admin-only). Por
+ * eso las tres queries van acá con `enabled: role === 'admin'`: si el
+ * browser de un staff llegara a dispararlas igual, el backend les
+ * contestaría 403 (`RolesGuard`). Nunca se dispara una request que nunca
+ * puede tener éxito para ese rol.
  */
 export default function ProductosPage() {
   const session = useGateSession();
@@ -53,6 +54,11 @@ export default function ProductosPage() {
   const sizesQuery = useQuery({
     queryKey: ['sizes'],
     queryFn: () => fetchSizes(token),
+    enabled: isAdmin,
+  });
+  const ingredientsQuery = useQuery({
+    queryKey: ['ingredients'],
+    queryFn: () => fetchIngredients(token),
     enabled: isAdmin,
   });
 
@@ -150,6 +156,7 @@ export default function ProductosPage() {
           productId={editorTarget.productId}
           categories={categoriesQuery.data ?? []}
           sizes={sizesQuery.data ?? []}
+          ingredients={ingredientsQuery.data ?? []}
           onClose={handleCloseEditor}
         />
       )}

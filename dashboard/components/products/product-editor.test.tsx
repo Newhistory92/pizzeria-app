@@ -7,7 +7,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { ProductEditor } from './product-editor';
 import type { ProductEditorProps } from './product-editor';
-import type { CategoryOption, ProductDetail, ProductFormInput, SizeOption } from '../../lib/products/types';
+import type {
+  CategoryOption,
+  IngredientOption,
+  ProductDetail,
+  ProductFormInput,
+  SizeOption,
+} from '../../lib/products/types';
 
 const TOKEN = 't0k3n';
 const PRODUCT_ID = 'product-1';
@@ -21,6 +27,11 @@ const SIZES: SizeOption[] = [
   { id: 'size-chica', name: 'Chica', sortOrder: 0 },
   { id: 'size-grande', name: 'Grande', sortOrder: 1 },
   { id: 'size-familiar', name: 'Familiar', sortOrder: 2 },
+];
+
+const INGREDIENTS: IngredientOption[] = [
+  { id: 'ing-queso', name: 'Queso', unit: 'kg' },
+  { id: 'ing-jamon', name: 'Jamón', unit: 'kg' },
 ];
 
 function buildDetail(overrides: Partial<ProductDetail> = {}): ProductDetail {
@@ -87,6 +98,7 @@ function renderEditor(
     productId?: string | null;
     categories?: CategoryOption[];
     sizes?: SizeOption[];
+    ingredients?: IngredientOption[];
   } = {},
 ) {
   const onClose = vi.fn();
@@ -101,6 +113,7 @@ function renderEditor(
         productId={opts.productId === undefined ? PRODUCT_ID : opts.productId}
         categories={opts.categories ?? CATEGORIES}
         sizes={opts.sizes ?? SIZES}
+        ingredients={opts.ingredients ?? []}
       />
     </QueryClientProvider>,
   );
@@ -587,7 +600,7 @@ describe('ProductEditor', () => {
 
     const { unmount } = render(
       <QueryClientProvider client={queryClient}>
-        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} ingredients={[]} onClose={onClose} />
       </QueryClientProvider>,
     );
 
@@ -604,7 +617,7 @@ describe('ProductEditor', () => {
 
     render(
       <QueryClientProvider client={queryClient}>
-        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} ingredients={[]} onClose={onClose} />
       </QueryClientProvider>,
     );
 
@@ -629,7 +642,7 @@ describe('ProductEditor', () => {
 
     const { unmount } = render(
       <QueryClientProvider client={queryClient}>
-        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} ingredients={[]} onClose={onClose} />
       </QueryClientProvider>,
     );
 
@@ -646,7 +659,7 @@ describe('ProductEditor', () => {
 
     render(
       <QueryClientProvider client={queryClient}>
-        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} onClose={onClose} />
+        <ProductEditor token={TOKEN} productId={PRODUCT_ID} categories={CATEGORIES} sizes={SIZES} ingredients={[]} onClose={onClose} />
       </QueryClientProvider>,
     );
 
@@ -672,5 +685,121 @@ describe('ProductEditor', () => {
     await waitFor(() => expect(patchBody).not.toBeNull());
     expect((patchBody as ProductFormInput).imageUrl).toBeNull();
     expect((patchBody as ProductFormInput).imageThumbUrl).toBeNull();
+  });
+
+  it('precarga la receta del producto en la sección de ingredientes', async () => {
+    mockProduct(
+      buildDetail({
+        ingredients: [
+          {
+            ingredientId: 'ing-queso',
+            ingredientName: 'Queso',
+            unit: 'kg',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+          },
+        ],
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    expect(screen.getByLabelText('Cantidad Queso Chica')).toHaveValue('0,2');
+    expect(screen.getByLabelText('Visible para el cliente: Queso')).toBeChecked();
+  });
+
+  it('manda ingredients en el PATCH, con las cantidades en milésimas', async () => {
+    mockProduct(buildDetail());
+    let captured: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.change(screen.getByLabelText('+ agregar ingrediente'), { target: { value: 'ing-queso' } });
+    fireEvent.change(screen.getByLabelText('Cantidad Queso Chica'), { target: { value: '0,2' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(captured).not.toBeNull());
+    expect((captured as ProductFormInput).ingredients).toEqual([
+      {
+        ingredientId: 'ing-queso',
+        visibleToCustomer: true,
+        quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+      },
+    ]);
+  });
+
+  it('una celda de cantidad inválida bloquea el guardado', async () => {
+    let called = false;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, () => {
+        called = true;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(buildDetail());
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.change(screen.getByLabelText('+ agregar ingrediente'), { target: { value: 'ing-queso' } });
+    fireEvent.change(screen.getByLabelText('Cantidad Queso Chica'), { target: { value: '0.200' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('Cantidad inválida.')).toBeInTheDocument();
+    expect(called).toBe(false);
+  });
+
+  it('agregar un tamaño con la receta cargada deja celdas vacías que bloquean el guardado', async () => {
+    let called = false;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, () => {
+        called = true;
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(
+      buildDetail({
+        ingredients: [
+          {
+            ingredientId: 'ing-queso',
+            ingredientName: 'Queso',
+            unit: 'kg',
+            visibleToCustomer: true,
+            quantities: [{ sizeId: 'size-chica', quantityThousandths: 200 }],
+          },
+        ],
+      }),
+    );
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.change(screen.getByLabelText('+ agregar tamaño'), { target: { value: 'size-grande' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(await screen.findByText('Cantidad obligatoria.')).toBeInTheDocument();
+    expect(called).toBe(false);
+  });
+
+  it('guarda sin ingredients cuando la receta está vacía', async () => {
+    let captured: unknown = null;
+    server.use(
+      http.patch(`*/admin/products/${PRODUCT_ID}`, async ({ request }) => {
+        captured = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    mockProduct(buildDetail());
+    renderEditor({ ingredients: INGREDIENTS });
+    await waitForLoaded();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(captured).not.toBeNull());
+    expect((captured as ProductFormInput).ingredients).toEqual([]);
   });
 });
