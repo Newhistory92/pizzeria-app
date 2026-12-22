@@ -805,33 +805,47 @@ export class CatalogService {
   }
 
   /**
-   * Ingredientes base de la receta. `size_id` nulo aplica a todos los
-   * tamaños; una fila ligada a un tamaño inactivo del producto se excluye.
+   * Ingredientes visibles de la receta, uno por ingrediente. Una fila con
+   * `visible_to_customer = false` no se expone al cliente; una fila ligada
+   * a un tamaño inactivo del producto tampoco. Si el ingrediente tiene
+   * varias filas (una por tamaño), se colapsan en una sola entrada con
+   * `sizeId` nulo y `removable` en `true` sólo si lo es en todas ellas
+   * (AND, no OR) — mismo criterio que `loadRecipeForAdmin`.
    */
   private async loadIngredients(
     productId: string,
     activeSizeIds: string[],
   ): Promise<ProductCustomizationIngredientDto[]> {
     const rows: Array<{
-      size_id: string | null;
       ingredient_id: string;
       ingredient_name: string;
       removable: boolean;
     }> = await this.dataSource.query(
-      `select pi.size_id, i.id as ingredient_id, i.name as ingredient_name, pi.removable
+      `select i.id as ingredient_id, i.name as ingredient_name, pi.removable
        from product_ingredients pi
        join ingredients i on i.id = pi.ingredient_id
        where pi.product_id = $1
+         and pi.visible_to_customer = true
          and (pi.size_id is null or pi.size_id = any($2))
        order by i.name asc`,
       [productId, activeSizeIds],
     );
-    return rows.map((row) => ({
-      id: row.ingredient_id,
-      name: row.ingredient_name,
-      sizeId: row.size_id,
-      removable: row.removable,
-    }));
+
+    const ingredientsById = new Map<string, ProductCustomizationIngredientDto>();
+    for (const row of rows) {
+      const existing = ingredientsById.get(row.ingredient_id);
+      if (existing) {
+        existing.removable = existing.removable && row.removable;
+      } else {
+        ingredientsById.set(row.ingredient_id, {
+          id: row.ingredient_id,
+          name: row.ingredient_name,
+          sizeId: null,
+          removable: row.removable,
+        });
+      }
+    }
+    return Array.from(ingredientsById.values());
   }
 
   /**
