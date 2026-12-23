@@ -47,7 +47,7 @@ function ShellChrome({ children }: { children: ReactNode }) {
   return (
     <div className="isolate flex h-screen gap-[var(--layout-shell-inset)] p-[var(--layout-shell-inset)]">
       <ShellBackdrop />
-      <Sidebar role={session.user.role as NavRole} />
+      <Sidebar role={session.user.role as NavRole} user={session.user} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Topbar user={session.user} />
         <main className="flex-1 overflow-auto">{children}</main>
