@@ -76,6 +76,29 @@ export interface MovementDto {
 }
 
 /**
+ * Fila de `InventoryService.listMovementsDetailed` (Task 5 del plan de la
+ * pantalla de Stock) — a diferencia de `MovementDto`, ÉSTA SÍ expone
+ * `unitCostCents` (y el nombre del insumo/del pedido/de quien cargó el
+ * movimiento): es admin-only, detrás de
+ * `GET /admin/inventory/movements/detailed` (ver `InventoryAdminController`),
+ * nunca accesible a `staff`.
+ */
+export interface DetailedMovementDto {
+  id: string;
+  ingredientId: string;
+  ingredientName: string;
+  type: StockMovementType;
+  quantity: string;
+  reason: string | null;
+  /** El entero legible de `orders.order_number`, nunca el uuid. `null` si no es un consumo. */
+  orderNumber: number | null;
+  /** `users.name` de quien lo cargó. `null` en los consumos automáticos. */
+  createdByName: string | null;
+  unitCostCents: number | null;
+  createdAt: Date;
+}
+
+/**
  * Congela, al crear el pedido (Task 2 del plan de stock por receta), cuánto
  * va a consumir de cada insumo — Task 3 (no de este service) va a sumar y
  * aplicar esas filas recién al aceptarlo, sin volver a resolver la receta
@@ -727,6 +750,84 @@ export class InventoryService {
       reason: row.reason,
       orderId: row.order_id,
       createdBy: row.created_by,
+      createdAt: row.created_at,
+    }));
+  }
+
+  /**
+   * Task 5 del plan de la pantalla de Stock: mismo log que `listMovements`
+   * (más nuevo primero, mismo `ingredientId`/`limit`/default de 50), pero
+   * enriquecido para `GET /admin/inventory/movements/detailed` (admin-only,
+   * ver `InventoryAdminController`): `join ingredients` para el nombre del
+   * insumo, `left join orders` (por `order_id`) para el número de pedido
+   * LEGIBLE (`order_number`, nunca el uuid) y `left join users` (por
+   * `created_by`) para el nombre de quien cargó el movimiento. `MovementDto`
+   * y `listMovements` quedan intactos: este método es nuevo, no los toca, y
+   * es el único lugar de este service que expone `unit_cost_cents` fuera de
+   * `listIngredientsForStockScreen` (Task 4).
+   *
+   * `order_id`/`created_by` son nullable (ver el comentario de
+   * `StockMovement`): un consumo automático trae `order_id` pero nunca
+   * `created_by`; un movimiento manual (compra/desperdicio/ajuste) es al
+   * revés. Los dos `left join` (nunca `join`) reflejan eso sin filtrar filas.
+   *
+   * Mismo desempate (`order by created_at desc, id desc`) que `listMovements`
+   * — ver su comentario (fix round 2, Minor 3) sobre por qué hace falta.
+   */
+  async listMovementsDetailed(filter: {
+    ingredientId?: string;
+    limit?: number;
+  }): Promise<DetailedMovementDto[]> {
+    const params: unknown[] = [];
+    let where = '';
+    if (filter.ingredientId) {
+      params.push(filter.ingredientId);
+      where = `where sm.ingredient_id = $${params.length}`;
+    }
+    params.push(filter.limit ?? 50);
+
+    const rows: Array<{
+      id: string;
+      ingredient_id: string;
+      ingredient_name: string;
+      type: StockMovementType;
+      quantity: string;
+      reason: string | null;
+      order_number: number | null;
+      created_by_name: string | null;
+      unit_cost_cents: number | null;
+      created_at: Date;
+    }> = await this.dataSource.query(
+      `select
+         sm.id,
+         sm.ingredient_id,
+         i.name as ingredient_name,
+         sm.type,
+         sm.quantity,
+         sm.reason,
+         o.order_number,
+         u.name as created_by_name,
+         sm.unit_cost_cents,
+         sm.created_at
+       from stock_movements sm
+       join ingredients i on i.id = sm.ingredient_id
+       left join orders o on o.id = sm.order_id
+       left join users u on u.id = sm.created_by
+       ${where}
+       order by sm.created_at desc, sm.id desc
+       limit $${params.length}`,
+      params,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      ingredientId: row.ingredient_id,
+      ingredientName: row.ingredient_name,
+      type: row.type,
+      quantity: row.quantity,
+      reason: row.reason,
+      orderNumber: row.order_number,
+      createdByName: row.created_by_name,
+      unitCostCents: row.unit_cost_cents,
       createdAt: row.created_at,
     }));
   }

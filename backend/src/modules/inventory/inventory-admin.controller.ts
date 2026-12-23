@@ -14,6 +14,7 @@ import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
 import { StockMovementType } from './entities/stock-movement.entity';
 import {
+  DetailedMovementDto,
   InventoryService,
   MovementDto,
   StockRowDto,
@@ -104,6 +105,28 @@ export class InventoryAdminController {
     @Query('limit') limitRaw?: string,
   ): Promise<MovementDto[]> {
     return this.inventoryService.listMovements({
+      ingredientId: ingredientId || undefined,
+      limit: this.parseLimit(limitRaw),
+    });
+  }
+
+  /**
+   * Task 5 del plan de la pantalla de Stock: historial enriquecido (nombre
+   * de insumo, número de pedido legible, nombre de quien cargó el
+   * movimiento) para `GET /admin/inventory/movements/detailed` —
+   * `@Roles(UserRole.ADMIN)` a nivel de método pisa el `@Roles(ADMIN, STAFF)`
+   * de la clase (mismo patrón que `ingredients`, más abajo), así que `staff`
+   * recibe 403 acá aunque sí entre a `movements`. Ruta estática (sin
+   * `:param` de por medio en este controller), así que el orden de
+   * declaración respecto de `movements` no genera ninguna colisión.
+   */
+  @Get('movements/detailed')
+  @Roles(UserRole.ADMIN)
+  async movementsDetailed(
+    @Query('ingredientId') ingredientId?: string,
+    @Query('limit') limitRaw?: string,
+  ): Promise<DetailedMovementDto[]> {
+    return this.inventoryService.listMovementsDetailed({
       ingredientId: ingredientId || undefined,
       limit: this.parseLimit(limitRaw),
     });

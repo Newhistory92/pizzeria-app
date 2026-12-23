@@ -293,3 +293,321 @@ describe('GET /admin/inventory/ingredients (e2e)', () => {
     expect(res.status).toBe(403);
   });
 });
+
+/**
+ * Cuadrado propio de este archivo (mismo motivo que el resto de los specs
+ * e2e, ver `orders-tracking.e2e-spec.ts`): este rango no se superpone con
+ * ninguno de los usados por los demás archivos e2e.
+ */
+const SQUARE_INVENTORY_DETAILED =
+  'POLYGON((-68.380 -31.380, -68.380 -31.370, -68.370 -31.370, -68.370 -31.380, -68.380 -31.380))';
+const DETAILED_TEST_POINT = { lat: -31.375, lng: -68.375 };
+
+/**
+ * Task 5 del plan de stock por receta: `GET /admin/inventory/movements/detailed`
+ * (admin-only, a diferencia de `/admin/inventory/movements`, que es
+ * admin+staff y queda exactamente como está) — agrega nombre del insumo,
+ * número de pedido legible y nombre de quien cargó el movimiento al mismo log
+ * de `stock_movements`.
+ */
+describe('GET /admin/inventory/movements/detailed (e2e)', () => {
+  let app: NestFastifyApplication;
+  let server: ReturnType<NestFastifyApplication['getHttpServer']>;
+  let env: ReturnType<typeof loadEnv>;
+
+  let adminToken: string;
+  let staffToken: string;
+
+  let zoneId: string;
+  let customerId: string;
+  let addressId: string;
+  let cargadorId: string;
+  let orderId: string;
+  let orderNumber: number;
+
+  const seededIngredientIds: string[] = [];
+
+  const auth = (token: string): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
+  });
+
+  const signToken = (role: UserRole, email: string, sub = 'test-user'): string =>
+    jwt.sign({ sub, email, role }, env.JWT_SECRET, { expiresIn: '1h' });
+
+  const seedStaffEmail = async (
+    email: string,
+    role: 'admin' | 'staff',
+  ): Promise<void> => {
+    await dataSource.query(
+      `insert into staff_allowed_emails (email, role, active)
+       values ($1, $2, true)
+       on conflict (email) do update set role = excluded.role, active = true`,
+      [email, role],
+    );
+  };
+
+  const seedIngredient = async (name: string): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into ingredients (name, unit, cost_per_unit_cents, stock_quantity, min_stock)
+       values ($1, 'kg', 0, 0, 0)
+       returning id`,
+      [name],
+    );
+    seededIngredientIds.push(row.id);
+    return row.id;
+  };
+
+  const insertMovement = async (overrides: {
+    ingredientId: string;
+    type: StockMovementType;
+    quantity?: string;
+    reason?: string | null;
+    orderId?: string | null;
+    createdBy?: string | null;
+    unitCostCents?: number | null;
+    createdAt?: Date;
+  }): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into stock_movements
+         (ingredient_id, type, quantity, reason, order_id, created_by, unit_cost_cents, created_at)
+       values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, now()))
+       returning id`,
+      [
+        overrides.ingredientId,
+        overrides.type,
+        overrides.quantity ?? '1.000',
+        overrides.reason ?? null,
+        overrides.orderId ?? null,
+        overrides.createdBy ?? null,
+        overrides.unitCostCents ?? null,
+        overrides.createdAt ?? null,
+      ],
+    );
+    return row.id;
+  };
+
+  const detailed = (token: string, query = ''): Promise<request.Response> =>
+    request(server)
+      .get(`/admin/inventory/movements/detailed${query}`)
+      .set(auth(token));
+
+  beforeAll(async () => {
+    env = loadEnv();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    server = app.getHttpServer();
+
+    await dataSource.initialize();
+
+    await seedStaffEmail('admin-movements-detailed@pizzeria.com', 'admin');
+    adminToken = signToken(UserRole.ADMIN, 'admin-movements-detailed@pizzeria.com');
+    await seedStaffEmail('staff-movements-detailed@pizzeria.com', 'staff');
+    staffToken = signToken(UserRole.STAFF, 'staff-movements-detailed@pizzeria.com');
+
+    const s = Math.random().toString(36).slice(2, 10);
+
+    const [customer] = await dataSource.query(
+      `insert into users (role, email, google_id, name)
+       values ('customer', $1, $2, 'Cliente Detailed')
+       returning id`,
+      [`cliente-movements-detailed-${s}@pizzeria.com`, `g-movements-detailed-${s}`],
+    );
+    customerId = customer.id;
+
+    const [cargador] = await dataSource.query(
+      `insert into users (role, email, google_id, name)
+       values ('staff', $1, $2, 'Cargador Test')
+       returning id`,
+      [`cargador-movements-detailed-${s}@pizzeria.com`, `g-cargador-detailed-${s}`],
+    );
+    cargadorId = cargador.id;
+
+    const [zone] = await dataSource.query(
+      `insert into delivery_zones
+        (name, polygon, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active)
+       values
+        ('Centro movements detailed', ST_SetSRID(ST_GeomFromText($1), 4326), 150000, 30, 45, true)
+       returning id`,
+      [SQUARE_INVENTORY_DETAILED],
+    );
+    zoneId = zone.id;
+
+    const [address] = await dataSource.query(
+      `insert into addresses (user_id, label, lat, lng, formatted_address, delivery_zone_id)
+       values ($1, 'Casa', $2, $3, 'Av. Detailed 123', $4)
+       returning id`,
+      [customerId, DETAILED_TEST_POINT.lat, DETAILED_TEST_POINT.lng, zoneId],
+    );
+    addressId = address.id;
+
+    const [order] = await dataSource.query(
+      `insert into orders (
+         user_id, address_id, address_formatted_snapshot,
+         address_lat, address_lng, delivery_zone_id, eta_min_minutes, eta_max_minutes,
+         status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
+         payment_method, idempotency_key
+       ) values ($1,$2,$3,$4,$5,$6,30,45,'accepted',1000,0,0,1000,'cash',$7)
+       returning id, order_number`,
+      [
+        customerId,
+        addressId,
+        'Av. Detailed 123',
+        DETAILED_TEST_POINT.lat,
+        DETAILED_TEST_POINT.lng,
+        zoneId,
+        `movements-detailed-${s}`,
+      ],
+    );
+    orderId = order.id;
+    orderNumber = order.order_number;
+  });
+
+  afterAll(async () => {
+    await dataSource.query(`delete from stock_movements where order_id = $1`, [
+      orderId,
+    ]);
+    if (seededIngredientIds.length > 0) {
+      await dataSource.query(
+        `delete from stock_movements where ingredient_id = any($1)`,
+        [seededIngredientIds],
+      );
+      await dataSource.query(`delete from ingredients where id = any($1)`, [
+        seededIngredientIds,
+      ]);
+    }
+    await dataSource.query(`delete from orders where id = $1`, [orderId]);
+    await dataSource.query(`delete from addresses where id = $1`, [addressId]);
+    await dataSource.query(`delete from delivery_zones where id = $1`, [zoneId]);
+    await dataSource.query(`delete from users where id = any($1)`, [
+      [customerId, cargadorId],
+    ]);
+    await dataSource.query(
+      `delete from staff_allowed_emails where email = any($1)`,
+      [
+        [
+          'admin-movements-detailed@pizzeria.com',
+          'staff-movements-detailed@pizzeria.com',
+        ],
+      ],
+    );
+    await dataSource.destroy();
+    await app.close();
+  });
+
+  it('devuelve el nombre del insumo y el nombre de quien cargó el movimiento', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Harina detailed ${suffix}`);
+    await insertMovement({
+      ingredientId,
+      type: StockMovementType.PURCHASE,
+      createdBy: cargadorId,
+      unitCostCents: 250,
+    });
+
+    const res = await detailed(adminToken, `?ingredientId=${ingredientId}`);
+    expect(res.status).toBe(200);
+    expect(res.body[0]).toMatchObject({
+      ingredientId,
+      ingredientName: `Harina detailed ${suffix}`,
+      createdByName: 'Cargador Test',
+      unitCostCents: 250,
+      orderNumber: null,
+    });
+  });
+
+  it('un consumo trae el número de pedido legible y createdByName null', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Mozzarella detailed ${suffix}`);
+    await insertMovement({
+      ingredientId,
+      type: StockMovementType.CONSUMPTION,
+      quantity: '-0.300',
+      orderId,
+      createdBy: null,
+      unitCostCents: 100,
+    });
+
+    const res = await detailed(adminToken, `?ingredientId=${ingredientId}`);
+    expect(res.status).toBe(200);
+    expect(res.body[0]).toMatchObject({
+      ingredientId,
+      orderNumber,
+      createdByName: null,
+    });
+  });
+
+  it('filtra por ingredientId y respeta el limit, más nuevo primero', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientA = await seedIngredient(`Filtro A detailed ${suffix}`);
+    const ingredientB = await seedIngredient(`Filtro B detailed ${suffix}`);
+
+    const antiguo = new Date(Date.now() - 60_000);
+    const reciente = new Date();
+
+    await insertMovement({
+      ingredientId: ingredientA,
+      type: StockMovementType.PURCHASE,
+      quantity: '1.000',
+      createdAt: antiguo,
+    });
+    await insertMovement({
+      ingredientId: ingredientA,
+      type: StockMovementType.PURCHASE,
+      quantity: '2.000',
+      createdAt: reciente,
+    });
+    await insertMovement({
+      ingredientId: ingredientB,
+      type: StockMovementType.PURCHASE,
+      quantity: '9.000',
+      createdAt: reciente,
+    });
+
+    const res = await detailed(adminToken, `?ingredientId=${ingredientA}&limit=1`);
+    expect(res.status).toBe(200);
+    expect(res.body).toHaveLength(1);
+    expect(res.body[0]).toMatchObject({
+      ingredientId: ingredientA,
+      quantity: '2.000',
+    });
+
+    const sinLimit = await detailed(adminToken, `?ingredientId=${ingredientA}`);
+    expect(sinLimit.body.map((m: { quantity: string }) => m.quantity)).toEqual([
+      '2.000',
+      '1.000',
+    ]);
+  });
+
+  it('GET /admin/inventory/movements sigue sin exponer unit_cost_cents', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Sin costo detailed ${suffix}`);
+    await insertMovement({
+      ingredientId,
+      type: StockMovementType.PURCHASE,
+      unitCostCents: 777,
+    });
+
+    const res = await request(server)
+      .get(`/admin/inventory/movements?ingredientId=${ingredientId}`)
+      .set(auth(staffToken));
+    expect(res.status).toBe(200);
+    expect(res.body[0]).not.toHaveProperty('unitCostCents');
+    expect(res.body[0]).not.toHaveProperty('unit_cost_cents');
+    expect(res.body[0]).not.toHaveProperty('ingredientName');
+    expect(res.body[0]).not.toHaveProperty('orderNumber');
+    expect(res.body[0]).not.toHaveProperty('createdByName');
+  });
+
+  it('staff recibe 403 en /movements/detailed', async () => {
+    const res = await detailed(staffToken);
+    expect(res.status).toBe(403);
+  });
+});
