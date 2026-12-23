@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { SummaryTab } from './summary-tab';
 import type { FinanceReport, FinanceSeries, FinanceSeriesDay } from '../../lib/finance/types';
@@ -193,5 +193,64 @@ describe('SummaryTab', () => {
 
     expect(screen.getByText(/\+80%/)).toBeInTheDocument();
     expect(screen.getAllByText(/↗/).length).toBeGreaterThan(0);
+  });
+
+  // Important finding 1 (reviewer): una suba de costo es mala noticia, no buena.
+  it('Costo de insumos subiendo se pinta en rojo, no en verde: la flecha sigue siendo ↗ pero subir el costo es malo', () => {
+    render(
+      <SummaryTab report={reporte()} series={serie([diaSerie()])} choice="ayer" onLoadExpense={vi.fn()} />,
+    );
+
+    // costoInsumosCents (78.900) subió vs. previous (77.000) -> +2,5%, único entre
+    // los deltas de este reporte, así que identifica sin ambigüedad la tarjeta de Costo de insumos.
+    const delta = screen.getByText(/\+2,5%/);
+    expect(delta.className).toMatch(/danger/);
+    expect(delta.className).not.toMatch(/success/);
+  });
+
+  // Important finding 2 (reviewer): el botón "Cargar gasto" vive junto al aviso
+  // de provisional (spec: "el margen se marca como provisional con un aviso
+  // visible y el botón de cargar gasto al lado"), no adentro de la tarjeta de
+  // Gastos, y aparece cada vez que el aviso de provisional aparece — no sólo
+  // cuando no hay NINGÚN gasto cargado.
+  describe('botón "Cargar gasto" junto al aviso de provisional', () => {
+    it('aparece cuando hay días sin gastos cargados, y lo dispara', () => {
+      const onLoadExpense = vi.fn();
+      render(
+        <SummaryTab
+          report={reporte()}
+          series={serie([diaSerie({ tieneGastos: false })])}
+          choice="ayer"
+          onLoadExpense={onLoadExpense}
+        />,
+      );
+
+      const boton = screen.getByRole('button', { name: 'Cargar gasto' });
+      fireEvent.click(boton);
+      expect(onLoadExpense).toHaveBeenCalledTimes(1);
+    });
+
+    it('aparece en un período en curso aunque los días que van corrido ya tengan gastos cargados', () => {
+      render(
+        <SummaryTab
+          report={reporte({
+            period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-23' },
+          })}
+          series={serie([diaSerie()], '2026-12-23')}
+          choice="semana"
+          onLoadExpense={vi.fn()}
+        />,
+      );
+
+      expect(screen.getByRole('button', { name: 'Cargar gasto' })).toBeInTheDocument();
+    });
+
+    it('no aparece cuando el período no es provisional', () => {
+      render(
+        <SummaryTab report={reporte()} series={serie([diaSerie()])} choice="ayer" onLoadExpense={vi.fn()} />,
+      );
+
+      expect(screen.queryByRole('button', { name: 'Cargar gasto' })).not.toBeInTheDocument();
+    });
   });
 });

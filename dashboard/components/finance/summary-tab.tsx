@@ -10,7 +10,12 @@ interface SummaryTabProps {
   report: FinanceReport;
   series: FinanceSeries;
   choice: PeriodChoice;
-  /** Dispara el flujo de carga de un gasto — p. ej. desde el aviso de "sin cargar" de la tarjeta de Gastos. */
+  /**
+   * Dispara el flujo de carga de un gasto, desde el botón "Cargar gasto"
+   * pegado al aviso de provisional del hero del margen — una segunda
+   * entrada al mismo flujo, aditiva al botón de la barra común a las dos
+   * pestañas que arma Task 14 (`2026-12-23-dashboard-finanzas-vidrio-design.md:175-177,289-290`).
+   */
   onLoadExpense: () => void;
 }
 
@@ -62,21 +67,46 @@ function formatPercent(pct: number): string {
 const UP_CLASS = 'text-[color:var(--color-success)]';
 const DOWN_CLASS = 'text-[color:var(--color-danger)]';
 
-/** Delta porcentual genérico (ventas, costo de insumos, gastos, margen) — `null` si no hay base honesta para comparar. */
-function PercentDelta({ currentCents, previousCents }: { currentCents: number; previousCents: number }) {
+/**
+ * Si subir es una buena o una mala noticia para el negocio — INDEPENDIENTE
+ * de la dirección numérica que calcula `variation()` (eso nunca cambia: la
+ * flecha ↗/↘ sigue siendo una comparación numérica pura). Sólo el COLOR se
+ * invierte con `'higherIsWorse'`: Ventas y Pedidos subiendo es bueno
+ * (verde), Costo de insumos y Gastos subiendo es malo (rojo) — igual que el
+ * mockup aprobado, que pinta el `↗ +2,4%` de Costo de insumos en rojo
+ * (`pestanas.html`, clase `dn`), con la flecha para arriba pero el color de
+ * una mala noticia.
+ */
+type Polarity = 'higherIsBetter' | 'higherIsWorse';
+
+function colorFor(direction: 'up' | 'down', polarity: Polarity): string {
+  const isGoodNews = polarity === 'higherIsBetter' ? direction === 'up' : direction === 'down';
+  return isGoodNews ? UP_CLASS : DOWN_CLASS;
+}
+
+/** Delta porcentual genérico (ventas, costo de insumos, gastos) — `null` si no hay base honesta para comparar. */
+function PercentDelta({
+  currentCents,
+  previousCents,
+  polarity,
+}: {
+  currentCents: number;
+  previousCents: number;
+  polarity: Polarity;
+}) {
   const result = variation(currentCents, previousCents);
   if (result === null) {
     return null;
   }
   const arrow = result.direction === 'up' ? '↗' : '↘';
   return (
-    <span className={result.direction === 'up' ? UP_CLASS : DOWN_CLASS}>
+    <span className={colorFor(result.direction, polarity)}>
       {arrow} {formatPercent(result.pct)}
     </span>
   );
 }
 
-/** Delta de un conteo simple (pedidos) — la diferencia absoluta, nunca un porcentaje. */
+/** Delta de un conteo simple (pedidos) — la diferencia absoluta, nunca un porcentaje. Pedidos: subir siempre es buena noticia. */
 function CountDelta({ current, previous }: { current: number; previous: number }) {
   const result = variation(current, previous);
   if (result === null) {
@@ -86,7 +116,7 @@ function CountDelta({ current, previous }: { current: number; previous: number }
   const arrow = result.direction === 'up' ? '↗' : '↘';
   const sign = diff >= 0 ? '+' : '';
   return (
-    <span className={result.direction === 'up' ? UP_CLASS : DOWN_CLASS}>
+    <span className={colorFor(result.direction, 'higherIsBetter')}>
       {arrow} {sign}
       {diff}
     </span>
@@ -199,9 +229,27 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
         <div className="flex flex-col items-start gap-2 sm:items-end">
           {marginDelta && <span className="text-[length:var(--font-size-sm)] font-medium">{marginDelta}</span>}
           {provisional && (
-            <span className="rounded-[var(--radius-sm)] bg-[color:var(--color-warning-soft)] px-2 py-1 text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-warning)]">
-              ⚠ {provisional}
-            </span>
+            <div className="flex items-center gap-2">
+              <span className="rounded-[var(--radius-sm)] bg-[color:var(--color-warning-soft)] px-2 py-1 text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-warning)]">
+                ⚠ {provisional}
+              </span>
+              {/*
+                Spec (`2026-12-23-dashboard-finanzas-vidrio-design.md:175-177`):
+                "el margen se marca como provisional con un aviso visible y
+                el botón de cargar gasto al lado" — este botón vive PEGADO
+                al aviso de provisional, no adentro de la tarjeta de Gastos.
+                Es aditivo al botón de la barra común a las dos pestañas
+                (Task 14, spec línea 289-290): dos entradas al mismo flujo,
+                no alternativas.
+              */}
+              <button
+                type="button"
+                onClick={onLoadExpense}
+                className="rounded-[var(--radius-sm)] bg-[color:var(--color-warning-soft)] px-2 py-1 text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-warning)]"
+              >
+                Cargar gasto
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -210,32 +258,38 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
         <KpiCard
           label="Ventas"
           valueText={formatMoneyFromCents(report.ventas.totalCents)}
-          delta={<PercentDelta currentCents={report.ventas.totalCents} previousCents={report.previous.ventas.totalCents} />}
+          delta={
+            <PercentDelta
+              currentCents={report.ventas.totalCents}
+              previousCents={report.previous.ventas.totalCents}
+              polarity="higherIsBetter"
+            />
+          }
         />
         <KpiCard
           label="Costo de insumos"
           valueText={formatMoneyFromCents(report.costoInsumosCents)}
-          delta={<PercentDelta currentCents={report.costoInsumosCents} previousCents={report.previous.costoInsumosCents} />}
+          delta={
+            <PercentDelta
+              currentCents={report.costoInsumosCents}
+              previousCents={report.previous.costoInsumosCents}
+              polarity="higherIsWorse"
+            />
+          }
         />
-        <div className={`flex flex-col gap-2 rounded-[var(--radius-lg)] p-4 ${SURFACE_GLASS_CARD}`}>
-          <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">Gastos</span>
-          <span className="text-[length:var(--font-size-xl)] font-semibold text-[color:var(--color-text-primary)]">
-            {gastosValueText}
-          </span>
-          {noExpensesAtAll ? (
-            <button
-              type="button"
-              onClick={onLoadExpense}
-              className="self-start rounded-[var(--radius-sm)] bg-[color:var(--color-warning-soft)] px-2 py-1 text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-warning)]"
-            >
-              Cargar gasto
-            </button>
-          ) : (
-            <span className="text-[length:var(--font-size-xs)] font-medium">
-              <PercentDelta currentCents={report.gastosCents} previousCents={report.previous.gastosCents} />
-            </span>
-          )}
-        </div>
+        <KpiCard
+          label="Gastos"
+          valueText={gastosValueText}
+          delta={
+            noExpensesAtAll ? null : (
+              <PercentDelta
+                currentCents={report.gastosCents}
+                previousCents={report.previous.gastosCents}
+                polarity="higherIsWorse"
+              />
+            )
+          }
+        />
         <KpiCard
           label="Pedidos"
           valueText={String(report.ventas.pedidos)}
