@@ -48,7 +48,10 @@ function Line({ label, valueText, sub, total, negative, flag, info, noBorder }: 
   const valueClass = sub
     ? `ml-auto text-[length:var(--font-size-xs)] font-semibold ${MUTED_CLASS}`
     : total
-      ? 'ml-auto text-[length:var(--font-size-lg)] font-bold text-[color:var(--color-success)]'
+      ? // Review Focus: un margen negativo es una pérdida, no una ganancia —
+        // el mismo cuidado que `SummaryTab` (Task 10) ya tiene con el mismo
+        // campo `report.margenCents` (`summary-tab.tsx`, `marginIsNegative`).
+        `ml-auto text-[length:var(--font-size-lg)] font-bold ${negative ? NEGATIVE_CLASS : 'text-[color:var(--color-success)]'}`
       : `ml-auto text-[length:var(--font-size-sm)] font-bold ${negative ? NEGATIVE_CLASS : 'text-[color:var(--color-text-primary)]'}`;
 
   return (
@@ -185,7 +188,12 @@ export function DetailTab({ report }: DetailTabProps) {
           />
           <Line label="Merma" valueText={`−${formatMoneyFromCents(report.mermaCents)}`} negative />
           <Line label="Gastos" valueText={`−${formatMoneyFromCents(report.gastosCents)}`} negative noBorder />
-          <Line label="Margen" valueText={formatMoneyFromCents(report.margenCents)} total />
+          <Line
+            label="Margen"
+            valueText={formatMoneyFromCents(report.margenCents)}
+            total
+            negative={report.margenCents < 0}
+          />
 
           {/*
             Reembolsos y Compras de insumos son informativos — visualmente

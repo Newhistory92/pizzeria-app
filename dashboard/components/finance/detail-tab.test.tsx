@@ -76,6 +76,18 @@ describe('DetailTab', () => {
     expect(margenLinea?.textContent).toContain('$ 62.400');
   });
 
+  // Review Focus: un margen negativo es una pérdida, no una ganancia —
+  // mismo campo, mismo cuidado que ya tiene `SummaryTab` (Task 10).
+  it('un margen negativo en la línea de Margen no se pinta en verde de ganancia', () => {
+    render(<DetailTab report={reporte({ margenCents: -50_000_00 })} />);
+
+    const margenLinea = screen.getByText('Margen').closest('div');
+    expect(margenLinea?.textContent).toContain('$ -50.000');
+    const valor = screen.getByText('$ -50.000');
+    expect(valor.className).not.toMatch(/success/);
+    expect(valor.className).toMatch(/danger/);
+  });
+
   it('desglosa ventas en subtotal, envíos y descuentos', () => {
     render(<DetailTab report={reporte()} />);
 
