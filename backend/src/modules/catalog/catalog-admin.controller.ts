@@ -369,6 +369,25 @@ export class CatalogAdminController {
     return { ok: true };
   }
 
+  /**
+   * `POST /admin/ingredients/:id/archive` y `/restore` (Task 2 del plan de
+   * Stock): sin override de `@Roles` — la clase ya es admin-only, y acá no
+   * hay excepción para staff como la de `setAvailability`.
+   */
+  @Post('ingredients/:id/archive')
+  @HttpCode(200)
+  async archiveIngredient(@Param('id') id: string): Promise<{ ok: true }> {
+    await this.catalogService.archiveIngredient(id);
+    return { ok: true };
+  }
+
+  @Post('ingredients/:id/restore')
+  @HttpCode(200)
+  async restoreIngredient(@Param('id') id: string): Promise<{ ok: true }> {
+    await this.catalogService.restoreIngredient(id);
+    return { ok: true };
+  }
+
   // --- Modifier groups -----------------------------------------------
 
   @Post('modifier-groups')

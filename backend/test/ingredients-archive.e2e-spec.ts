@@ -28,6 +28,7 @@ describe('Archivado de insumos (e2e)', () => {
   let pricing: PricingService;
 
   let adminToken: string;
+  let staffToken: string;
 
   const seededIngredientIds: string[] = [];
   const seededProductIds: string[] = [];
@@ -162,6 +163,8 @@ describe('Archivado de insumos (e2e)', () => {
 
     await seedStaffEmail('admin-archivado@pizzeria.com', 'admin');
     adminToken = signToken(UserRole.ADMIN, 'admin-archivado@pizzeria.com');
+    await seedStaffEmail('staff-archivado@pizzeria.com', 'staff');
+    staffToken = signToken(UserRole.STAFF, 'staff-archivado@pizzeria.com');
   });
 
   afterAll(async () => {
@@ -203,7 +206,8 @@ describe('Archivado de insumos (e2e)', () => {
       ]);
     }
     await dataSource.query(
-      `delete from staff_allowed_emails where email = 'admin-archivado@pizzeria.com'`,
+      `delete from staff_allowed_emails where email = any($1)`,
+      [['admin-archivado@pizzeria.com', 'staff-archivado@pizzeria.com']],
     );
     await dataSource.destroy();
     await app.close();
@@ -360,5 +364,121 @@ describe('Archivado de insumos (e2e)', () => {
     expect(ingredient.quantities).toEqual([
       { sizeId, quantityThousandths: 100 },
     ]);
+  });
+
+  // --- Task 2: archivar y reactivar (POST /admin/ingredients/:id/archive y /restore) ---
+
+  it('archivar un insumo que no está en ninguna receta lo saca de los listados', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Archivable ${suffix}`, 'kg');
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/archive`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: true });
+
+    const list = await request(server)
+      .get('/admin/ingredients')
+      .set(auth(adminToken));
+    const ids = list.body.map((row: any) => row.id);
+    expect(ids).not.toContain(ingredientId);
+  });
+
+  it('archivar un insumo que está en la receta de un producto activo devuelve 409 y nombra los productos', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica conflicto ${suffix}`);
+    const productName = `Producto conflicto ${suffix}`;
+    const productId = await seedProductWithSize(productName, sizeId, 500000);
+    const ingredientId = await seedIngredient(`Conflicto ${suffix}`, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/archive`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toContain(productName);
+  });
+
+  it('archivar un insumo que solo está en la receta de un producto desactivado funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica desactivado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto desactivado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    const ingredientId = await seedIngredient(`Desactivado ${suffix}`, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/archive`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+  });
+
+  it('archivar un insumo que solo está en la receta de un producto borrado funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica borrado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto borrado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    await dataSource.query(`update products set deleted_at = now() where id = $1`, [
+      productId,
+    ]);
+    const ingredientId = await seedIngredient(`Borrado ${suffix}`, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/archive`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+  });
+
+  it('reactivar un insumo archivado lo devuelve a los listados', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Reactivable ${suffix}`, 'kg');
+    await archiveIngredient(ingredientId);
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/restore`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: true });
+
+    const list = await request(server)
+      .get('/admin/ingredients')
+      .set(auth(adminToken));
+    const ids = list.body.map((row: any) => row.id);
+    expect(ids).toContain(ingredientId);
+  });
+
+  it('archivar un insumo inexistente devuelve 404', async () => {
+    const response = await request(server)
+      .post('/admin/ingredients/00000000-0000-0000-0000-000000000000/archive')
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(404);
+  });
+
+  it('staff no puede archivar un insumo (403)', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Staff ${suffix}`, 'kg');
+
+    const response = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/archive`)
+      .set(auth(staffToken));
+
+    expect(response.status).toBe(403);
   });
 });

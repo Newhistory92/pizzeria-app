@@ -1794,6 +1794,71 @@ export class CatalogService {
     await this.deleteById('ingredients', id, 'Ingrediente');
   }
 
+  /**
+   * `POST /admin/ingredients/:id/archive` (Task 2 del plan de Stock): a
+   * diferencia de `deleteIngredient` (borrado real, bloqueado por la FK de
+   * `product_ingredients` apenas el insumo esté en CUALQUIER receta, viva o
+   * no), este es el borrado lógico que el plan pide para el día a día del
+   * dashboard de Stock — bloquea sólo si el insumo sigue en la receta de un
+   * producto que de verdad se puede vender hoy.
+   *
+   * "Producto activo" es exactamente `active = true and deleted_at is
+   * null` (Decisión del diseño): un producto meramente pausado
+   * (`active = false`, p.ej. "se acabó la mozzarella") o borrado no bloquea
+   * el archivado — ese es justo el caso que el plan quiere permitir, porque
+   * ya no hay forma de que ese producto se cobre con este insumo adentro.
+   * El 404 de "no encontrado" / "ya estaba archivado" sigue el mismo patrón
+   * que `deleteById`: el `UPDATE ... where deleted_at is null` sólo afecta
+   * filas vivas, así que 0 filas afectadas cubre ambos casos.
+   */
+  async archiveIngredient(id: string): Promise<void> {
+    const activeProductRows: Array<{ name: string }> =
+      await this.dataSource.query(
+        `select distinct p.name
+         from product_ingredients pi
+         join products p on p.id = pi.product_id
+         where pi.ingredient_id = $1
+           and p.active = true
+           and p.deleted_at is null
+         order by p.name asc`,
+        [id],
+      );
+    if (activeProductRows.length > 0) {
+      const productNames = activeProductRows.map((row) => row.name).join(', ');
+      throw new ConflictException(
+        `El insumo ${id} está en la receta de productos activos: ${productNames}`,
+      );
+    }
+
+    const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
+      `update ingredients set deleted_at = now()
+       where id = $1 and deleted_at is null
+       returning id`,
+      [id],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+    }
+  }
+
+  /**
+   * `POST /admin/ingredients/:id/restore`: inversa de `archiveIngredient`.
+   * Sin chequeo de conflicto propio — re-habilitar el consumo de este
+   * insumo en recetas que lo tenían es responsabilidad del lado del
+   * producto (Task 3 del plan de Stock), no de este endpoint.
+   */
+  async restoreIngredient(id: string): Promise<void> {
+    const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
+      `update ingredients set deleted_at = null
+       where id = $1 and deleted_at is not null
+       returning id`,
+      [id],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+    }
+  }
+
   private mapIngredientRow(row: {
     id: string;
     name: string;
