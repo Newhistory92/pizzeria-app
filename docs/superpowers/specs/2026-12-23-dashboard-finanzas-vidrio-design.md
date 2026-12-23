@@ -417,3 +417,80 @@ contradice al número que tiene encima. Reutilizar ese código, no reescribirlo.
 9. Pedidos, Productos y Stock siguen legibles y funcionando, y Stock sigue
    en tema claro.
 10. Todo par texto/fondo cumple 4.5:1, también sobre vidrio.
+
+## Verificación visual y de contraste (Task 15 del plan)
+
+**Pasos 1, 3 y 4 (recorrido visual autenticado: Pedidos/Productos/Stock con el
+shell nuevo, comparación contra `referencia.jpg`, sidebar colapsado +
+recarga) quedan pendientes.** El login de la app es Google OAuth real
+(`backend/src/modules/auth/auth.controller.ts`), sin ningún atajo de
+desarrollo — no hay forma de completarlos sin que el dueño (o quien tenga una
+cuenta habilitada) inicie sesión de verdad. *Decisión del dueño: salteados
+por ahora, no asumir que pasaron.* **El criterio de aceptación 9 (Pedidos,
+Productos y Stock siguen legibles y funcionando) y la comparación contra la
+referencia (criterios 1 y 2) todavía no están verificados.**
+
+### Paso 2: contraste sobre el color compuesto real
+
+Medido componiendo en código, no a ojo: el mismo stack de capas que pinta el
+shell (`--gradient-ambient` + `--glow-ambient` repetidos — una vez en
+`<body>`/`body::before`, otra vez dentro de `ShellBackdrop`, tal cual el DOM
+real) sobre un viewport de referencia de 1440×900, después el
+`backdrop-filter: blur() saturate()` de `--surface-glass-chrome`/
+`--surface-glass-card` aplicado con la función de filtro de Canvas 2D (la
+misma spec de CSS Filter Effects que usa `backdrop-filter`, no una
+aproximación visual), y encima el propio degradado translúcido del panel.
+Contraste calculado con la fórmula WCAG exacta (luminancia relativa +
+`(L1+0.05)/(L2+0.05)`). La capa de grano (textura de ruido a opacity 0.38
+dentro de un div a opacity 0.5, `mix-blend-mode: overlay`) no se replicó
+pixel a pixel — es una perturbación pequeña y acotada alrededor de gris
+neutro (overlay con un valor medio no cambia nada); no alcanza para mover un
+resultado que ya está lejos del límite, pero sí podría ser el empujón que
+hace caer un par que ya está al borde.
+
+**Resultado: hay pares que NO llegan a 4.5:1 sobre el color compuesto real,
+aunque sus tokens sueltos parecieran alcanzar.** Pasa en las zonas donde se
+superponen el resplandor ambiente (centrado arriba, `--glow-ambient`) y el
+radial esmeralda (centrado arriba-izquierda) — que son, por diseño, el
+header del sidebar y toda la franja del topbar, no una esquina que nadie ve:
+
+| Superficie | Texto | Contraste medido | Resultado |
+|---|---|---|---|
+| Header del sidebar (nav, cerca del hotspot esmeralda+resplandor) | `--color-text-muted` | 3.83:1 | ❌ no llega a 4.5:1 |
+| Franja del topbar (y~30px, ancho completo) | `--color-text-muted` | 4.36:1 | ❌ no llega a 4.5:1 |
+| Tarjeta de contenido, cerca del borde superior derecho (p. ej. una etiqueta del hero de Resumen) | `--color-text-muted` | 4.12:1 | ❌ no llega a 4.5:1 |
+| Header del sidebar | `--color-danger` | 4.26:1 | ❌ no llega a 4.5:1 |
+| Tarjeta de contenido, borde superior derecho | `--color-danger` | 4.58:1 | ⚠️ pasa pero al límite (margen de 0.08) |
+| Tarjeta de contenido, justo debajo del topbar (hero de Resumen) | `--color-text-muted` | 4.52:1 | ⚠️ pasa pero al límite (margen de 0.02) |
+| Resto de las posiciones muestreadas (sidebar a media altura, centro/abajo de contenido) para `text-primary`, `text-secondary`, `success`, `warning`, `data-accent`, `info` | — | 4.9:1 – 15.6:1 | ✅ |
+
+`--color-text-muted` se usa en varios lugares reales y no decorativos que
+caen justo en esas zonas: la etiqueta del estado del local y el separador
+punteado del topbar (`topbar.tsx:39,67`), las etiquetas de navegación y los
+títulos de sección del sidebar (`sidebar.tsx:96,117`) — ambos siempre
+visibles, no condicionales — y, dentro de la propia pantalla de Finanzas,
+las etiquetas de KPI del Resumen (`summary-tab.tsx:135,214,224`), los avisos
+de dato faltante de Detalle (`detail-tab.tsx`, `MUTED_CLASS` — exactamente lo
+que pide el criterio de aceptación 6) y las etiquetas del eje del gráfico de
+tendencia (`trend-chart.tsx:61,82,158`).
+
+**Esto queda sin resolver acá a propósito** — el archivo de esta tarea es
+solo este documento, no los componentes ni `tokens.css`; decidir si se
+aclara `--color-text-muted` (y de paso `--color-danger`, que queda al borde)
+o si se ajusta la opacidad de `--surface-glass-chrome`/`--surface-glass-card`
+es un cambio de diseño visual que le toca decidir al dueño, no al builder.
+*Criterio de aceptación 10 (todo par texto/fondo cumple 4.5:1, también sobre
+vidrio): no se cumple hoy en las zonas de arriba.*
+
+### Paso 5: suites completas
+
+Encontré las dos bases del worktree con datos acumulados de corridas
+anteriores no relacionados con este plan (una fila única sembrada por
+migración en `store_settings` borrada por un `TRUNCATE` de limpieza, y
+`spatial_ref_sys` de PostGIS vacía por el mismo motivo) — las repuse (el
+INSERT exacto de la migración `1795791643455-identity-and-store.ts` y el
+script oficial `spatial_ref_sys.sql` de la imagen `postgis/postgis:18-3.6`).
+Con eso:
+
+- `cd dashboard && npx vitest run` → 58/58 archivos, 527/527 tests. ✅
+- `cd backend && npx jest --maxWorkers=2` → 58/58 suites, 623/623 tests. ✅
