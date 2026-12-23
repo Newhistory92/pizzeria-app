@@ -82,7 +82,7 @@ export function ProductCard({ product, pending, error, canEdit, onToggle, onOpen
           <span className="text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-text-primary)]">
             {product.name}
           </span>
-          <span className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
+          <span className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-muted)]">
             {product.categoryName}
           </span>
           <span
@@ -124,7 +124,7 @@ export function ProductCard({ product, pending, error, canEdit, onToggle, onOpen
       </div>
 
       {error ? (
-        <p role="alert" className="px-4 pb-4 text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p role="alert" className="px-4 pb-4 text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           {error}
         </p>
       ) : null}

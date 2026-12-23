@@ -605,13 +605,13 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
 
         <div className="flex-1 overflow-y-auto px-4 py-4">
           {productId !== null && !ready && !productQuery.isError && (
-            <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+            <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
               Cargando producto…
             </p>
           )}
 
           {productId !== null && productQuery.isError && (
-            <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+            <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
               No se pudo cargar el producto.
             </p>
           )}
@@ -632,7 +632,7 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
                   ) : (
                     <div
                       aria-hidden="true"
-                      className={`flex h-20 w-20 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-center text-[length:var(--font-size-xs)] text-[color:var(--color-text-muted)] ${SURFACE_SUNKEN}`}
+                      className={`flex h-20 w-20 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-center text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-muted)] ${SURFACE_SUNKEN}`}
                     >
                       Sin foto
                     </div>
@@ -675,7 +675,7 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
                   className={TEXT_INPUT}
                 />
                 {nameError && (
-                  <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                  <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                     {nameError}
                   </span>
                 )}
@@ -701,7 +701,7 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
                   ))}
                 </select>
                 {categoryError && (
-                  <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                  <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                     {categoryError}
                   </span>
                 )}
@@ -749,7 +749,7 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
                       </label>
                     </div>
                     {row.error && (
-                      <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                      <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                         {row.error}
                       </span>
                     )}
@@ -806,24 +806,24 @@ export function ProductEditor({ token, productId, categories, sizes, ingredients
               </label>
 
               {generalError && (
-                <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+                <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                   {generalError}
                 </p>
               )}
 
               {saveError && (
-                <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+                <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                   {saveError}
                 </p>
               )}
 
               {confirmingDelete && (
                 <div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] p-3">
-                  <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+                  <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                     ¿Eliminar este producto? No se puede deshacer.
                   </p>
                   {deleteError && (
-                    <p role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                    <p role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                       {deleteError}
                     </p>
                   )}

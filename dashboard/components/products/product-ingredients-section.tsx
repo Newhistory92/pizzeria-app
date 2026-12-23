@@ -166,12 +166,12 @@ export function ProductIngredientsSection({
                     onChange={(event) => handleQuantityChange(row.ingredientId, size.sizeId, event.target.value)}
                     className={`${TEXT_INPUT} w-24`}
                   />
-                  <span className="shrink-0 text-[length:var(--font-size-xs)] text-[color:var(--color-text-secondary)]">
+                  <span className="shrink-0 text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]">
                     {row.unit}
                   </span>
                 </div>
                 {row.errorBySizeId[size.sizeId] && (
-                  <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                  <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                     {row.errorBySizeId[size.sizeId]}
                   </span>
                 )}

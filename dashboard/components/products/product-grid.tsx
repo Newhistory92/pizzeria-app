@@ -83,7 +83,7 @@ export function ProductGrid({ products, pendingIds, toggleErrors, canEdit, onTog
           placeholder="Buscar producto"
           value={busqueda}
           onChange={(event) => setBusqueda(event.target.value)}
-          className="w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-primary)]"
+          className="w-full rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] px-3 py-2 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-primary)]"
         />
 
         <div role="group" aria-label="Filtrar por categoría" className="flex flex-wrap gap-2">
@@ -121,7 +121,7 @@ export function ProductGrid({ products, pendingIds, toggleErrors, canEdit, onTog
       </div>
 
       {secciones.length === 0 ? (
-        <p className="text-[length:var(--font-size-base)] text-[color:var(--color-text-muted)]">
+        <p className="text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-muted)]">
           {hayFiltros
             ? 'No hay productos que coincidan con la búsqueda.'
             : 'Todavía no hay productos.'}

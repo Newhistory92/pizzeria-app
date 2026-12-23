@@ -122,19 +122,19 @@ export default function ProductosPage() {
       </div>
 
       {photoUploadError && (
-        <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           {photoUploadError}
         </p>
       )}
 
       {isLoading && (
-        <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
           Cargando productos…
         </p>
       )}
 
       {error && (
-        <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           No se pudieron cargar los productos.
         </p>
       )}
