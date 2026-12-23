@@ -134,11 +134,12 @@ describe('Archivado de insumos (e2e)', () => {
     productId: string,
     ingredientId: string,
     quantity: number,
+    options: { removable?: boolean } = {},
   ): Promise<void> => {
     await dataSource.query(
       `insert into product_ingredients (product_id, size_id, ingredient_id, quantity, removable)
-       values ($1, null, $2, $3, false)`,
-      [productId, ingredientId, quantity.toFixed(3)],
+       values ($1, null, $2, $3, $4)`,
+      [productId, ingredientId, quantity.toFixed(3), options.removable ?? false],
     );
   };
 
@@ -268,6 +269,7 @@ describe('Archivado de insumos (e2e)', () => {
       });
 
     expect(response.status).toBe(400);
+    expect(response.body.message).toBe(`El insumo ${archivadoId} no existe`);
   });
 
   /**
@@ -277,6 +279,19 @@ describe('Archivado de insumos (e2e)', () => {
    * de `pricing.service.ts` (~282) y el de `loadRecipeForAdmin`
    * (`catalog.service.ts` ~575) no llevan `deleted_at is null` — si alguno
    * lo tuviera, estos dos tests fallarían.
+   *
+   * Revisión (Important): `ingredientRows` (el resultado de ese join en
+   * `pricing.service.ts`) sólo se consulta desde el loop de
+   * `removedIngredientIds` (`pricing.service.ts` ~357-380) — nunca para
+   * calcular `unitPriceCents`, que no lee `cost_per_unit_cents` en ningún
+   * lado del archivo. Un test que sólo pidiera el precio de la pizza
+   * entera, sin tocar `removedIngredientIds`, pasaría igual aunque el join
+   * filtrara `deleted_at is null` (nunca llega a consultar esa fila). Por
+   * eso este test pide QUITAR el insumo archivado (`removable: true` +
+   * `removedIngredientIds`): sólo así se ejercita el camino que de verdad
+   * depende de que el join lo siga resolviendo — si el join filtrara al
+   * insumo archivado, `match` sería `undefined` y esto tiraría 400 ("no se
+   * puede quitar"), no que el precio saliera mal.
    */
   it('el precio de un producto cuya receta tiene un insumo archivado se sigue resolviendo', async () => {
     const suffix = Math.random().toString(36).slice(2, 10);
@@ -287,11 +302,11 @@ describe('Archivado de insumos (e2e)', () => {
       sizeId,
       650000,
     );
-    const archivadoId = await seedIngredient(
-      `Precio archivado ${suffix}`,
-      'kg',
-    );
-    await seedProductIngredient(productId, archivadoId, 0.2);
+    const archivadoNombre = `Precio archivado ${suffix}`;
+    const archivadoId = await seedIngredient(archivadoNombre, 'kg');
+    await seedProductIngredient(productId, archivadoId, 0.2, {
+      removable: true,
+    });
     await archiveIngredient(archivadoId);
 
     const priced = await pricing.priceOrder({
@@ -300,13 +315,22 @@ describe('Archivado de insumos (e2e)', () => {
           sizeId,
           crustId,
           quantity: 1,
-          halves: [{ productId }],
+          halves: [{ productId, removedIngredientIds: [archivadoId] }],
         },
       ],
       deliveryFeeCents: 0,
     });
 
     expect(priced.items[0].unitPriceCents).toBe(650000);
+    expect(priced.items[0].halves[0].modifiers).toEqual([
+      {
+        kind: 'remove',
+        optionId: null,
+        ingredientId: archivadoId,
+        nameSnapshot: archivadoNombre,
+        priceCents: 0,
+      },
+    ]);
   });
 
   it('el detalle de admin de ese producto sigue mostrando el ingrediente archivado', async () => {
