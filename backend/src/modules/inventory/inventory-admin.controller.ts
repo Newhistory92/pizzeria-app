@@ -48,8 +48,11 @@ const DEFAULT_MOVEMENTS_LIMIT = 50;
  * Task 5 del plan de stock por receta: movimientos manuales de stock
  * (compra/desperdicio/ajuste) y existencias, para admin/staff — mismo
  * patrón de guard/roles que `OrdersAdminController`
- * (`@UseGuards(RolesGuard)` + `@Roles(...)` a nivel de clase, sin ninguna
- * acción restringida a un solo rol dentro de este controller).
+ * (`@UseGuards(RolesGuard)` + `@Roles(...)` a nivel de clase). Task 4 del
+ * plan de la pantalla de Stock agregó la ÚNICA excepción a "sin ninguna
+ * acción restringida a un solo rol": `ingredients` (más abajo) pisa esto con
+ * `@Roles(UserRole.ADMIN)` a nivel de método, mismo patrón que
+ * `OrdersAdminController.cancel` — ver el comentario de ese método.
  *
  * Valida el body a mano (sin class-validator), mismo estilo que el resto
  * del proyecto (`OrdersController`, `ZonesController`): cualquier campo que
@@ -57,9 +60,13 @@ const DEFAULT_MOVEMENTS_LIMIT = 50;
  * llegar al service — así una cantidad inválida nunca llega a tocar la
  * base (brief, "Reglas del movimiento manual").
  *
- * Ninguno de los tres endpoints expone `cost_per_unit_cents` (Global
- * Constraints del plan): ni este controller ni `InventoryService.listStock`/
- * `registerMovement`/`listMovements` lo seleccionan en ningún `select`.
+ * Ninguno de `registerMovement`/`stock`/`movements` expone
+ * `cost_per_unit_cents` (Global Constraints del plan): ni este controller
+ * ni `InventoryService.listStock`/`registerMovement`/`listMovements` lo
+ * seleccionan en ningún `select`. La única excepción es, de nuevo,
+ * `ingredients` (Task 4 del plan de la pantalla de Stock): admin-only
+ * justamente porque sí expone ese costo y el precio de la última compra —
+ * ver el comentario del método.
  */
 @Controller('admin/inventory')
 @UseGuards(RolesGuard)
