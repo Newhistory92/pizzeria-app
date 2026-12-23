@@ -1206,24 +1206,74 @@ export class CatalogService {
    * transacción, así un `ingredientId`/`sizeId` inválido o un par
    * duplicado da `BadRequestException` en vez de reventar el `INSERT` con
    * un 500 de FK/unique a mitad de la escritura.
+   *
+   * Fix de la ronda final (Finding 5): un insumo archivado es, en general,
+   * id inexistente a los fines de esta validación (Task 1) — nunca se
+   * puede agregar a una receta nueva. Pero un producto PAUSADO puede tener
+   * un insumo de su receta archivado mientras seguía ahí (`archiveIngredient`
+   * sólo bloquea si el producto está activo) y `ProductEditor` manda
+   * SIEMPRE la receta completa, aunque el PATCH sólo cambie nombre/precio.
+   * Sin esta excepción, ese PATCH quedaría bloqueado para siempre. `context`
+   * deja pasar un insumo archivado puntual cuando YA estaba, sin cambios,
+   * en la receta persistida de ESE producto, y el request no lo está
+   * reactivando a la vez (eso lo frena `assertNoArchivedIngredientsInRecipe`,
+   * que no se toca acá). Un insumo archivado que no estaba antes en la
+   * receta (alta nueva) siempre se rechaza, pausado o no.
    */
   private async assertRecipeAgainstCatalog(
     ingredients: AdminProductIngredientInput[],
     activeSizeIds: string[],
+    context?: { productId: string; allowPersistedArchived: boolean },
   ): Promise<void> {
     const ingredientIds = [...new Set(ingredients.map((i) => i.ingredientId))];
     if (ingredientIds.length > 0) {
       // Task 1 del plan de Stock: `deleted_at is null` acá hace que un
-      // insumo archivado caiga como id inexistente (400), aunque siga
-      // presente en la tabla — nunca se puede agregar a una receta nueva.
+      // insumo archivado caiga, en principio, como id inexistente (400).
       const rows: Array<{ id: string }> = await this.dataSource.query(
         `select id from ingredients where id = any($1) and deleted_at is null`,
         [ingredientIds],
       );
       const existingIds = new Set(rows.map((row) => row.id));
-      for (const ingredientId of ingredientIds) {
-        if (!existingIds.has(ingredientId)) {
-          throw new BadRequestException(`El insumo ${ingredientId} no existe`);
+      const missingIds = ingredientIds.filter((id) => !existingIds.has(id));
+
+      if (missingIds.length > 0) {
+        // De los faltantes, ¿cuáles existen mas están archivados? Esos se
+        // distinguen de un id que no existe en absoluto (mensaje claro,
+        // Finding 5) y, bajo `context`, pueden estar permitidos.
+        const archivedRows: Array<{ id: string; name: string }> =
+          await this.dataSource.query(
+            `select id, name from ingredients where id = any($1) and deleted_at is not null`,
+            [missingIds],
+          );
+        const archivedNameById = new Map(
+          archivedRows.map((row) => [row.id, row.name]),
+        );
+
+        let persistedIngredientIds: Set<string> | null = null;
+        if (context?.allowPersistedArchived) {
+          const persistedRows: Array<{ ingredient_id: string }> =
+            await this.dataSource.query(
+              `select distinct ingredient_id from product_ingredients where product_id = $1`,
+              [context.productId],
+            );
+          persistedIngredientIds = new Set(
+            persistedRows.map((row) => row.ingredient_id),
+          );
+        }
+
+        for (const ingredientId of missingIds) {
+          const archivedName = archivedNameById.get(ingredientId);
+          if (archivedName === undefined) {
+            throw new BadRequestException(
+              `El insumo ${ingredientId} no existe`,
+            );
+          }
+          if (persistedIngredientIds?.has(ingredientId)) {
+            continue;
+          }
+          throw new BadRequestException(
+            `El insumo "${archivedName}" está archivado y no se puede agregar a la receta`,
+          );
         }
       }
     }
@@ -1445,7 +1495,14 @@ export class CatalogService {
         id,
         input.sizes,
       );
-      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds);
+      // Finding 5: sólo se perdona un insumo archivado ya persistido en la
+      // receta cuando este mismo PATCH no está reactivando el producto —
+      // reactivar con un insumo archivado en la receta ya lo frena arriba
+      // `assertNoArchivedIngredientsInRecipe`, sin pasar por acá.
+      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds, {
+        productId: id,
+        allowPersistedArchived: input.active !== true,
+      });
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -1767,12 +1824,56 @@ export class CatalogService {
     return this.mapIngredientRow(row);
   }
 
+  /**
+   * Fix de la ronda final (Finding 1): el candado de unidad del diseño
+   * ("la unidad queda fija en la interfaz y en el backend" apenas el
+   * insumo tiene movimientos o aparece en una receta) sólo vivía en el
+   * `<select>` deshabilitado del dashboard — un PATCH crudo (o una sesión
+   * del dashboard con datos desactualizados) podía reinterpretar todas las
+   * cantidades guardadas bajo otra unidad sin que nada lo frenara acá.
+   *
+   * Mismo shape de consulta que `unitLocked` en
+   * `inventory.service.ts#listIngredientsForStockScreen` (exists puro,
+   * sin filtro de fecha/estado) — sólo corre cuando el PATCH manda una
+   * unidad DISTINTA a la ya guardada: el editor del dashboard manda `unit`
+   * en TODOS los PATCH, incluso sin cambios, así que bloquear el valor sin
+   * cambios rompería cualquier edición de un insumo con la unidad
+   * bloqueada.
+   */
+  private async assertUnitNotLocked(
+    id: string,
+    newUnit: string,
+  ): Promise<void> {
+    const [current]: Array<{ unit: string }> = await this.dataSource.query(
+      `select unit from ingredients where id = $1`,
+      [id],
+    );
+    if (!current || current.unit === newUnit) {
+      return;
+    }
+    const [lockRow]: Array<{ locked: boolean }> = await this.dataSource.query(
+      `select (
+         exists(select 1 from stock_movements sm where sm.ingredient_id = $1)
+         or exists(select 1 from product_ingredients pi where pi.ingredient_id = $1)
+       ) as locked`,
+      [id],
+    );
+    if (lockRow?.locked) {
+      throw new ConflictException(
+        `El insumo ${id} ya tiene movimientos o está en una receta: no se puede cambiar su unidad`,
+      );
+    }
+  }
+
   async updateIngredient(
     id: string,
     input: UpdateIngredientInput,
   ): Promise<AdminIngredientDto> {
     if (input.costPerUnitCents !== undefined) {
       this.assertCents(input.costPerUnitCents, 'costPerUnitCents');
+    }
+    if (input.unit !== undefined) {
+      await this.assertUnitNotLocked(id, input.unit);
     }
     const sets: string[] = [];
     const values: unknown[] = [];

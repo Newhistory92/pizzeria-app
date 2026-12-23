@@ -70,6 +70,15 @@ describe('Archivado de insumos (e2e)', () => {
     return row.id;
   };
 
+  /** Finding 1 (ronda final): una fila cruda en `stock_movements`, para probar el candado de unidad sin pasar por `InventoryService`. */
+  const seedMovement = async (ingredientId: string): Promise<void> => {
+    await dataSource.query(
+      `insert into stock_movements (ingredient_id, type, quantity, reason, unit_cost_cents)
+       values ($1, 'adjustment', 1, 'seed de test', 0)`,
+      [ingredientId],
+    );
+  };
+
   const archiveIngredient = async (ingredientId: string): Promise<void> => {
     await dataSource.query(
       `update ingredients set deleted_at = now() where id = $1`,
@@ -201,6 +210,13 @@ describe('Archivado de insumos (e2e)', () => {
       ]);
     }
     if (seededIngredientIds.length > 0) {
+      // Finding 1: `stock_movements.ingredient_id` tiene FK `ON DELETE
+      // RESTRICT` — hay que limpiar los movimientos sembrados antes de
+      // poder borrar el insumo.
+      await dataSource.query(
+        `delete from stock_movements where ingredient_id = any($1)`,
+        [seededIngredientIds],
+      );
       await dataSource.query(`delete from ingredients where id = any($1)`, [
         seededIngredientIds,
       ]);
@@ -245,7 +261,7 @@ describe('Archivado de insumos (e2e)', () => {
     expect(ids).not.toContain(archivadoId);
   });
 
-  it('guardar una receta con un insumo archivado devuelve 400', async () => {
+  it('guardar una receta con un insumo archivado nuevo devuelve 400 y lo nombra como archivado', async () => {
     const suffix = Math.random().toString(36).slice(2, 10);
     const sizeId = await seedSize(`Chica receta archivada ${suffix}`);
     const productId = await seedProductWithSize(
@@ -253,10 +269,8 @@ describe('Archivado de insumos (e2e)', () => {
       sizeId,
       500000,
     );
-    const archivadoId = await seedIngredient(
-      `Receta archivada ${suffix}`,
-      'kg',
-    );
+    const archivadoNombre = `Receta archivada ${suffix}`;
+    const archivadoId = await seedIngredient(archivadoNombre, 'kg');
     await archiveIngredient(archivadoId);
 
     const response = await request(server)
@@ -273,7 +287,94 @@ describe('Archivado de insumos (e2e)', () => {
       });
 
     expect(response.status).toBe(400);
-    expect(response.body.message).toBe(`El insumo ${archivadoId} no existe`);
+    expect(response.body.message).toContain(archivadoNombre);
+    expect(response.body.message).toContain('archivado');
+  });
+
+  // --- Finding 5 (ronda final): guardar un producto pausado sin tocar un
+  // insumo archivado que YA estaba, sin cambios, en su receta persistida.
+
+  it('guardar nombre/precio de un producto pausado con un insumo archivado intacto en su receta funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica patch pausado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto patch pausado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const archivadoId = await seedIngredient(
+      `Patch pausado archivado ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, archivadoId, 0.2, {
+      removable: true,
+    });
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        name: `Producto patch pausado renombrado ${suffix}`,
+        ingredients: [
+          {
+            ingredientId: archivadoId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId, quantityThousandths: 200 }],
+          },
+        ],
+      });
+
+    expect(response.status).toBe(200);
+    expect(response.body.name).toBe(
+      `Producto patch pausado renombrado ${suffix}`,
+    );
+  });
+
+  it('agregar un insumo archivado nuevo a la receta de un producto pausado también devuelve 400 nombrándolo como archivado', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica patch pausado alta ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto patch pausado alta ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const vivoId = await seedIngredient(
+      `Patch pausado vivo ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, vivoId, 0.2, { removable: true });
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    const archivadoNombre = `Patch pausado alta archivado ${suffix}`;
+    const archivadoId = await seedIngredient(archivadoNombre, 'kg');
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: vivoId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId, quantityThousandths: 200 }],
+          },
+          {
+            ingredientId: archivadoId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId, quantityThousandths: 100 }],
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+    expect(response.body.message).toContain(archivadoNombre);
+    expect(response.body.message).toContain('archivado');
   });
 
   /**
@@ -588,5 +689,67 @@ describe('Archivado de insumos (e2e)', () => {
 
     expect(response.status).toBe(409);
     expect(response.body.message).toContain(ingredientName);
+  });
+
+  // --- Finding 1 (ronda final): el candado de unidad también en el backend ---
+
+  it('cambiar la unidad de un insumo con movimientos devuelve 409', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Candado movimiento ${suffix}`, 'kg');
+    await seedMovement(ingredientId);
+
+    const response = await request(server)
+      .patch(`/admin/ingredients/${ingredientId}`)
+      .set(auth(adminToken))
+      .send({ unit: 'unidad' });
+
+    expect(response.status).toBe(409);
+  });
+
+  it('cambiar la unidad de un insumo que está en una receta devuelve 409', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica candado receta ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto candado receta ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const ingredientId = await seedIngredient(`Candado receta ${suffix}`, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+
+    const response = await request(server)
+      .patch(`/admin/ingredients/${ingredientId}`)
+      .set(auth(adminToken))
+      .send({ unit: 'unidad' });
+
+    expect(response.status).toBe(409);
+  });
+
+  it('mandar la misma unidad de siempre en un insumo con movimientos funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Candado sin cambio ${suffix}`, 'kg');
+    await seedMovement(ingredientId);
+
+    const response = await request(server)
+      .patch(`/admin/ingredients/${ingredientId}`)
+      .set(auth(adminToken))
+      .send({ unit: 'kg', name: `Candado sin cambio renombrado ${suffix}` });
+
+    expect(response.status).toBe(200);
+    expect(response.body.unit).toBe('kg');
+    expect(response.body.name).toBe(`Candado sin cambio renombrado ${suffix}`);
+  });
+
+  it('cambiar la unidad de un insumo sin movimientos ni recetas funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const ingredientId = await seedIngredient(`Candado libre ${suffix}`, 'kg');
+
+    const response = await request(server)
+      .patch(`/admin/ingredients/${ingredientId}`)
+      .set(auth(adminToken))
+      .send({ unit: 'unidad' });
+
+    expect(response.status).toBe(200);
+    expect(response.body.unit).toBe('unidad');
   });
 });
