@@ -26,6 +26,21 @@ const MOVEMENT_TYPE_OPTIONS: Array<{ value: MovementType; label: string }> = [
 ];
 
 /**
+ * Una línea por tipo, mostrada debajo del selector (ver `aria-describedby`
+ * más abajo) — sin esto, alguien que no vive en el vocabulario de inventario
+ * no tiene forma de saber qué significa "Merma" o "Ajuste", ni por qué la
+ * cantidad que carga en una merma sale como negativa aunque la tipee en
+ * positivo (feedback de usuario real: la pantalla daba por sentado ese
+ * vocabulario).
+ */
+const MOVEMENT_TYPE_HELP: Record<MovementType, string> = {
+  purchase: 'Entrada de stock por una compra. La cantidad siempre suma.',
+  waste: 'Se rompió, se venció o se tiró: la cantidad siempre resta sola, tipeala en positivo. Pedimos el motivo para poder auditar después.',
+  adjustment:
+    'Contaste el insumo y no coincide con lo que dice la pantalla: corregís al número real. Puede sumar o restar según el signo que tipees. Pedimos el motivo para poder auditar después.',
+};
+
+/**
  * Mismos dos tipos que exige el backend (`REASON_REQUIRED_TYPES`,
  * `inventory-admin.controller.ts`): un desperdicio o un ajuste sin motivo es
  * un agujero en la auditoría — `purchase` es el único con motivo opcional.
@@ -189,6 +204,7 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
         </span>
         <select
           aria-label="Tipo de movimiento"
+          aria-describedby="movement-type-help"
           value={fields.type}
           disabled={isPending}
           onChange={(event) => handleTypeChange(event.target.value as MovementType)}
@@ -200,6 +216,12 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
             </option>
           ))}
         </select>
+        <span
+          id="movement-type-help"
+          className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]"
+        >
+          {MOVEMENT_TYPE_HELP[fields.type]}
+        </span>
       </label>
 
       <label className="flex flex-col gap-1">
@@ -216,7 +238,7 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
           className={TEXT_INPUT}
         />
         {quantityError && (
-          <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+          <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
             {quantityError}
           </span>
         )}
@@ -237,7 +259,7 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
             className={TEXT_INPUT}
           />
           {priceError && (
-            <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+            <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
               {priceError}
             </span>
           )}
@@ -257,14 +279,14 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
           className={TEXT_INPUT}
         />
         {reasonError && (
-          <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+          <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
             {reasonError}
           </span>
         )}
       </label>
 
       {error && (
-        <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           {error}
         </p>
       )}

@@ -226,9 +226,10 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
         <div
           className={`flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] p-3 ${SURFACE_RAISED}`}
         >
-          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+          <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-primary)]">
             Pagaste {formatMoneyFromCents(costNotice.paidCents)}, pero el costo de referencia actual es{' '}
-            {formatMoneyFromCents(costNotice.referenceCents)}. ¿Actualizar el costo de referencia?
+            {formatMoneyFromCents(costNotice.referenceCents)}. ¿Actualizar el costo de referencia? Ese costo es el
+            que se usa para calcular cuánto sale cada pizza.
           </p>
           <div className="flex gap-2">
             <button
@@ -257,19 +258,19 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
         </span>
 
         {movementsQuery.isLoading && (
-          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+          <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
             Cargando historial…
           </p>
         )}
 
         {movementsQuery.isError && (
-          <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+          <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
             No se pudo cargar el historial.
           </p>
         )}
 
         {movementsQuery.data && movementsQuery.data.length === 0 && (
-          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
+          <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-muted)]">
             Todavía no hay movimientos.
           </p>
         )}
@@ -300,17 +301,23 @@ function MovementRow({ movement }: { movement: StockMovement }) {
         </span>
       </div>
       {/* Finding 3 (ronda final): fecha y hora del movimiento — antes este historial no mostraba ninguna. */}
-      <span className="text-[color:var(--color-text-secondary)]">{formatHistoryDate(movement.createdAt)}</span>
+      <span className="font-medium text-[color:var(--color-text-secondary)]">
+        {formatHistoryDate(movement.createdAt)}
+      </span>
       {/* `orderNumber` es el entero legible del pedido — nunca el uuid (Task 6). */}
       {movement.orderNumber !== null && (
-        <span className="text-[color:var(--color-text-secondary)]">Pedido #{movement.orderNumber}</span>
+        <span className="font-medium text-[color:var(--color-text-secondary)]">
+          Pedido #{movement.orderNumber}
+        </span>
       )}
-      {movement.reason && <span className="text-[color:var(--color-text-secondary)]">{movement.reason}</span>}
+      {movement.reason && (
+        <span className="font-medium text-[color:var(--color-text-secondary)]">{movement.reason}</span>
+      )}
       {movement.createdByName && (
-        <span className="text-[color:var(--color-text-muted)]">{movement.createdByName}</span>
+        <span className="font-medium text-[color:var(--color-text-muted)]">{movement.createdByName}</span>
       )}
       {movement.unitCostCents !== null && (
-        <span className="text-[color:var(--color-text-muted)]">
+        <span className="font-medium text-[color:var(--color-text-muted)]">
           {formatMoneyFromCents(movement.unitCostCents)}
         </span>
       )}

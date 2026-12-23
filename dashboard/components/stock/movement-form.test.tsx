@@ -43,6 +43,19 @@ function submit() {
 }
 
 describe('MovementForm', () => {
+  it('explica qué significa cada tipo de movimiento, y cambia la explicación al cambiar el tipo', () => {
+    // Feedback de usuario real: sin esto, "Merma" y "Ajuste" no tienen forma
+    // de distinguirse para alguien que no viene del vocabulario de inventario.
+    renderizar();
+    expect(screen.getByText(/entrada de stock por una compra/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Tipo de movimiento'), { target: { value: 'waste' } });
+    expect(screen.getByText(/se rompió, se venció o se tiró/i)).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Tipo de movimiento'), { target: { value: 'adjustment' } });
+    expect(screen.getByText(/contaste el insumo y no coincide/i)).toBeInTheDocument();
+  });
+
   it('el campo de precio solo aparece cuando el tipo es compra', () => {
     renderizar();
     expect(screen.getByLabelText('Costo por unidad')).toBeInTheDocument();

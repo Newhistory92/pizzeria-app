@@ -36,7 +36,7 @@ describe('IngredientTable', () => {
     expect(fila?.className).not.toContain('color-danger');
   });
 
-  it('marca distinto la fila de un insumo con existencia negativa y explica que el dato está desactualizado', () => {
+  it('marca distinto la fila de un insumo con existencia negativa y explica que hay que cargar un ajuste', () => {
     // Una existencia negativa implica estar por debajo del mínimo también —
     // el test fija que el estado NEGATIVO (el más grave) gana la pintura de
     // la fila, sin que belowMinimum alcance a aplicar el amarillo.
@@ -46,13 +46,21 @@ describe('IngredientTable', () => {
 
     expect(fila?.className).toContain('color-danger');
     expect(fila?.className).not.toContain('color-warning');
-    expect(screen.getByText(/dato está desactualizado/i)).toBeInTheDocument();
+    // Pasada de textos (feedback de usuario): el cartel tiene que decir QUÉ
+    // hacer (cargar un ajuste), no sólo que "algo está desactualizado".
+    expect(screen.getByText(/existencia negativa/i)).toBeInTheDocument();
+    expect(screen.getByText(/cargá un ajuste/i)).toBeInTheDocument();
   });
 
-  it('marca el insumo cuya última compra no coincide con el costo de referencia', () => {
+  it('marca el insumo cuya última compra no coincide con el costo de referencia, mostrando ambos montos', () => {
     renderizar([insumo({ costPerUnitCents: 15_000, lastPurchaseCostCents: 18_000 })]);
 
-    expect(screen.getByText('Costo desactualizado')).toBeInTheDocument();
+    // Pasada de textos: el cartel tiene que mostrar los dos números en
+    // disputa, no sólo decir "desactualizado" sin más contexto. Un solo
+    // regex sobre todo el texto del cartel — "$ 150" sola también aparece en
+    // la celda de costo de al lado, así que buscarla suelta encuentra dos
+    // elementos.
+    expect(screen.getByText(/costo desactualizado.*pagaste \$\s?180.*referencia \$\s?150/i)).toBeInTheDocument();
   });
 
   it('no marca diferencia de costo cuando lastPurchaseCostCents es null', () => {
@@ -64,7 +72,7 @@ describe('IngredientTable', () => {
     // Ni el insumo que nunca tuvo compra (null) ni el que coincide con el
     // costo de referencia muestran la marca — null NUNCA se trata como "una
     // diferencia" por comparación directa.
-    expect(screen.queryByText('Costo desactualizado')).not.toBeInTheDocument();
+    expect(screen.queryByText(/costo desactualizado/i)).not.toBeInTheDocument();
   });
 
   it('muestra cantidades y precios con formato es-AR', () => {

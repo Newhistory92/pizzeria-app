@@ -398,7 +398,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
                 className={TEXT_INPUT}
               />
               {nameError && (
-                <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                   {nameError}
                 </span>
               )}
@@ -422,7 +422,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
                 ))}
               </select>
               {unitLocked && (
-                <span className="text-[length:var(--font-size-xs)] text-[color:var(--color-text-secondary)]">
+                <span className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]">
                   La unidad no se puede cambiar: este insumo ya tiene movimientos o está en una receta, y
                   cambiarla corrompería los datos históricos.
                 </span>
@@ -443,7 +443,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
                 className={TEXT_INPUT}
               />
               {minStockError && (
-                <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                   {minStockError}
                 </span>
               )}
@@ -463,7 +463,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
                 className={TEXT_INPUT}
               />
               {costError && (
-                <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                   {costError}
                 </span>
               )}
@@ -484,7 +484,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
                   className={TEXT_INPUT}
                 />
                 {initialStockError && (
-                  <span role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                  <span role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                     {initialStockError}
                   </span>
                 )}
@@ -492,18 +492,18 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
             )}
 
             {saveError && (
-              <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+              <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                 {saveError}
               </p>
             )}
 
             {isEdit && confirmingArchive && (
               <div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] p-3">
-                <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+                <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                   ¿Archivar este insumo?
                 </p>
                 {archiveError && (
-                  <p role="alert" className="text-[length:var(--font-size-xs)] text-[color:var(--color-danger)]">
+                  <p role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
                     {archiveError}
                   </p>
                 )}

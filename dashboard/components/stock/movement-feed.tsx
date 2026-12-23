@@ -72,19 +72,19 @@ export function MovementFeed({ token, enabled = true }: MovementFeedProps) {
   return (
     <div className="flex flex-col gap-2">
       {query.isLoading && (
-        <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
           Cargando movimientos…
         </p>
       )}
 
       {query.isError && (
-        <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           No se pudo cargar el historial.
         </p>
       )}
 
       {query.data && query.data.length === 0 && (
-        <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-muted)]">
           Todavía no hay movimientos.
         </p>
       )}
@@ -110,24 +110,32 @@ function MovementFeedRow({ movement }: { movement: StockMovement }) {
     <li className="flex flex-col gap-0.5 border-b border-[color:var(--color-line)] pb-2 text-[length:var(--font-size-sm)]">
       <div className="flex items-center justify-between gap-2">
         <span className="font-semibold text-[color:var(--color-text-primary)]">{movement.ingredientName}</span>
-        <span className="text-[color:var(--color-text-secondary)]">{label}</span>
+        <span className="font-medium text-[color:var(--color-text-secondary)]">{label}</span>
         <span className="font-semibold text-[color:var(--color-text-primary)]">
           {formatStockQuantity(movement.quantity)}
         </span>
       </div>
       {/* Finding 3 (ronda final): fecha del movimiento — sin esto, "auditar el día" (propósito declarado de este feed) no tenía forma de cumplirse. */}
-      <span className="text-[color:var(--color-text-secondary)]">{formatHistoryDate(movement.createdAt)}</span>
+      <span className="font-medium text-[color:var(--color-text-secondary)]">
+        {formatHistoryDate(movement.createdAt)}
+      </span>
       {/* `orderNumber` es el entero legible del pedido — nunca el uuid (Task 6). */}
       {movement.orderNumber !== null && (
-        <span className="text-[color:var(--color-text-secondary)]">Pedido #{movement.orderNumber}</span>
+        <span className="font-medium text-[color:var(--color-text-secondary)]">
+          Pedido #{movement.orderNumber}
+        </span>
       )}
-      {movement.reason && <span className="text-[color:var(--color-text-secondary)]">{movement.reason}</span>}
+      {movement.reason && (
+        <span className="font-medium text-[color:var(--color-text-secondary)]">{movement.reason}</span>
+      )}
       {movement.createdByName && (
-        <span className="text-[color:var(--color-text-muted)]">{movement.createdByName}</span>
+        <span className="font-medium text-[color:var(--color-text-muted)]">{movement.createdByName}</span>
       )}
       {/* Finding 3 (ronda final): precio pagado — el diseño lo pide como uno de los cuatro datos de esta fila, y antes se omitía pese al comentario que decía lo contrario. */}
       {movement.unitCostCents !== null && (
-        <span className="text-[color:var(--color-text-muted)]">{formatMoneyFromCents(movement.unitCostCents)}</span>
+        <span className="font-medium text-[color:var(--color-text-muted)]">
+          {formatMoneyFromCents(movement.unitCostCents)}
+        </span>
       )}
     </li>
   );

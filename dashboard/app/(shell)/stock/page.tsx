@@ -158,7 +158,7 @@ function StockScreen() {
       </div>
 
       {partialFailureMessage && (
-        <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+        <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           {partialFailureMessage}
         </p>
       )}
@@ -221,13 +221,13 @@ function StockScreen() {
             </div>
 
             {isLoading && (
-              <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+              <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
                 Cargando insumos…
               </p>
             )}
 
             {error && (
-              <p role="alert" className="text-[length:var(--font-size-sm)] text-[color:var(--color-danger)]">
+              <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                 No se pudieron cargar los insumos.
               </p>
             )}

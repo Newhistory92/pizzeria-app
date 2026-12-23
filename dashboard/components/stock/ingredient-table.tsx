@@ -113,7 +113,7 @@ export function IngredientTable({ ingredients, selectedId, onSelect }: Ingredien
           <tr>
             <td
               colSpan={5}
-              className="px-3 py-4 text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]"
+              className="px-3 py-4 text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-muted)]"
             >
               No hay insumos para mostrar.
             </td>
@@ -137,32 +137,33 @@ export function IngredientTable({ ingredients, selectedId, onSelect }: Ingredien
                 <td className="px-3 py-2 text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-text-primary)]">
                   {ingredient.name}
                 </td>
-                <td className="px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)]">
+                <td className="px-3 py-2 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-secondary)]">
                   {ingredient.unit}
                 </td>
-                <td className="px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-primary)]">
+                <td className="px-3 py-2 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-primary)]">
                   <div className="flex flex-col gap-1">
                     <span>{formatStockQuantity(ingredient.stockQuantity)}</span>
                     {negativa && (
                       <span
                         className={`${BADGE_BASE} bg-[color:var(--color-danger-soft)] text-[color:var(--color-danger)]`}
                       >
-                        El dato está desactualizado
+                        Existencia negativa: contá y cargá un ajuste
                       </span>
                     )}
                   </div>
                 </td>
-                <td className="px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)]">
+                <td className="px-3 py-2 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-secondary)]">
                   {formatStockQuantity(ingredient.minStock)}
                 </td>
-                <td className="px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-primary)]">
+                <td className="px-3 py-2 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-text-primary)]">
                   <div className="flex flex-col gap-1">
                     <span>{formatMoneyFromCents(ingredient.costPerUnitCents)}</span>
-                    {staleCost && (
+                    {staleCost && ingredient.lastPurchaseCostCents !== null && (
                       <span
                         className={`${BADGE_BASE} bg-[color:var(--color-warning-soft)] text-[color:var(--color-warning)]`}
                       >
-                        Costo desactualizado
+                        Costo desactualizado: pagaste {formatMoneyFromCents(ingredient.lastPurchaseCostCents)},
+                        referencia {formatMoneyFromCents(ingredient.costPerUnitCents)}
                       </span>
                     )}
                   </div>
