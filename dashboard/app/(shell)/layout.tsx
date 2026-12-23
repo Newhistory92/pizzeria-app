@@ -46,11 +46,50 @@ function ShellChrome({ children }: { children: ReactNode }) {
 
   return (
     <div className="flex h-screen gap-[var(--layout-shell-inset)] p-[var(--layout-shell-inset)]">
+      <ShellBackdrop />
       <Sidebar role={session.user.role as NavRole} />
       <div className="flex flex-1 flex-col overflow-hidden">
         <Topbar user={session.user} />
         <main className="flex-1 overflow-auto">{children}</main>
       </div>
+    </div>
+  );
+}
+
+/**
+ * Capa de fondo propia del shell (Task 3): mismo rol visual que
+ * `background-image` de `<body>` y `body::before` en `app/globals.css`
+ * (`--gradient-ambient`/`--glow-ambient`, ya retintados por la Task 2) más
+ * la nueva `--texture-grain`, pero como nodo real del DOM — ninguno de los
+ * dos mecanismos de `<body>` lo es, así que ningún test de React Testing
+ * Library podía consultarlos. No reemplaza ese fondo (sigue sirviendo tal
+ * cual para `/login` y cualquier pantalla fuera de este layout): esta capa
+ * solo se monta dentro de `ShellChrome` y, al ser `fixed inset-0` con
+ * `-z-10`, queda detrás de todo el contenido del shell (sidebar, topbar,
+ * `main`) y de los paneles de vidrio que las Tasks 4+ agregan encima.
+ *
+ * Gradiente y resplandor van en una capa; el grano en otra, con
+ * `mix-blend-mode: overlay` y opacity baja (como pide el comentario de
+ * `--texture-grain` en `styles/tokens.css`) — es lo que le da al
+ * `backdrop-blur` de los paneles de vidrio algo irregular que desenfocar en
+ * vez de un tinte plano.
+ */
+function ShellBackdrop() {
+  return (
+    <div aria-hidden="true" data-testid="shell-backdrop" className="fixed inset-0 -z-10 pointer-events-none">
+      <div
+        className="absolute inset-0"
+        style={{ backgroundImage: 'var(--glow-ambient), var(--gradient-ambient)' }}
+      />
+      <div
+        className="absolute inset-0"
+        style={{
+          backgroundImage: 'var(--texture-grain)',
+          backgroundRepeat: 'repeat',
+          mixBlendMode: 'overlay',
+          opacity: 0.5,
+        }}
+      />
     </div>
   );
 }
