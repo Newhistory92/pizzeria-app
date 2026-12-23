@@ -1,5 +1,9 @@
+import type { ReactNode } from 'react';
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { server } from '../../test/msw/server';
 import { clearSession, saveSession } from '../../lib/auth/session';
 import type { Session } from '../../lib/auth/session';
 import ShellLayout from './layout';
@@ -17,6 +21,27 @@ vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: redirectSpy }),
   usePathname: () => '/pedidos',
 }));
+
+/**
+ * Tarea 6: `Topbar` (dentro de `ShellChrome`) ahora corre su propia
+ * `useQuery` de `['store-status']` — este test, a diferencia de la app real
+ * (que envuelve todo en `QueryProvider` desde `app/layout.tsx`), monta
+ * `ShellLayout` solo, así que necesita su propio `QueryClientProvider`. El
+ * mock de `/store/status` evita que la consulta real dispare el
+ * `onUnhandledFrame: 'error'` de MSW — a este test no le importa el estado
+ * del local, solo que la capa de fondo se monte bien.
+ */
+function renderShellLayout(children: ReactNode) {
+  server.use(http.get('*/store/status', () => HttpResponse.json({ open: true, acceptingOrders: true, minOrderAmountCents: 0 })));
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <ShellLayout>{children}</ShellLayout>
+    </QueryClientProvider>,
+  );
+}
 
 function aSession(): Session {
   return {
@@ -38,11 +63,7 @@ afterEach(() => {
 describe('ShellLayout — capa de fondo', () => {
   it('monta la capa de fondo detrás del contenido, oculta para lectores de pantalla', () => {
     saveSession(aSession());
-    render(
-      <ShellLayout>
-        <div>contenido</div>
-      </ShellLayout>,
-    );
+    renderShellLayout(<div>contenido</div>);
 
     expect(screen.getByText('contenido')).toBeInTheDocument();
 
@@ -60,11 +81,7 @@ describe('ShellLayout — capa de fondo', () => {
 
   it('la capa de fondo no intercepta clics', () => {
     saveSession(aSession());
-    render(
-      <ShellLayout>
-        <div>contenido</div>
-      </ShellLayout>,
-    );
+    renderShellLayout(<div>contenido</div>);
 
     const backdrop = screen.getByTestId('shell-backdrop');
     expect(backdrop.className).toContain('pointer-events-none');

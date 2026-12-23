@@ -49,7 +49,7 @@ function ShellChrome({ children }: { children: ReactNode }) {
       <ShellBackdrop />
       <Sidebar role={session.user.role as NavRole} user={session.user} />
       <div className="flex flex-1 flex-col overflow-hidden">
-        <Topbar user={session.user} />
+        <Topbar user={session.user} token={session.accessToken} />
         <main className="flex-1 overflow-auto">{children}</main>
       </div>
     </div>
