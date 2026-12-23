@@ -45,7 +45,7 @@ function ShellChrome({ children }: { children: ReactNode }) {
   }
 
   return (
-    <div className="flex h-screen gap-[var(--layout-shell-inset)] p-[var(--layout-shell-inset)]">
+    <div className="isolate flex h-screen gap-[var(--layout-shell-inset)] p-[var(--layout-shell-inset)]">
       <ShellBackdrop />
       <Sidebar role={session.user.role as NavRole} />
       <div className="flex flex-1 flex-col overflow-hidden">
@@ -63,23 +63,53 @@ function ShellChrome({ children }: { children: ReactNode }) {
  * la nueva `--texture-grain`, pero como nodo real del DOM — ninguno de los
  * dos mecanismos de `<body>` lo es, así que ningún test de React Testing
  * Library podía consultarlos. No reemplaza ese fondo (sigue sirviendo tal
- * cual para `/login` y cualquier pantalla fuera de este layout): esta capa
- * solo se monta dentro de `ShellChrome` y, al ser `fixed inset-0`, queda
- * detrás de todo el contenido del shell (sidebar, topbar, `main` — ninguno
- * fija su propio `z-index`, así que quedan en `auto`, que apila después de
- * cualquier valor explícito, negativo o no, en la misma capa).
+ * cual para `/login` y cualquier pantalla fuera de este layout).
  *
- * Fix de revisión: NO usa un z-index negativo (`-z-10`) pese a que
- * `body::before` lo hace (`-1`, ver `app/globals.css`). Ninguna de las
- * capas de este árbol (`app/layout.tsx` → `QueryProvider` → `ShellLayout` →
- * `SessionGate` → el div raíz de `ShellChrome`) crea un nuevo contexto de
- * apilamiento (sin `position`, `transform`, `opacity` ni `filter` en el
- * camino), así que `body::before` y `ShellBackdrop` compiten en el MISMO
- * contexto raíz: con z-index negativo, pinta más atrás el valor más
- * negativo — `-10` quedaría DETRÁS de `-1`, es decir `body::before` (que no
- * tiene grano) encima de esta capa (que sí lo tiene), justo al revés de lo
- * que pide la tarea. `z-0` es menos negativo que `-1`: pinta delante de
- * `body::before` y sigue detrás de todo el contenido en flujo (`auto`).
+ * Fix de revisión (dos rondas) — por qué el wrapper de `ShellChrome` lleva
+ * `isolate` y por qué `ShellBackdrop` SÍ usa z-index negativo (al revés de
+ * lo que parecía indicar la primera ronda):
+ *
+ * - Un elemento NO posicionado (sin `position`) nunca entra en la
+ *   comparación de z-index, tenga o no un z-index puesto en algún
+ *   descendiente: su subárbol pinta siempre en el "paso 3" (contenido en
+ *   flujo no posicionado) del contexto de apilamiento más cercano que lo
+ *   contenga, en el orden del árbol — un z-index negativo en un hijo no
+ *   cambia dónde pinta ESE elemento, solo compite localmente contra otros
+ *   contextos de apilamiento dentro de ese mismo padre.
+ * - `body::before` es `position: fixed` + `z-index: -1` ⇒ crea su propio
+ *   contexto de apilamiento, que en su padre (el contexto raíz) cae en el
+ *   "paso 2" (contextos hijos con z-index negativo) — pinta ANTES (más
+ *   atrás) que el "paso 3".
+ * - Sin `isolate`, el div raíz de `ShellChrome` no crea contexto propio (no
+ *   tiene `position`), así que sus hijos burbujean directo al contexto
+ *   raíz: `ShellBackdrop`, al ser `fixed` + z-index explícito (CUALQUIER
+ *   valor, incluido `0`), SIEMPRE crea su propio contexto de apilamiento —
+ *   y ese contexto compite ahí mismo contra `body::before`. Con z-index
+ *   negativo (`-z-10`) pintaba en el "paso 2" pero DETRÁS de `-1` (más
+ *   negativo pinta más atrás) → `body::before` (sin grano) tapaba el grano.
+ *   Con `z-0` (ronda 1) pasaba al "paso 6" (contextos con stack level 0),
+ *   que pinta DESPUÉS del "paso 3" — y todo el contenido en flujo de
+ *   `main`/Sidebar/Topbar (no posicionado, sin z-index) vive en ESE paso 3
+ *   del contexto raíz. Resultado: `ShellBackdrop` quedaba ENCIMA de todo el
+ *   contenido de la página, peor que el bug original.
+ * - La solución (ronda 2) es aislar el contexto, no perseguir un z-index
+ *   que esté entre `-1` y `0` (no existe ninguno con z-index entero, y el
+ *   problema no es solo de magnitud: `z-0` cambia de PASO, no solo de
+ *   orden). `isolate` (`isolation: isolate`) en el div raíz de
+ *   `ShellChrome` lo convierte en contexto de apilamiento propio SIN
+ *   `position` — por eso sigue pintando en el "paso 3" de SU padre (el
+ *   contexto raíz), exactamente donde pintaba antes, es decir DESPUÉS de
+ *   `body::before` (paso 2) sin importar qué z-index tenga algo adentro.
+ *   Adentro de este nuevo contexto aislado, `ShellBackdrop` vuelve a tener
+ *   un z-index negativo (`-z-10`): ahí compite solo contra sus hermanos
+ *   LOCALES (`Sidebar`, el wrapper de Topbar+main), que al no tener
+ *   `position` caen en el "paso 3" de ESE contexto — y paso 2 (negativo)
+ *   siempre pinta antes que paso 3. Entonces: `ShellBackdrop` pinta delante
+ *   de `body::before` (porque todo el contexto aislado pinta después de
+ *   `body::before`, como unidad) Y detrás de Sidebar/Topbar/main (porque
+ *   dentro del contexto aislado, negativo sigue siendo "más atrás que lo no
+ *   posicionado"). La magnitud exacta del negativo ya no importa: solo hay
+ *   un contexto negativo local, así que cualquier valor negativo cumple.
  *
  * Gradiente y resplandor van en una capa; el grano en otra, con
  * `mix-blend-mode: overlay` y opacity baja (como pide el comentario de
@@ -89,7 +119,7 @@ function ShellChrome({ children }: { children: ReactNode }) {
  */
 function ShellBackdrop() {
   return (
-    <div aria-hidden="true" data-testid="shell-backdrop" className="fixed inset-0 z-0 pointer-events-none">
+    <div aria-hidden="true" data-testid="shell-backdrop" className="fixed inset-0 -z-10 pointer-events-none">
       <div
         className="absolute inset-0"
         style={{ backgroundImage: 'var(--glow-ambient), var(--gradient-ambient)' }}
