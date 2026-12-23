@@ -7,46 +7,62 @@
  */
 
 :root {
-  /* Fondo */
-  --color-bg: #0f1009;
-  --gradient-ambient: linear-gradient(
-    160deg,
-    #1a1e10,
-    #171b0f 40%,
-    #161a0e 72%,
-    #0c1109
-  );
+  /* Fondo — paleta esmeralda/oliva "vidrio premium" (Task 2). Los diez
+     valores de esta paleta están copiados sin redondear de Global
+     Constraints en docs/superpowers/plans/2026-12-23-dashboard-finanzas-vidrio.md. */
+  --color-bg: #101713;
+  /* Tres paradas radiales (esmeralda arriba-izq., oliva a la derecha, verde
+     oscuro abajo) sobre una base lineal oscura — reemplaza el degradado
+     lineal musgo anterior. Sigue siendo EL fondo de toda la app (body), no
+     un sistema paralelo: Task 3 solo agrega una capa propia dentro del
+     shell que repinta este mismo token. */
+  --gradient-ambient: radial-gradient(
+      55% 60% at 10% 0%,
+      #269b684a,
+      transparent 62%
+    ),
+    radial-gradient(50% 55% at 92% 26%, #858c433d, transparent 64%),
+    radial-gradient(78% 70% at 50% 118%, #193d2c93, transparent 74%),
+    linear-gradient(160deg, #141f19, #0c110e);
 
   /* Tarjeta */
-  --color-card: #23271a;
+  --color-card: #17221b;
   --color-card-overlay-soft: #ffffff0f;
   --color-card-overlay-strong: #ffffff17;
 
-  /* Acento */
-  --color-accent: #54692a;
-  --color-accent-hover: #62793a;
-  --color-accent-text: #b5d68a;
-  --color-accent-soft: #54692a33;
+  /* Acento: esmeralda. Es identidad y acciones; el acento de DATOS es
+     naranja (--color-data-accent, más abajo), no este. */
+  --color-accent: #269b68;
+  --color-accent-hover: #43c98a;
+  --color-accent-text: #b9ead2;
+  --color-accent-soft: #269b6833;
 
-  /* Semánticos: bien / mal / aviso / info, con variante suave al 14% */
-  --color-success: #6fd09a;
-  --color-success-soft: #6fd09a24;
-  --color-danger: #f48a80;
-  --color-danger-soft: #f48a8024;
-  --color-warning: #ecbb62;
-  --color-warning-soft: #ecbb6224;
-  --color-info: #8cbdf0;
-  --color-info-soft: #8cbdf024;
+  /* Semánticos: bien / mal / aviso / info, re-templados a la paleta fría
+     (mismo nombre y rol que antes), con variante suave al 14% */
+  --color-success: #4fcb8d;
+  --color-success-soft: #4fcb8d24;
+  --color-danger: #e2776b;
+  --color-danger-soft: #e2776b24;
+  --color-warning: #e3b55a;
+  --color-warning-soft: #e3b55a24;
+  --color-info: #6fa8cc;
+  --color-info-soft: #6fa8cc24;
 
-  /* Series de datos */
-  --color-series-1: #8aa84a;
-  --color-series-2: #f2b04e;
-  --color-series-3: #7fb2f0;
+  /* Series de datos: distinguibles entre sí Y del acento de datos
+     (--color-data-accent, naranja) en escala de grises — el estado nunca se
+     comunica solo por color. Luminancia perceptual aproximada (0=negro,
+     1=blanco): series-3 ~0.26, series-1 ~0.44, data-accent ~0.64,
+     series-2 ~0.83 — cuatro escalones parejos. */
+  --color-series-1: #3c8a78;
+  --color-series-2: #d6de8e;
+  --color-series-3: #1d4d6e;
+  /* Acento de datos (naranja) — distinto del esmeralda de marca/acciones. */
+  --color-data-accent: #e8923d;
 
   /* Texto: principal / secundario / apagado */
-  --color-text-primary: #f6eef0;
-  --color-text-secondary: #ddd0d4;
-  --color-text-muted: #bba9ae;
+  --color-text-primary: #f4f7f4;
+  --color-text-secondary: #b7c1b9;
+  --color-text-muted: #849187;
 
   /* Líneas: bordes y separadores */
   --color-line: #eef5e617;
@@ -99,8 +115,30 @@
   /* Botones: un levante chico, consistente en los tres (primario,
      secundario, peligro) de `OrderActions`/`AssignRiderDialog`. */
   --shadow-button: 0 1px 2px #00000070, 0 3px 8px -2px #00000090;
-  --glow-ambient: radial-gradient(60% 40% at 50% 0%, #7f9a3f1f, transparent 70%);
+  /* Resplandor ambiente (body::before), retintado a esmeralda. */
+  --glow-ambient: radial-gradient(60% 40% at 50% 0%, #269b682e, transparent 70%);
   --layout-shell-inset: 14px;
+
+  /* Jerarquía de vidrio de tres niveles (Task 2 → consumida por `surface.ts`
+     y por Tasks 3+): chrome (shell — sidebar/topbar — la más translúcida y
+     con más blur), card (tarjetas de contenido, intermedia) e inset (pozos
+     hundidos dentro de una tarjeta, la menos translúcida). Punto de partida
+     validado: assets/2026-12-23-finanzas-vidrio/fondo-vidrio.html, variante
+     C — valores exactos ajustados para este archivo, no copiados literales. */
+  --surface-glass-chrome: linear-gradient(150deg, #ffffff17, #ffffff07);
+  --surface-glass-card: linear-gradient(140deg, #ffffff12, #ffffff05);
+  --surface-glass-inset: #00000026;
+  --blur-card: 14px;
+  /* Línea de luz en el borde superior de un panel de vidrio — más brillante
+     que `--border-glass`, que cubre los otros tres lados. */
+  --border-glass-top: #ffffff2e;
+
+  /* Grano fino: sin esto, el `backdrop-blur` de un panel de vidrio no tiene
+     nada irregular que desenfocar y el degradado de fondo se ve como un
+     tinte plano en vez de cristal (ver fondo-vidrio.html, variantes B vs
+     C). Se consume como capa propia con `mix-blend-mode: overlay` y opacity
+     baja — eso lo decide quien lo use, no este token. */
+  --texture-grain: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='.38'/></svg>");
 }
 
 /*
