@@ -64,9 +64,22 @@ function ShellChrome({ children }: { children: ReactNode }) {
  * dos mecanismos de `<body>` lo es, así que ningún test de React Testing
  * Library podía consultarlos. No reemplaza ese fondo (sigue sirviendo tal
  * cual para `/login` y cualquier pantalla fuera de este layout): esta capa
- * solo se monta dentro de `ShellChrome` y, al ser `fixed inset-0` con
- * `-z-10`, queda detrás de todo el contenido del shell (sidebar, topbar,
- * `main`) y de los paneles de vidrio que las Tasks 4+ agregan encima.
+ * solo se monta dentro de `ShellChrome` y, al ser `fixed inset-0`, queda
+ * detrás de todo el contenido del shell (sidebar, topbar, `main` — ninguno
+ * fija su propio `z-index`, así que quedan en `auto`, que apila después de
+ * cualquier valor explícito, negativo o no, en la misma capa).
+ *
+ * Fix de revisión: NO usa un z-index negativo (`-z-10`) pese a que
+ * `body::before` lo hace (`-1`, ver `app/globals.css`). Ninguna de las
+ * capas de este árbol (`app/layout.tsx` → `QueryProvider` → `ShellLayout` →
+ * `SessionGate` → el div raíz de `ShellChrome`) crea un nuevo contexto de
+ * apilamiento (sin `position`, `transform`, `opacity` ni `filter` en el
+ * camino), así que `body::before` y `ShellBackdrop` compiten en el MISMO
+ * contexto raíz: con z-index negativo, pinta más atrás el valor más
+ * negativo — `-10` quedaría DETRÁS de `-1`, es decir `body::before` (que no
+ * tiene grano) encima de esta capa (que sí lo tiene), justo al revés de lo
+ * que pide la tarea. `z-0` es menos negativo que `-1`: pinta delante de
+ * `body::before` y sigue detrás de todo el contenido en flujo (`auto`).
  *
  * Gradiente y resplandor van en una capa; el grano en otra, con
  * `mix-blend-mode: overlay` y opacity baja (como pide el comentario de
@@ -76,7 +89,7 @@ function ShellChrome({ children }: { children: ReactNode }) {
  */
 function ShellBackdrop() {
   return (
-    <div aria-hidden="true" data-testid="shell-backdrop" className="fixed inset-0 -z-10 pointer-events-none">
+    <div aria-hidden="true" data-testid="shell-backdrop" className="fixed inset-0 z-0 pointer-events-none">
       <div
         className="absolute inset-0"
         style={{ backgroundImage: 'var(--glow-ambient), var(--gradient-ambient)' }}
