@@ -213,4 +213,153 @@ describe('IngredientPanel', () => {
     // Esa resolución tardía no vació ni remontó el form de Muzzarella.
     expect(screen.getByLabelText('Cantidad')).toHaveValue('7');
   });
+
+  describe('aviso de costo de referencia', () => {
+    function cargarCompra(precioTexto: string) {
+      fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '5' } });
+      fireEvent.change(screen.getByLabelText('Costo por unidad'), { target: { value: precioTexto } });
+      fireEvent.click(screen.getByRole('button', { name: 'Cargar movimiento' }));
+    }
+
+    it('después de una compra a un precio distinto, ofrece actualizar el costo de referencia mostrando los dos números', async () => {
+      mockMovements([]);
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+      );
+
+      // costPerUnitCents de referencia: 150_00 ($ 150).
+      renderPanel({ ingredient: insumo({ costPerUnitCents: 150_00 }) });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      cargarCompra('180');
+
+      await screen.findByText(/\$ 180/);
+      expect(screen.getByText(/\$ 150/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Actualizar' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Dejar como está' })).toBeInTheDocument();
+    });
+
+    it('no ofrece nada cuando el precio pagado coincide con el costo de referencia', async () => {
+      mockMovements([]);
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+      );
+
+      renderPanel({ ingredient: insumo({ costPerUnitCents: 150_00 }) });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      cargarCompra('150');
+
+      await waitFor(() => expect(screen.getByLabelText('Cantidad')).toHaveValue(''));
+      expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
+    });
+
+    it('no ofrece nada cuando la compra se cargó sin precio', async () => {
+      mockMovements([]);
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+      );
+
+      renderPanel({ ingredient: insumo({ costPerUnitCents: 150_00 }) });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '5' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Cargar movimiento' }));
+
+      await waitFor(() => expect(screen.getByLabelText('Cantidad')).toHaveValue(''));
+      expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
+    });
+
+    it('"Actualizar" manda solo costPerUnitCents en el PATCH, nunca stockQuantity', async () => {
+      mockMovements([]);
+      let capturedBody: unknown = null;
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+        http.patch('*/admin/ingredients/:id', async ({ request }) => {
+          capturedBody = await request.json();
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+
+      renderPanel({ ingredient: insumo({ costPerUnitCents: 150_00 }) });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      cargarCompra('180');
+
+      await screen.findByRole('button', { name: 'Actualizar' });
+      fireEvent.click(screen.getByRole('button', { name: 'Actualizar' }));
+
+      await waitFor(() => expect(capturedBody).toEqual({ costPerUnitCents: 180_00 }));
+      expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
+    });
+
+    it('"Dejar como está" cierra el aviso sin tocar el insumo', async () => {
+      mockMovements([]);
+      let patchCalled = false;
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+        http.patch('*/admin/ingredients/:id', () => {
+          patchCalled = true;
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+
+      renderPanel({ ingredient: insumo({ costPerUnitCents: 150_00 }) });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      cargarCompra('180');
+
+      await screen.findByRole('button', { name: 'Dejar como está' });
+      fireEvent.click(screen.getByRole('button', { name: 'Dejar como está' }));
+
+      expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Dejar como está' })).not.toBeInTheDocument();
+      // Esperamos un toque para confirmar que no se dispara ningún PATCH tardío.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(patchCalled).toBe(false);
+    });
+
+    it('cambiar de insumo descarta un aviso pendiente del insumo anterior', async () => {
+      const ingredientA = insumo({ ingredientId: 'ing-1', name: 'Harina', costPerUnitCents: 150_00 });
+      const ingredientB = insumo({ ingredientId: 'ing-2', name: 'Muzzarella', costPerUnitCents: 200_00 });
+
+      mockMovements([]);
+      server.use(
+        http.post('*/admin/inventory/movements', () =>
+          HttpResponse.json({ ok: true, stockQuantity: '15.000' }),
+        ),
+      );
+
+      const { rerenderWithIngredient } = renderPanel({ ingredient: ingredientA });
+
+      await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+      cargarCompra('180');
+
+      await screen.findByRole('button', { name: 'Actualizar' });
+
+      mockMovements([]);
+      rerenderWithIngredient(ingredientB);
+
+      await screen.findByText(ingredientB.name);
+
+      expect(screen.queryByRole('button', { name: 'Actualizar' })).not.toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Dejar como está' })).not.toBeInTheDocument();
+    });
+  });
 });

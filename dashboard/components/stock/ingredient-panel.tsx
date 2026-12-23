@@ -3,12 +3,12 @@
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatMoneyFromCents } from '../../lib/format/money';
-import { fetchMovements, registerMovement } from '../../lib/stock/api';
+import { fetchMovements, registerMovement, updateIngredient } from '../../lib/stock/api';
 import { formatStockQuantity } from '../../lib/stock/quantity';
 import type { StockIngredient, StockMovement } from '../../lib/stock/types';
 import { STOCK_QUERY_KEY, stockMovementsQueryKey } from '../../lib/stock/use-stock';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
-import { MovementForm } from './movement-form';
+import { BUTTON_PRIMARY, MovementForm } from './movement-form';
 import type { MovementFormInput } from './movement-form';
 
 export interface IngredientPanelProps {
@@ -35,6 +35,20 @@ const MOVEMENT_TYPE_LABEL: Record<string, string> = {
   adjustment: 'Ajuste',
   consumption: 'Consumo',
 };
+
+/**
+ * Un aviso pendiente: la última compra exitosa de `ingredientId` pagó
+ * `paidCents`, distinto del costo de referencia (`referenceCents`) que tenía
+ * el insumo en ese momento. Nunca se guarda el insumo entero acá — sólo lo
+ * que hace falta para el PATCH de "Actualizar" (brief Task 9: ese PATCH
+ * manda ÚNICAMENTE `costPerUnitCents`, nunca `stockQuantity` ni ningún otro
+ * campo del insumo).
+ */
+interface PendingCostNotice {
+  ingredientId: string;
+  paidCents: number;
+  referenceCents: number;
+}
 
 /**
  * Panel de detalle de UN insumo: el formulario de carga de movimientos
@@ -79,6 +93,14 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
   const selectedIngredientIdRef = useRef(ingredient.ingredientId);
   selectedIngredientIdRef.current = ingredient.ingredientId;
 
+  /**
+   * Aviso de costo de referencia (brief Task 9). Vive en este panel — no en
+   * `MovementForm` ni en una pieza aparte — porque depende del resultado de
+   * la MISMA mutación que ya es dueña de acá (`movementMutation`), igual que
+   * `formResetToken`.
+   */
+  const [costNotice, setCostNotice] = useState<PendingCostNotice | null>(null);
+
   const movementMutation = useMutation({
     mutationFn: (input: MovementFormInput & { ingredientId: string }) => registerMovement(token, input),
     // Revisión: sólo bumpea `formResetToken` (y así remonta `MovementForm`,
@@ -91,6 +113,30 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
     onSuccess: (_data, variables) => {
       if (variables.ingredientId === selectedIngredientIdRef.current) {
         setFormResetToken((token) => token + 1);
+
+        // Mismo chequeo que arriba (`variables.ingredientId` sigue siendo el
+        // insumo seleccionado): sólo entonces `ingredient.costPerUnitCents`
+        // de este render es, sin dudas, el costo de referencia DE ESE
+        // insumo — nunca el de uno distinto al que se cambió mientras la
+        // mutación estaba en vuelo. El aviso dispara sólo tras una COMPRA
+        // (`type === 'purchase'`) con precio provisto (`unitCostCents` no es
+        // `undefined` — `0` es un precio real, ver `registerMovement`) que
+        // difiere del costo de referencia actual; cualquier otro resultado
+        // (otro tipo de movimiento, sin precio, o precio igual) descarta un
+        // aviso previo en vez de dejarlo mostrando números ya viejos.
+        if (
+          variables.type === 'purchase' &&
+          variables.unitCostCents !== undefined &&
+          variables.unitCostCents !== ingredient.costPerUnitCents
+        ) {
+          setCostNotice({
+            ingredientId: variables.ingredientId,
+            paidCents: variables.unitCostCents,
+            referenceCents: ingredient.costPerUnitCents,
+          });
+        } else {
+          setCostNotice(null);
+        }
       }
     },
     // Mismo motivo que `useStock` (Task 6): sin estado optimista, porque el
@@ -120,9 +166,41 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
   if (loadedIngredientId !== ingredient.ingredientId) {
     setLoadedIngredientId(ingredient.ingredientId);
     movementMutation.reset();
+    // Mismo motivo: un aviso de costo pendiente es del insumo ANTERIOR — no
+    // tiene sentido (ni números correctos) una vez que se cambió de fila.
+    setCostNotice(null);
   }
 
   const movementError = movementMutation.error instanceof Error ? movementMutation.error.message : null;
+
+  /**
+   * `updateIngredient` recibe `Partial<IngredientFormInput>` — acá se manda
+   * ÚNICAMENTE `costPerUnitCents`, nunca `name`/`unit`/`minStock` (que ni
+   * siquiera están en `costNotice`) y mucho menos `stockQuantity` (ese campo
+   * ni existe en `IngredientFormInput`: el PATCH de catálogo lo acepta por
+   * fuera de este tipo, y esta pantalla —auditoría de movimientos— no puede
+   * usarlo nunca para tocar el stock por la puerta de atrás).
+   */
+  const updateCostMutation = useMutation({
+    mutationFn: (notice: PendingCostNotice) =>
+      updateIngredient(token, notice.ingredientId, { costPerUnitCents: notice.paidCents }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: STOCK_QUERY_KEY });
+    },
+    onSettled: () => {
+      setCostNotice(null);
+    },
+  });
+
+  function handleUpdateCost() {
+    if (costNotice) {
+      updateCostMutation.mutate(costNotice);
+    }
+  }
+
+  function handleDismissCostNotice() {
+    setCostNotice(null);
+  }
 
   return (
     <div className={`flex flex-col gap-4 rounded-[var(--radius-lg)] p-4 ${SURFACE_RAISED}`}>
@@ -142,6 +220,35 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
         isPending={movementMutation.isPending}
         error={movementError}
       />
+
+      {costNotice && costNotice.ingredientId === ingredient.ingredientId && (
+        <div
+          className={`flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color:var(--border-glass-strong)] p-3 ${SURFACE_RAISED}`}
+        >
+          <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-primary)]">
+            Pagaste {formatMoneyFromCents(costNotice.paidCents)}, pero el costo de referencia actual es{' '}
+            {formatMoneyFromCents(costNotice.referenceCents)}. ¿Actualizar el costo de referencia?
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={BUTTON_PRIMARY}
+              disabled={updateCostMutation.isPending}
+              onClick={handleUpdateCost}
+            >
+              Actualizar
+            </button>
+            <button
+              type="button"
+              className={BUTTON_SECONDARY}
+              disabled={updateCostMutation.isPending}
+              onClick={handleDismissCostNotice}
+            >
+              Dejar como está
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col gap-2">
         <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
