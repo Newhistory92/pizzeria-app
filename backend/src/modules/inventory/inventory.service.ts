@@ -41,6 +41,28 @@ export interface StockRowDto {
   belowMinimum: boolean;
 }
 
+/**
+ * Fila de `InventoryService.listIngredientsForStockScreen` (Task 4 del plan
+ * de la pantalla de Stock) — a diferencia de `StockRowDto`, ÉSTA SÍ expone
+ * el costo (`costPerUnitCents`/`lastPurchaseCostCents`): es el único método
+ * de este service que lo hace, detrás de `GET /admin/inventory/ingredients`
+ * (admin-only, ver `InventoryAdminController`).
+ */
+export interface StockScreenRowDto {
+  ingredientId: string;
+  name: string;
+  unit: string;
+  stockQuantity: string;
+  minStock: string;
+  belowMinimum: boolean;
+  costPerUnitCents: number;
+  /** Precio de la última compra con precio propio. `null` si nunca hubo una. */
+  lastPurchaseCostCents: number | null;
+  archived: boolean;
+  /** Tiene movimientos o está en alguna receta: la unidad ya no se puede cambiar. */
+  unitLocked: boolean;
+}
+
 /** Fila de `InventoryService.listMovements` (Task 5), más nueva primero. */
 export interface MovementDto {
   id: string;
@@ -706,6 +728,88 @@ export class InventoryService {
       orderId: row.order_id,
       createdBy: row.created_by,
       createdAt: row.created_at,
+    }));
+  }
+
+  /**
+   * Task 4 del plan de la pantalla de Stock: listado completo de insumos
+   * para `GET /admin/inventory/ingredients` (admin-only) — a diferencia de
+   * `listStock`, éste SÍ expone `cost_per_unit_cents` y el precio de la
+   * última compra. `belowMinimum` usa el mismo criterio (`<=`) que `listStock`
+   * y `buildCrossedMinimumAlert`.
+   *
+   * `lastPurchaseCostCents`: `left join lateral` a `stock_movements` (sólo
+   * `type = 'purchase'`, la más reciente por `created_at desc, id desc` —
+   * mismo desempate que `listMovements`), no una subconsulta con `coalesce`.
+   * Sin fila de compra, el `left join` deja `unit_cost_cents` en `null`; CON
+   * una fila cuyo precio sea `0`, el valor que trae es `0` — el `left join`
+   * por sí mismo ya distingue "no hubo compra" (`null`) de "hubo una compra a
+   * precio 0" (`0`), sin que haga falta (ni convenga: un `coalesce`/chequeo de
+   * truthiness confundiría ambos casos) ningún tratamiento especial en el
+   * mapeo de abajo.
+   *
+   * `unitLocked`: `exists(...)` puro, sin filtro de fecha ni de estado —
+   * cualquier fila en `stock_movements` (de cualquier tipo) o en
+   * `product_ingredients` (de cualquier producto, activo, desactivado o
+   * borrado) alcanza para bloquear el cambio de unidad.
+   *
+   * `includeArchived` en `false` (default): excluye `deleted_at is not null`
+   * enteramente, igual que `listStock`. En `true`: los incluye también, cada
+   * uno con `archived: true`.
+   */
+  async listIngredientsForStockScreen(
+    includeArchived: boolean,
+  ): Promise<StockScreenRowDto[]> {
+    const where = includeArchived ? '' : 'where i.deleted_at is null';
+    const rows: Array<{
+      id: string;
+      name: string;
+      unit: string;
+      stock_quantity: string;
+      min_stock: string;
+      cost_per_unit_cents: number;
+      deleted_at: Date | null;
+      last_purchase_cost_cents: number | null;
+      unit_locked: boolean;
+    }> = await this.dataSource.query(
+      `select
+         i.id,
+         i.name,
+         i.unit,
+         i.stock_quantity,
+         i.min_stock,
+         i.cost_per_unit_cents,
+         i.deleted_at,
+         lp.unit_cost_cents as last_purchase_cost_cents,
+         (
+           exists(select 1 from stock_movements sm where sm.ingredient_id = i.id)
+           or exists(select 1 from product_ingredients pi where pi.ingredient_id = i.id)
+         ) as unit_locked
+       from ingredients i
+       left join lateral (
+         select unit_cost_cents
+         from stock_movements
+         where ingredient_id = i.id and type = 'purchase'
+         order by created_at desc, id desc
+         limit 1
+       ) lp on true
+       ${where}
+       order by i.name`,
+    );
+    return rows.map((row) => ({
+      ingredientId: row.id,
+      name: row.name,
+      unit: row.unit,
+      stockQuantity: row.stock_quantity,
+      minStock: row.min_stock,
+      belowMinimum: Number(row.stock_quantity) <= Number(row.min_stock),
+      costPerUnitCents: row.cost_per_unit_cents,
+      lastPurchaseCostCents:
+        row.last_purchase_cost_cents === null
+          ? null
+          : Number(row.last_purchase_cost_cents),
+      archived: row.deleted_at !== null,
+      unitLocked: row.unit_locked,
     }));
   }
 }

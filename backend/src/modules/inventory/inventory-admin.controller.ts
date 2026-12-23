@@ -17,6 +17,7 @@ import {
   InventoryService,
   MovementDto,
   StockRowDto,
+  StockScreenRowDto,
 } from './inventory.service';
 
 interface RegisterMovementRequestBody {
@@ -99,6 +100,24 @@ export class InventoryAdminController {
       ingredientId: ingredientId || undefined,
       limit: this.parseLimit(limitRaw),
     });
+  }
+
+  /**
+   * Task 4 del plan de la pantalla de Stock: único endpoint de este
+   * controller que expone `cost_per_unit_cents`/el precio de la última
+   * compra — `@Roles(UserRole.ADMIN)` a nivel de método pisa el
+   * `@Roles(ADMIN, STAFF)` de la clase (mismo patrón que
+   * `OrdersAdminController.cancel`), así que `staff` recibe 403 acá aunque
+   * sí entre a `stock`/`movements`.
+   */
+  @Get('ingredients')
+  @Roles(UserRole.ADMIN)
+  async ingredients(
+    @Query('includeArchived') includeArchived?: string,
+  ): Promise<StockScreenRowDto[]> {
+    return this.inventoryService.listIngredientsForStockScreen(
+      includeArchived === 'true',
+    );
   }
 
   private parseIngredientId(raw: unknown): string {
