@@ -218,6 +218,34 @@ describe('IngredientEditor', () => {
     expect(patchBody).not.toHaveProperty('stockQuantity');
   });
 
+  // --- Finding 2 (ronda final): costo de referencia en 0 ---
+
+  it('editar un insumo con costPerUnitCents 0 carga el campo mostrando "0", no un error', () => {
+    renderEditor({ ingredient: insumo({ costPerUnitCents: 0 }) });
+
+    expect(screen.getByLabelText('Costo por unidad')).toHaveValue('0');
+    expect(screen.queryByText('Costo inválido.')).not.toBeInTheDocument();
+  });
+
+  it('guardar sólo el nombre de un insumo con costPerUnitCents 0 funciona y manda costPerUnitCents: 0', async () => {
+    let patchBody: unknown = null;
+    server.use(
+      http.patch('*/admin/ingredients/:id', async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+
+    const { onClose } = renderEditor({ ingredient: insumo({ costPerUnitCents: 0 }) });
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Harina renombrada' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(screen.queryByText('Costo inválido.')).not.toBeInTheDocument();
+    expect(patchBody).toMatchObject({ name: 'Harina renombrada', costPerUnitCents: 0 });
+  });
+
   it('archivar un insumo en uso muestra el mensaje del 409 con los productos', async () => {
     const message = 'El insumo ing-1 está en la receta de productos activos: Muzzarella';
     server.use(

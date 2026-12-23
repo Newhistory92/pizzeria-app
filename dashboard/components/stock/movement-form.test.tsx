@@ -118,6 +118,19 @@ describe('MovementForm', () => {
     expect(onSubmit).toHaveBeenLastCalledWith({ type: 'purchase', quantity: 3 });
   });
 
+  it('Finding 2 (ronda final): una compra a precio "0" se manda con unitCostCents: 0, no omitido', () => {
+    const { onSubmit } = renderizar();
+
+    fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Costo por unidad'), { target: { value: '0' } });
+    submit();
+
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+    const sent = onSubmit.mock.calls[0][0];
+    expect(sent).toHaveProperty('unitCostCents', 0);
+    expect(sent.unitCostCents).not.toBeUndefined();
+  });
+
   it('muestra el mensaje de error del backend sin vaciar el formulario', () => {
     const { rerender } = renderizar({ error: null });
 

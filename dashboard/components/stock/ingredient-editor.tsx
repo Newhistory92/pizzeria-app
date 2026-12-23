@@ -11,7 +11,8 @@ import {
 } from '../../lib/stock/api';
 import { formatStockQuantity } from '../../lib/stock/quantity';
 import type { IngredientFormInput, StockIngredient } from '../../lib/stock/types';
-import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
+import { formatCentsForInput } from '../../lib/products/price';
+import { parseCostToCents } from '../../lib/stock/cost';
 import { STOCK_QUERY_KEY } from '../../lib/stock/use-stock';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
 import { BUTTON_BASE, BUTTON_PRIMARY, TEXT_INPUT } from './movement-form';
@@ -307,7 +308,12 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
     }
     setMinStockError(minStockInvalid ? 'Mínimo inválido: tiene hasta 3 decimales, nunca negativo.' : null);
 
-    const costCents = parsePriceToCents(form.costText);
+    // `parseCostToCents` (Finding 2 de la ronda final), no
+    // `parsePriceToCents`: el costo de referencia de un insumo puede ser
+    // legítimamente 0 — y como viaja siempre en el payload, con
+    // `parsePriceToCents` ningún insumo cuyo costo ya es 0 se podía volver
+    // a guardar, ni para cambiar sólo el nombre.
+    const costCents = parseCostToCents(form.costText);
     const costInvalid = costCents === null;
     setCostError(costInvalid ? 'Costo inválido.' : null);
 

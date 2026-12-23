@@ -1,7 +1,7 @@
 'use client';
 
 import { useState } from 'react';
-import { parsePriceToCents } from '../../lib/products/price';
+import { parseCostToCents } from '../../lib/stock/cost';
 import { parseQuantityToThousandths } from '../../lib/products/quantity';
 import type { MovementType, StockIngredient } from '../../lib/stock/types';
 
@@ -154,7 +154,11 @@ export function MovementForm({ ingredient, onSubmit, isPending, error }: Movemen
     let unitCostCents: number | undefined;
     let priceInvalid = false;
     if (fields.type === 'purchase' && fields.priceText.trim() !== '') {
-      const cents = parsePriceToCents(fields.priceText);
+      // `parseCostToCents` (a diferencia de `parsePriceToCents`, pensada
+      // para precios de producto) acepta "0" como precio válido — Finding 2
+      // de la ronda final: una compra a precio 0 (insumo donado/muestra) es
+      // un escenario real en Stock.
+      const cents = parseCostToCents(fields.priceText);
       if (cents === null) {
         priceInvalid = true;
       } else {
