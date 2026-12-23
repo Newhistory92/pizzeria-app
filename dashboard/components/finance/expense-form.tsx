@@ -7,6 +7,30 @@ import { useExpenseMutations } from '../../lib/finance/use-finance';
 import { parseCostToCents } from '../../lib/stock/cost';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
 
+/**
+ * **Contrato con quien monta este componente (Task 14): `ExpenseForm` tiene
+ * que montarse de nuevo en cada apertura — nunca quedar montado mientras
+ * cambia QUÉ gasto está editando.** A diferencia de `ProductEditor`
+ * (`product-editor.tsx:256-293`) e `IngredientEditor`
+ * (`ingredient-editor.tsx:145-176`), que sí reconstruyen su `form` en cada
+ * render cuando cambia la "clave de carga" (`loadedKey`/`loadKey`) — porque
+ * esos dos esperan una respuesta asíncrona (`fetchProduct`) que puede
+ * resolver tarde y pisar lo que el usuario ya tipeó —, acá `form` se
+ * inicializa UNA sola vez, con el `useState(() => formFor(expense,
+ * defaultDate))` de más abajo, y nunca se vuelve a derivar de `expense`/
+ * `defaultDate` en renders posteriores.
+ *
+ * Esto es intencional (no hay ningún `fetch` propio del que protegerse acá:
+ * `expense` ya llega completo por prop), pero significa que si el host
+ * reusa la MISMA instancia para pasar de editar un gasto a otro (p. ej.
+ * tocar "Editar" en una fila distinta sin que el modal se cierre primero),
+ * el formulario seguiría mostrando los datos viejos y un "Guardar"
+ * mandaría `update` con el `id` del gasto ANTERIOR. La forma segura de
+ * usarlo es la misma que ya usan `ProductEditor`/`IngredientEditor` en sus
+ * propios hosts: montarlo condicionalmente con una `key` que cambie por
+ * gasto, p. ej. `key={expense?.id ?? 'new'}`, para que React lo desmonte y
+ * vuelva a montar — nunca reutilizarlo in situ.
+ */
 export interface ExpenseFormProps {
   token: string;
   /**
@@ -95,6 +119,14 @@ function formFor(expense: Expense | undefined, defaultDate: string): FormState {
  * Mismo patrón visual que `ProductEditor`/`IngredientEditor`: telón
  * `--surface-scrim` + panel `SURFACE_RAISED`, errores `role="alert"` con los
  * tokens del sistema de diseño, nunca `window.alert`.
+ *
+ * **Montar de nuevo en cada apertura — ver el comentario de
+ * `ExpenseFormProps` más arriba.** `form` se inicializa una sola vez
+ * (`useState(() => formFor(expense, defaultDate))` abajo) y nunca se vuelve
+ * a derivar de `expense`/`defaultDate`: quien lo monte tiene que usar una
+ * `key` que cambie por gasto (p. ej. `key={expense?.id ?? 'new'}`) para que
+ * React lo desmonte/remonte en vez de reutilizar la misma instancia al
+ * pasar de un gasto a otro.
  */
 export function ExpenseForm({ token, defaultDate, expense, onClose }: ExpenseFormProps) {
   const titleId = useId();
