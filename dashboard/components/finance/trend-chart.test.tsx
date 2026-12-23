@@ -47,6 +47,13 @@ describe('TrendChart', () => {
     const costosBars = container.querySelectorAll('[data-testid="costos-bar"]');
     expect(costosBars[0].getAttribute('fill')).toContain('url(');
     expect(costosBars[1].getAttribute('fill')).not.toContain('url(');
+
+    // El patrón tiene que leerse como rayas, no como un bloque sólido: el
+    // trazo necesita contraste de luminancia real contra el relleno base
+    // (naranja de datos), no un color casi isoluminante con él.
+    const stroke = container.querySelector(`#${CSS.escape('trend-chart-incompleto')} line`);
+    expect(stroke).toHaveAttribute('stroke', 'var(--color-text-primary)');
+    expect(stroke).not.toHaveAttribute('stroke', 'var(--color-warning)');
   });
 
   it('expone los valores de cada día como texto accesible', () => {

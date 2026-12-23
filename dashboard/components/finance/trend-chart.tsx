@@ -118,7 +118,7 @@ export function TrendChart({ days }: TrendChartProps) {
             patternTransform="rotate(45)"
           >
             <rect width="4" height="4" fill="var(--color-data-accent)" />
-            <line x1="0" y1="0" x2="0" y2="4" stroke="var(--color-warning)" strokeWidth="2" />
+            <line x1="0" y1="0" x2="0" y2="4" stroke="var(--color-text-primary)" strokeWidth="2" />
           </pattern>
         </defs>
 
