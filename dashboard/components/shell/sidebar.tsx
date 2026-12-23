@@ -4,8 +4,40 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import type { SessionUser } from '../../lib/auth/session';
 import { SURFACE_GLASS_CHROME } from '../../lib/ui/surface';
+import { useSidebarCollapsed } from '../../lib/ui/use-sidebar-collapsed';
 import { NavIcon } from './nav-icon';
 import { NAV_SECTIONS, type NavRole } from './nav-items';
+
+/**
+ * Clase para texto que, en modo colapsado, se oculta visualmente pero sigue
+ * en el árbol de accesibilidad — el nombre accesible de cada link (y el
+ * contenido de la cabecera de usuario) no desaparece junto con el texto.
+ * `sr-only` es el mismo utility que ya usa `AssignRiderDialog`.
+ */
+function labelClassName(collapsed: boolean): string {
+  return collapsed ? 'sr-only' : '';
+}
+
+/** Ícono decorativo del botón de colapsar — flecha que apunta hacia donde colapsa/expande. Mismo estilo a mano que `NavIcon` (sin dependencias nuevas). */
+function CollapseIcon({ collapsed }: { collapsed: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 20 20"
+      width="18"
+      height="18"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      focusable="false"
+      className="flex-shrink-0"
+    >
+      {collapsed ? <path d="M7.5 5l5 5-5 5" /> : <path d="M12.5 5l-5 5 5 5" />}
+    </svg>
+  );
+}
 
 interface SidebarProps {
   /** Rol del usuario logueado; filtra qué secciones/items se muestran. */
@@ -31,16 +63,21 @@ interface SidebarProps {
 export function Sidebar({ role, pathname, user }: SidebarProps) {
   const detectedPathname = usePathname();
   const activePathname = pathname ?? detectedPathname;
+  const { collapsed, toggle } = useSidebarCollapsed();
 
   const sections = NAV_SECTIONS.map((section) => ({
     label: section.label,
     items: section.items.filter((item) => item.roles.includes(role)),
   })).filter((section) => section.items.length > 0);
 
+  const widthClass = collapsed
+    ? 'w-[var(--layout-sidebar-width-collapsed)]'
+    : 'w-[var(--layout-sidebar-width)]';
+
   return (
     <nav
       aria-label="Navegación principal"
-      className={`flex h-full w-[var(--layout-sidebar-width)] flex-shrink-0 flex-col gap-6 rounded-[var(--radius-xl)] px-4 py-6 ${SURFACE_GLASS_CHROME}`}
+      className={`flex h-full ${widthClass} flex-shrink-0 flex-col gap-6 overflow-hidden rounded-[var(--radius-xl)] px-4 py-6 transition-[width] duration-200 ease-[var(--easing-standard)] ${SURFACE_GLASS_CHROME}`}
     >
       <div className="flex items-center gap-3 px-3">
         <span
@@ -50,18 +87,35 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
           {user.name.charAt(0).toUpperCase() || '?'}
         </span>
         <div className="flex min-w-0 flex-col">
-          <span className="truncate text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+          <span
+            className={`truncate text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] ${labelClassName(collapsed)}`}
+          >
             {user.name}
           </span>
-          <span className="truncate text-[length:var(--font-size-xs)] text-[color:var(--color-text-muted)]">
+          <span
+            className={`truncate text-[length:var(--font-size-xs)] text-[color:var(--color-text-muted)] ${labelClassName(collapsed)}`}
+          >
             {user.role}
           </span>
         </div>
       </div>
 
+      <button
+        type="button"
+        onClick={toggle}
+        aria-expanded={!collapsed}
+        aria-label={collapsed ? 'Expandir sidebar' : 'Colapsar sidebar'}
+        className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]"
+      >
+        <CollapseIcon collapsed={collapsed} />
+        <span className={labelClassName(collapsed)}>{collapsed ? 'Expandir' : 'Colapsar'}</span>
+      </button>
+
       {sections.map((section) => (
         <div key={section.label} className="flex flex-col gap-1.5">
-          <span className="px-3 text-[length:var(--font-size-2xs)] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-text-muted)]">
+          <span
+            className={`px-3 text-[length:var(--font-size-2xs)] font-semibold uppercase tracking-[0.08em] text-[color:var(--color-text-muted)] ${labelClassName(collapsed)}`}
+          >
             {section.label}
           </span>
           <ul className="flex flex-col gap-0.5">
@@ -79,7 +133,7 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
                     }
                   >
                     <NavIcon name={item.icon} />
-                    {item.label}
+                    <span className={labelClassName(collapsed)}>{item.label}</span>
                   </Link>
                 </li>
               );

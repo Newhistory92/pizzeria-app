@@ -95,6 +95,10 @@
 
   /* Layout del shell */
   --layout-sidebar-width: 252px;
+  /* Colapsado (tarea 5 del plan): angosto, solo íconos — el padding
+     horizontal del `<nav>` (px-4 = 16px c/lado) más el ancho del ícono
+     (18px) con algo de aire, sin llegar a apretar el ícono contra el borde. */
+  --layout-sidebar-width-collapsed: 72px;
   --layout-max-width: 1480px;
   --layout-gap: 18px;
 
