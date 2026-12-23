@@ -41,6 +41,28 @@ export interface StockRowDto {
   belowMinimum: boolean;
 }
 
+/**
+ * Fila de `InventoryService.listIngredientsForStockScreen` (Task 4 del plan
+ * de la pantalla de Stock) — a diferencia de `StockRowDto`, ÉSTA SÍ expone
+ * el costo (`costPerUnitCents`/`lastPurchaseCostCents`): es el único método
+ * de este service que lo hace, detrás de `GET /admin/inventory/ingredients`
+ * (admin-only, ver `InventoryAdminController`).
+ */
+export interface StockScreenRowDto {
+  ingredientId: string;
+  name: string;
+  unit: string;
+  stockQuantity: string;
+  minStock: string;
+  belowMinimum: boolean;
+  costPerUnitCents: number;
+  /** Precio de la última compra con precio propio. `null` si nunca hubo una. */
+  lastPurchaseCostCents: number | null;
+  archived: boolean;
+  /** Tiene movimientos o está en alguna receta: la unidad ya no se puede cambiar. */
+  unitLocked: boolean;
+}
+
 /** Fila de `InventoryService.listMovements` (Task 5), más nueva primero. */
 export interface MovementDto {
   id: string;
@@ -50,6 +72,29 @@ export interface MovementDto {
   reason: string | null;
   orderId: string | null;
   createdBy: string | null;
+  createdAt: Date;
+}
+
+/**
+ * Fila de `InventoryService.listMovementsDetailed` (Task 5 del plan de la
+ * pantalla de Stock) — a diferencia de `MovementDto`, ÉSTA SÍ expone
+ * `unitCostCents` (y el nombre del insumo/del pedido/de quien cargó el
+ * movimiento): es admin-only, detrás de
+ * `GET /admin/inventory/movements/detailed` (ver `InventoryAdminController`),
+ * nunca accesible a `staff`.
+ */
+export interface DetailedMovementDto {
+  id: string;
+  ingredientId: string;
+  ingredientName: string;
+  type: StockMovementType;
+  quantity: string;
+  reason: string | null;
+  /** El entero legible de `orders.order_number`, nunca el uuid. `null` si no es un consumo. */
+  orderNumber: number | null;
+  /** `users.name` de quien lo cargó. `null` en los consumos automáticos. */
+  createdByName: string | null;
+  unitCostCents: number | null;
   createdAt: Date;
 }
 
@@ -627,6 +672,9 @@ export class InventoryService {
    * Constraints del plan: ver también `registerMovement`/`listMovements`,
    * que tampoco lo exponen). `belowMinimum` usa el mismo criterio
    * (`<=`) que `buildCrossedMinimumAlert` para "por debajo del mínimo".
+   *
+   * Task 1 del plan de Stock: `deleted_at is null` — un insumo archivado no
+   * aparece en la pantalla de existencias.
    */
   async listStock(): Promise<StockRowDto[]> {
     const rows: Array<{
@@ -636,7 +684,10 @@ export class InventoryService {
       stock_quantity: string;
       min_stock: string;
     }> = await this.dataSource.query(
-      `select id, name, unit, stock_quantity, min_stock from ingredients order by name`,
+      `select id, name, unit, stock_quantity, min_stock
+       from ingredients
+       where deleted_at is null
+       order by name`,
     );
     return rows.map((row) => ({
       ingredientId: row.id,
@@ -700,6 +751,166 @@ export class InventoryService {
       orderId: row.order_id,
       createdBy: row.created_by,
       createdAt: row.created_at,
+    }));
+  }
+
+  /**
+   * Task 5 del plan de la pantalla de Stock: mismo log que `listMovements`
+   * (más nuevo primero, mismo `ingredientId`/`limit`/default de 50), pero
+   * enriquecido para `GET /admin/inventory/movements/detailed` (admin-only,
+   * ver `InventoryAdminController`): `join ingredients` para el nombre del
+   * insumo, `left join orders` (por `order_id`) para el número de pedido
+   * LEGIBLE (`order_number`, nunca el uuid) y `left join users` (por
+   * `created_by`) para el nombre de quien cargó el movimiento. `MovementDto`
+   * y `listMovements` quedan intactos: este método es nuevo, no los toca, y
+   * es el único lugar de este service que expone `unit_cost_cents` fuera de
+   * `listIngredientsForStockScreen` (Task 4).
+   *
+   * `order_id`/`created_by` son nullable (ver el comentario de
+   * `StockMovement`): un consumo automático trae `order_id` pero nunca
+   * `created_by`; un movimiento manual (compra/desperdicio/ajuste) es al
+   * revés. Los dos `left join` (nunca `join`) reflejan eso sin filtrar filas.
+   *
+   * Mismo desempate (`order by created_at desc, id desc`) que `listMovements`
+   * — ver su comentario (fix round 2, Minor 3) sobre por qué hace falta.
+   */
+  async listMovementsDetailed(filter: {
+    ingredientId?: string;
+    limit?: number;
+  }): Promise<DetailedMovementDto[]> {
+    const params: unknown[] = [];
+    let where = '';
+    if (filter.ingredientId) {
+      params.push(filter.ingredientId);
+      where = `where sm.ingredient_id = $${params.length}`;
+    }
+    params.push(filter.limit ?? 50);
+
+    const rows: Array<{
+      id: string;
+      ingredient_id: string;
+      ingredient_name: string;
+      type: StockMovementType;
+      quantity: string;
+      reason: string | null;
+      order_number: number | null;
+      created_by_name: string | null;
+      unit_cost_cents: number | null;
+      created_at: Date;
+    }> = await this.dataSource.query(
+      `select
+         sm.id,
+         sm.ingredient_id,
+         i.name as ingredient_name,
+         sm.type,
+         sm.quantity,
+         sm.reason,
+         o.order_number,
+         u.name as created_by_name,
+         sm.unit_cost_cents,
+         sm.created_at
+       from stock_movements sm
+       join ingredients i on i.id = sm.ingredient_id
+       left join orders o on o.id = sm.order_id
+       left join users u on u.id = sm.created_by
+       ${where}
+       order by sm.created_at desc, sm.id desc
+       limit $${params.length}`,
+      params,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      ingredientId: row.ingredient_id,
+      ingredientName: row.ingredient_name,
+      type: row.type,
+      quantity: row.quantity,
+      reason: row.reason,
+      orderNumber: row.order_number,
+      createdByName: row.created_by_name,
+      unitCostCents: row.unit_cost_cents,
+      createdAt: row.created_at,
+    }));
+  }
+
+  /**
+   * Task 4 del plan de la pantalla de Stock: listado completo de insumos
+   * para `GET /admin/inventory/ingredients` (admin-only) — a diferencia de
+   * `listStock`, éste SÍ expone `cost_per_unit_cents` y el precio de la
+   * última compra. `belowMinimum` usa el mismo criterio (`<=`) que `listStock`
+   * y `buildCrossedMinimumAlert`.
+   *
+   * `lastPurchaseCostCents`: `left join lateral` a `stock_movements` (sólo
+   * `type = 'purchase'`, la más reciente por `created_at desc, id desc` —
+   * mismo desempate que `listMovements`), no una subconsulta con `coalesce`.
+   * Sin fila de compra, el `left join` deja `unit_cost_cents` en `null`; CON
+   * una fila cuyo precio sea `0`, el valor que trae es `0` — el `left join`
+   * por sí mismo ya distingue "no hubo compra" (`null`) de "hubo una compra a
+   * precio 0" (`0`), sin que haga falta (ni convenga: un `coalesce`/chequeo de
+   * truthiness confundiría ambos casos) ningún tratamiento especial en el
+   * mapeo de abajo.
+   *
+   * `unitLocked`: `exists(...)` puro, sin filtro de fecha ni de estado —
+   * cualquier fila en `stock_movements` (de cualquier tipo) o en
+   * `product_ingredients` (de cualquier producto, activo, desactivado o
+   * borrado) alcanza para bloquear el cambio de unidad.
+   *
+   * `includeArchived` en `false` (default): excluye `deleted_at is not null`
+   * enteramente, igual que `listStock`. En `true`: los incluye también, cada
+   * uno con `archived: true`.
+   */
+  async listIngredientsForStockScreen(
+    includeArchived: boolean,
+  ): Promise<StockScreenRowDto[]> {
+    const where = includeArchived ? '' : 'where i.deleted_at is null';
+    const rows: Array<{
+      id: string;
+      name: string;
+      unit: string;
+      stock_quantity: string;
+      min_stock: string;
+      cost_per_unit_cents: number;
+      deleted_at: Date | null;
+      last_purchase_cost_cents: number | null;
+      unit_locked: boolean;
+    }> = await this.dataSource.query(
+      `select
+         i.id,
+         i.name,
+         i.unit,
+         i.stock_quantity,
+         i.min_stock,
+         i.cost_per_unit_cents,
+         i.deleted_at,
+         lp.unit_cost_cents as last_purchase_cost_cents,
+         (
+           exists(select 1 from stock_movements sm where sm.ingredient_id = i.id)
+           or exists(select 1 from product_ingredients pi where pi.ingredient_id = i.id)
+         ) as unit_locked
+       from ingredients i
+       left join lateral (
+         select unit_cost_cents
+         from stock_movements
+         where ingredient_id = i.id and type = 'purchase'
+         order by created_at desc, id desc
+         limit 1
+       ) lp on true
+       ${where}
+       order by i.name`,
+    );
+    return rows.map((row) => ({
+      ingredientId: row.id,
+      name: row.name,
+      unit: row.unit,
+      stockQuantity: row.stock_quantity,
+      minStock: row.min_stock,
+      belowMinimum: Number(row.stock_quantity) <= Number(row.min_stock),
+      costPerUnitCents: row.cost_per_unit_cents,
+      lastPurchaseCostCents:
+        row.last_purchase_cost_cents === null
+          ? null
+          : Number(row.last_purchase_cost_cents),
+      archived: row.deleted_at !== null,
+      unitLocked: row.unit_locked,
     }));
   }
 }

@@ -14,9 +14,11 @@ import { AuthenticatedRequest, RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
 import { StockMovementType } from './entities/stock-movement.entity';
 import {
+  DetailedMovementDto,
   InventoryService,
   MovementDto,
   StockRowDto,
+  StockScreenRowDto,
 } from './inventory.service';
 
 interface RegisterMovementRequestBody {
@@ -47,8 +49,11 @@ const DEFAULT_MOVEMENTS_LIMIT = 50;
  * Task 5 del plan de stock por receta: movimientos manuales de stock
  * (compra/desperdicio/ajuste) y existencias, para admin/staff — mismo
  * patrón de guard/roles que `OrdersAdminController`
- * (`@UseGuards(RolesGuard)` + `@Roles(...)` a nivel de clase, sin ninguna
- * acción restringida a un solo rol dentro de este controller).
+ * (`@UseGuards(RolesGuard)` + `@Roles(...)` a nivel de clase). Task 4 del
+ * plan de la pantalla de Stock agregó la ÚNICA excepción a "sin ninguna
+ * acción restringida a un solo rol": `ingredients` (más abajo) pisa esto con
+ * `@Roles(UserRole.ADMIN)` a nivel de método, mismo patrón que
+ * `OrdersAdminController.cancel` — ver el comentario de ese método.
  *
  * Valida el body a mano (sin class-validator), mismo estilo que el resto
  * del proyecto (`OrdersController`, `ZonesController`): cualquier campo que
@@ -56,9 +61,13 @@ const DEFAULT_MOVEMENTS_LIMIT = 50;
  * llegar al service — así una cantidad inválida nunca llega a tocar la
  * base (brief, "Reglas del movimiento manual").
  *
- * Ninguno de los tres endpoints expone `cost_per_unit_cents` (Global
- * Constraints del plan): ni este controller ni `InventoryService.listStock`/
- * `registerMovement`/`listMovements` lo seleccionan en ningún `select`.
+ * Ninguno de `registerMovement`/`stock`/`movements` expone
+ * `cost_per_unit_cents` (Global Constraints del plan): ni este controller
+ * ni `InventoryService.listStock`/`registerMovement`/`listMovements` lo
+ * seleccionan en ningún `select`. La única excepción es, de nuevo,
+ * `ingredients` (Task 4 del plan de la pantalla de Stock): admin-only
+ * justamente porque sí expone ese costo y el precio de la última compra —
+ * ver el comentario del método.
  */
 @Controller('admin/inventory')
 @UseGuards(RolesGuard)
@@ -99,6 +108,46 @@ export class InventoryAdminController {
       ingredientId: ingredientId || undefined,
       limit: this.parseLimit(limitRaw),
     });
+  }
+
+  /**
+   * Task 5 del plan de la pantalla de Stock: historial enriquecido (nombre
+   * de insumo, número de pedido legible, nombre de quien cargó el
+   * movimiento) para `GET /admin/inventory/movements/detailed` —
+   * `@Roles(UserRole.ADMIN)` a nivel de método pisa el `@Roles(ADMIN, STAFF)`
+   * de la clase (mismo patrón que `ingredients`, más abajo), así que `staff`
+   * recibe 403 acá aunque sí entre a `movements`. Ruta estática (sin
+   * `:param` de por medio en este controller), así que el orden de
+   * declaración respecto de `movements` no genera ninguna colisión.
+   */
+  @Get('movements/detailed')
+  @Roles(UserRole.ADMIN)
+  async movementsDetailed(
+    @Query('ingredientId') ingredientId?: string,
+    @Query('limit') limitRaw?: string,
+  ): Promise<DetailedMovementDto[]> {
+    return this.inventoryService.listMovementsDetailed({
+      ingredientId: ingredientId || undefined,
+      limit: this.parseLimit(limitRaw),
+    });
+  }
+
+  /**
+   * Task 4 del plan de la pantalla de Stock: único endpoint de este
+   * controller que expone `cost_per_unit_cents`/el precio de la última
+   * compra — `@Roles(UserRole.ADMIN)` a nivel de método pisa el
+   * `@Roles(ADMIN, STAFF)` de la clase (mismo patrón que
+   * `OrdersAdminController.cancel`), así que `staff` recibe 403 acá aunque
+   * sí entre a `stock`/`movements`.
+   */
+  @Get('ingredients')
+  @Roles(UserRole.ADMIN)
+  async ingredients(
+    @Query('includeArchived') includeArchived?: string,
+  ): Promise<StockScreenRowDto[]> {
+    return this.inventoryService.listIngredientsForStockScreen(
+      includeArchived === 'true',
+    );
   }
 
   private parseIngredientId(raw: unknown): string {

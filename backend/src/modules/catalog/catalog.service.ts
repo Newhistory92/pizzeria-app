@@ -1206,21 +1206,74 @@ export class CatalogService {
    * transacción, así un `ingredientId`/`sizeId` inválido o un par
    * duplicado da `BadRequestException` en vez de reventar el `INSERT` con
    * un 500 de FK/unique a mitad de la escritura.
+   *
+   * Fix de la ronda final (Finding 5): un insumo archivado es, en general,
+   * id inexistente a los fines de esta validación (Task 1) — nunca se
+   * puede agregar a una receta nueva. Pero un producto PAUSADO puede tener
+   * un insumo de su receta archivado mientras seguía ahí (`archiveIngredient`
+   * sólo bloquea si el producto está activo) y `ProductEditor` manda
+   * SIEMPRE la receta completa, aunque el PATCH sólo cambie nombre/precio.
+   * Sin esta excepción, ese PATCH quedaría bloqueado para siempre. `context`
+   * deja pasar un insumo archivado puntual cuando YA estaba, sin cambios,
+   * en la receta persistida de ESE producto, y el request no lo está
+   * reactivando a la vez (eso lo frena `assertNoArchivedIngredientsInRecipe`,
+   * que no se toca acá). Un insumo archivado que no estaba antes en la
+   * receta (alta nueva) siempre se rechaza, pausado o no.
    */
   private async assertRecipeAgainstCatalog(
     ingredients: AdminProductIngredientInput[],
     activeSizeIds: string[],
+    context?: { productId: string; allowPersistedArchived: boolean },
   ): Promise<void> {
     const ingredientIds = [...new Set(ingredients.map((i) => i.ingredientId))];
     if (ingredientIds.length > 0) {
+      // Task 1 del plan de Stock: `deleted_at is null` acá hace que un
+      // insumo archivado caiga, en principio, como id inexistente (400).
       const rows: Array<{ id: string }> = await this.dataSource.query(
-        `select id from ingredients where id = any($1)`,
+        `select id from ingredients where id = any($1) and deleted_at is null`,
         [ingredientIds],
       );
       const existingIds = new Set(rows.map((row) => row.id));
-      for (const ingredientId of ingredientIds) {
-        if (!existingIds.has(ingredientId)) {
-          throw new BadRequestException(`El insumo ${ingredientId} no existe`);
+      const missingIds = ingredientIds.filter((id) => !existingIds.has(id));
+
+      if (missingIds.length > 0) {
+        // De los faltantes, ¿cuáles existen mas están archivados? Esos se
+        // distinguen de un id que no existe en absoluto (mensaje claro,
+        // Finding 5) y, bajo `context`, pueden estar permitidos.
+        const archivedRows: Array<{ id: string; name: string }> =
+          await this.dataSource.query(
+            `select id, name from ingredients where id = any($1) and deleted_at is not null`,
+            [missingIds],
+          );
+        const archivedNameById = new Map(
+          archivedRows.map((row) => [row.id, row.name]),
+        );
+
+        let persistedIngredientIds: Set<string> | null = null;
+        if (context?.allowPersistedArchived) {
+          const persistedRows: Array<{ ingredient_id: string }> =
+            await this.dataSource.query(
+              `select distinct ingredient_id from product_ingredients where product_id = $1`,
+              [context.productId],
+            );
+          persistedIngredientIds = new Set(
+            persistedRows.map((row) => row.ingredient_id),
+          );
+        }
+
+        for (const ingredientId of missingIds) {
+          const archivedName = archivedNameById.get(ingredientId);
+          if (archivedName === undefined) {
+            throw new BadRequestException(
+              `El insumo ${ingredientId} no existe`,
+            );
+          }
+          if (persistedIngredientIds?.has(ingredientId)) {
+            continue;
+          }
+          throw new BadRequestException(
+            `El insumo "${archivedName}" está archivado y no se puede agregar a la receta`,
+          );
         }
       }
     }
@@ -1429,12 +1482,27 @@ export class CatalogService {
       throw new NotFoundException(`Producto ${id} no encontrado`);
     }
 
+    // La guarda mira las filas persistidas de la receta, no la `ingredients`
+    // entrante: un PATCH con `active: true` + una receta sin el insumo
+    // archivado igual devuelve 409. Es intencional: hay que quitar el insumo
+    // archivado en una request previa, antes de reactivar.
+    if (input.active === true) {
+      await this.assertNoArchivedIngredientsInRecipe(id);
+    }
+
     if (input.ingredients !== undefined) {
       const activeSizeIds = await this.resolveActiveSizeIdsAfterPatch(
         id,
         input.sizes,
       );
-      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds);
+      // Finding 5: sólo se perdona un insumo archivado ya persistido en la
+      // receta cuando este mismo PATCH no está reactivando el producto —
+      // reactivar con un insumo archivado en la receta ya lo frena arriba
+      // `assertNoArchivedIngredientsInRecipe`, sin pasar por acá.
+      await this.assertRecipeAgainstCatalog(input.ingredients, activeSizeIds, {
+        productId: id,
+        allowPersistedArchived: input.active !== true,
+      });
     }
 
     await this.dataSource.transaction(async (manager) => {
@@ -1506,6 +1574,9 @@ export class CatalogService {
    * el resto del catálogo.
    */
   async setProductAvailability(id: string, active: boolean): Promise<void> {
+    if (active) {
+      await this.assertNoArchivedIngredientsInRecipe(id);
+    }
     // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
     // filas directamente), el driver de Postgres de TypeORM envuelve el
     // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
@@ -1519,6 +1590,31 @@ export class CatalogService {
     );
     if (rows.length === 0) {
       throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+  }
+
+  /**
+   * Espejo de la guarda de `archiveIngredient`, desde el lado del producto:
+   * reactivar un producto no puede volver a consumir un insumo archivado
+   * sin que nadie lo decida. Llamar sólo cuando `active` pasa a `true`.
+   */
+  private async assertNoArchivedIngredientsInRecipe(
+    productId: string,
+  ): Promise<void> {
+    const archivedRows: Array<{ name: string }> = await this.dataSource.query(
+      `select distinct i.name
+       from product_ingredients pi
+       join ingredients i on i.id = pi.ingredient_id
+       where pi.product_id = $1
+         and i.deleted_at is not null
+       order by i.name asc`,
+      [productId],
+    );
+    if (archivedRows.length > 0) {
+      const ingredientNames = archivedRows.map((row) => row.name).join(', ');
+      throw new ConflictException(
+        `El producto ${productId} tiene insumos archivados en su receta: ${ingredientNames}`,
+      );
     }
   }
 
@@ -1566,14 +1662,17 @@ export class CatalogService {
   }
 
   /**
-   * `GET /admin/ingredients`: TODOS los insumos, para el selector de
-   * recetas del editor de productos. Sin filtro de ningún tipo.
+   * `GET /admin/ingredients`: TODOS los insumos vivos (Task 1 del plan de
+   * Stock: `deleted_at is null`), para el selector de recetas del editor de
+   * productos. Un insumo archivado no debe poder elegirse en una receta
+   * nueva — ver `assertRecipeAgainstCatalog`, que también filtra.
    */
   async listIngredientsForAdmin(): Promise<AdminIngredientOptionDto[]> {
     const rows: Array<{ id: string; name: string; unit: string }> =
       await this.dataSource.query(
         `select id, name, unit
          from ingredients
+         where deleted_at is null
          order by name asc`,
       );
     return rows.map((row) => ({
@@ -1725,12 +1824,56 @@ export class CatalogService {
     return this.mapIngredientRow(row);
   }
 
+  /**
+   * Fix de la ronda final (Finding 1): el candado de unidad del diseño
+   * ("la unidad queda fija en la interfaz y en el backend" apenas el
+   * insumo tiene movimientos o aparece en una receta) sólo vivía en el
+   * `<select>` deshabilitado del dashboard — un PATCH crudo (o una sesión
+   * del dashboard con datos desactualizados) podía reinterpretar todas las
+   * cantidades guardadas bajo otra unidad sin que nada lo frenara acá.
+   *
+   * Mismo shape de consulta que `unitLocked` en
+   * `inventory.service.ts#listIngredientsForStockScreen` (exists puro,
+   * sin filtro de fecha/estado) — sólo corre cuando el PATCH manda una
+   * unidad DISTINTA a la ya guardada: el editor del dashboard manda `unit`
+   * en TODOS los PATCH, incluso sin cambios, así que bloquear el valor sin
+   * cambios rompería cualquier edición de un insumo con la unidad
+   * bloqueada.
+   */
+  private async assertUnitNotLocked(
+    id: string,
+    newUnit: string,
+  ): Promise<void> {
+    const [current]: Array<{ unit: string }> = await this.dataSource.query(
+      `select unit from ingredients where id = $1`,
+      [id],
+    );
+    if (!current || current.unit === newUnit) {
+      return;
+    }
+    const [lockRow]: Array<{ locked: boolean }> = await this.dataSource.query(
+      `select (
+         exists(select 1 from stock_movements sm where sm.ingredient_id = $1)
+         or exists(select 1 from product_ingredients pi where pi.ingredient_id = $1)
+       ) as locked`,
+      [id],
+    );
+    if (lockRow?.locked) {
+      throw new ConflictException(
+        `El insumo ${id} ya tiene movimientos o está en una receta: no se puede cambiar su unidad`,
+      );
+    }
+  }
+
   async updateIngredient(
     id: string,
     input: UpdateIngredientInput,
   ): Promise<AdminIngredientDto> {
     if (input.costPerUnitCents !== undefined) {
       this.assertCents(input.costPerUnitCents, 'costPerUnitCents');
+    }
+    if (input.unit !== undefined) {
+      await this.assertUnitNotLocked(id, input.unit);
     }
     const sets: string[] = [];
     const values: unknown[] = [];
@@ -1786,6 +1929,71 @@ export class CatalogService {
 
   async deleteIngredient(id: string): Promise<void> {
     await this.deleteById('ingredients', id, 'Ingrediente');
+  }
+
+  /**
+   * `POST /admin/ingredients/:id/archive` (Task 2 del plan de Stock): a
+   * diferencia de `deleteIngredient` (borrado real, bloqueado por la FK de
+   * `product_ingredients` apenas el insumo esté en CUALQUIER receta, viva o
+   * no), este es el borrado lógico que el plan pide para el día a día del
+   * dashboard de Stock — bloquea sólo si el insumo sigue en la receta de un
+   * producto que de verdad se puede vender hoy.
+   *
+   * "Producto activo" es exactamente `active = true and deleted_at is
+   * null` (Decisión del diseño): un producto meramente pausado
+   * (`active = false`, p.ej. "se acabó la mozzarella") o borrado no bloquea
+   * el archivado — ese es justo el caso que el plan quiere permitir, porque
+   * ya no hay forma de que ese producto se cobre con este insumo adentro.
+   * El 404 de "no encontrado" / "ya estaba archivado" sigue el mismo patrón
+   * que `deleteById`: el `UPDATE ... where deleted_at is null` sólo afecta
+   * filas vivas, así que 0 filas afectadas cubre ambos casos.
+   */
+  async archiveIngredient(id: string): Promise<void> {
+    const activeProductRows: Array<{ name: string }> =
+      await this.dataSource.query(
+        `select distinct p.name
+         from product_ingredients pi
+         join products p on p.id = pi.product_id
+         where pi.ingredient_id = $1
+           and p.active = true
+           and p.deleted_at is null
+         order by p.name asc`,
+        [id],
+      );
+    if (activeProductRows.length > 0) {
+      const productNames = activeProductRows.map((row) => row.name).join(', ');
+      throw new ConflictException(
+        `El insumo ${id} está en la receta de productos activos: ${productNames}`,
+      );
+    }
+
+    const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
+      `update ingredients set deleted_at = now()
+       where id = $1 and deleted_at is null
+       returning id`,
+      [id],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+    }
+  }
+
+  /**
+   * `POST /admin/ingredients/:id/restore`: inversa de `archiveIngredient`.
+   * Sin chequeo de conflicto propio — re-habilitar el consumo de este
+   * insumo en recetas que lo tenían es responsabilidad del lado del
+   * producto (Task 3 del plan de Stock), no de este endpoint.
+   */
+  async restoreIngredient(id: string): Promise<void> {
+    const [rows]: [Array<{ id: string }>, number] = await this.dataSource.query(
+      `update ingredients set deleted_at = null
+       where id = $1 and deleted_at is not null
+       returning id`,
+      [id],
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Ingrediente ${id} no encontrado`);
+    }
   }
 
   private mapIngredientRow(row: {
