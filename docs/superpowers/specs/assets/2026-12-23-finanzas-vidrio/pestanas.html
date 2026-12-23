@@ -1,0 +1,221 @@
+<h2>Las dos pestañas de Finanzas</h2>
+<p class="subtitle">
+  Misma llamada al backend para las dos — el reporte ya viene entero en una respuesta, así que cambiar de pestaña
+  no pide datos de nuevo. Lo que cambia es cuánto te muestro. Fijate si falta algo, si sobra algo, o si algo está
+  en la pestaña equivocada.
+</p>
+
+<style>
+  .fz { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .fz-shot { position: relative; padding: 16px; background-color: #0b110d; border-radius: 14px; overflow: hidden; }
+  .fz-shot::before {
+    content: ""; position: absolute; inset: 0;
+    background:
+      radial-gradient(45% 55% at 8% 0%,  rgba(67,201,138,.26), transparent 60%),
+      radial-gradient(40% 50% at 96% 22%, rgba(133,140,67,.24), transparent 62%),
+      radial-gradient(80% 65% at 50% 118%, rgba(16,70,48,.55), transparent 72%),
+      linear-gradient(160deg, #0f1612, #0a0f0c);
+  }
+  .fz-shot::after {
+    content: ""; position: absolute; inset: 0; opacity: .5; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='.38'/></svg>");
+  }
+  .fz-shot > * { position: relative; z-index: 2; }
+
+  .g {
+    border-radius: 13px;
+    background: linear-gradient(140deg, rgba(255,255,255,.07), rgba(255,255,255,.018));
+    backdrop-filter: blur(18px) saturate(140%); -webkit-backdrop-filter: blur(18px) saturate(140%);
+    border: 1px solid rgba(255,255,255,.1);
+    box-shadow: 0 8px 26px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.085);
+  }
+
+  /* barra de pestañas + período */
+  .fz-bar { display: flex; align-items: center; gap: 8px; padding: 9px 12px; margin-bottom: 12px; flex-wrap: wrap; }
+  .fz-tabs { display: flex; gap: 4px; background: rgba(0,0,0,.28); padding: 3px; border-radius: 9px; }
+  .fz-tab { font-size: 12px; font-weight: 700; color: #B7C1B9; padding: 6px 14px; border-radius: 7px; }
+  .fz-tab.on { color: #F4F7F4; background: linear-gradient(100deg, rgba(38,155,104,.42), rgba(38,155,104,.16));
+               border: 1px solid rgba(67,201,138,.34); box-shadow: inset 0 1px 0 rgba(255,255,255,.12); }
+  .fz-per { margin-left: auto; display: flex; gap: 4px; }
+  .fz-pb { font-size: 11px; font-weight: 700; color: #B7C1B9; padding: 5px 11px; border-radius: 7px; border: 1px solid rgba(255,255,255,.1); }
+  .fz-pb.on { color: #F4F7F4; background: rgba(255,255,255,.1); border-color: rgba(255,255,255,.2); }
+  .fz-cta { font-size: 12px; font-weight: 800; color: #06150e; padding: 7px 14px; border-radius: 8px;
+            background: linear-gradient(135deg,#43C98A,#269B68); box-shadow: 0 3px 14px rgba(38,155,104,.42), inset 0 1px 0 rgba(255,255,255,.3); }
+
+  /* hero margen */
+  .fz-hero { padding: 16px 18px; margin-bottom: 11px; display: flex; align-items: flex-end; gap: 20px; flex-wrap: wrap; }
+  .fz-hlab { font-size: 11px; font-weight: 700; color: #B7C1B9; letter-spacing: .04em; text-transform: uppercase; }
+  .fz-hval { font-size: 40px; font-weight: 800; color: #F4F7F4; letter-spacing: -.025em; line-height: 1.05; }
+  .fz-prov { font-size: 10.5px; font-weight: 800; color: #F2A33C; background: rgba(242,163,60,.14);
+             border: 1px solid rgba(242,163,60,.3); padding: 4px 9px; border-radius: 6px; }
+  .fz-delta { font-size: 13px; font-weight: 800; color: #43C98A; background: rgba(67,201,138,.15); padding: 5px 10px; border-radius: 7px; }
+  .fz-vs { font-size: 10.5px; color: #849187; margin-top: 4px; }
+
+  .fz-kpis { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 11px; }
+  .fz-k { padding: 11px 12px; }
+  .fz-kl { font-size: 10px; color: #B7C1B9; font-weight: 600; }
+  .fz-kv { font-size: 20px; font-weight: 800; color: #F4F7F4; letter-spacing: -.02em; margin-top: 3px; }
+  .fz-kd { font-size: 9.5px; font-weight: 800; margin-top: 4px; display: inline-block; padding: 2px 6px; border-radius: 5px; }
+  .up { color: #43C98A; background: rgba(67,201,138,.15); }
+  .dn { color: #FF8C66; background: rgba(255,120,80,.14); }
+
+  .fz-chart { padding: 13px 14px; }
+  .fz-ct { font-size: 12px; font-weight: 700; color: #F4F7F4; }
+  .fz-lg { display: flex; gap: 12px; margin: 6px 0 11px; font-size: 10px; color: #B7C1B9; }
+  .fz-lg span { display: flex; align-items: center; gap: 5px; }
+  .fz-lg i { width: 8px; height: 8px; border-radius: 2px; }
+  .fz-bars { display: flex; align-items: flex-end; gap: 7px; height: 108px; }
+  .fz-bar { flex: 1; display: flex; gap: 3px; align-items: flex-end; height: 100%; }
+  .fz-bar i { flex: 1; border-radius: 3px 3px 0 0; }
+  .vb { background: linear-gradient(180deg,#6b7a70,#3b453f); }
+  .cb { background: linear-gradient(180deg,#F2822E,#bd5a12); }
+  .fz-xs { display: flex; gap: 7px; margin-top: 6px; }
+  .fz-xs span { flex: 1; text-align: center; font-size: 9px; color: #849187; }
+
+  /* detalle */
+  .fz-grid2 { display: grid; grid-template-columns: 1.25fr 1fr; gap: 11px; }
+  .fz-panel { padding: 13px 14px; }
+  .fz-pt { font-size: 12px; font-weight: 700; color: #F4F7F4; margin-bottom: 9px; }
+  .fz-line { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 11.5px; }
+  .fz-line .n { color: #cfd8d1; font-weight: 600; }
+  .fz-line .v { margin-left: auto; color: #F4F7F4; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fz-line .v.neg { color: #FF8C66; }
+  .fz-line.sub .n { color: #849187; font-weight: 500; padding-left: 12px; font-size: 10.5px; }
+  .fz-line.sub .v { color: #B7C1B9; font-weight: 600; font-size: 10.5px; }
+  .fz-line.tot { border-bottom: none; border-top: 1px solid rgba(255,255,255,.18); margin-top: 5px; padding-top: 9px; }
+  .fz-line.tot .n { color: #F4F7F4; font-weight: 800; font-size: 13px; }
+  .fz-line.tot .v { color: #43C98A; font-weight: 800; font-size: 16px; }
+  .fz-flag { font-size: 9px; font-weight: 800; color: #F2A33C; background: rgba(242,163,60,.14); padding: 2px 6px; border-radius: 4px; }
+  .fz-info { font-size: 9px; font-weight: 700; color: #849187; background: rgba(255,255,255,.06); padding: 2px 6px; border-radius: 4px; }
+
+  .fz-exp { display: flex; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid rgba(255,255,255,.06); font-size: 11px; }
+  .fz-cat { font-size: 9.5px; font-weight: 800; color: #A8AD65; background: rgba(168,173,101,.14); padding: 2px 7px; border-radius: 5px; }
+  .fz-desc { color: #cfd8d1; }
+  .fz-amt { margin-left: auto; color: #F4F7F4; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .fz-act { color: #849187; font-size: 11px; }
+
+  .fz-cap { font-size: 12px; color: #6f7b72; margin: 4px 0 10px; font-weight: 600; }
+</style>
+
+<div class="fz">
+
+  <p class="fz-cap">▸ Pestaña 1 — <strong style="color:#43C98A">Resumen</strong>: entrás, mirás, cargás un gasto, te vas.</p>
+  <div class="fz-shot">
+    <div class="g fz-bar">
+      <div class="fz-tabs"><div class="fz-tab on">Resumen</div><div class="fz-tab">Detalle</div></div>
+      <div class="fz-per">
+        <div class="fz-pb on">Ayer</div><div class="fz-pb">Semana</div><div class="fz-pb">Mes</div>
+      </div>
+      <div class="fz-cta">+ Cargar gasto</div>
+    </div>
+
+    <div class="g fz-hero">
+      <div>
+        <div class="fz-hlab">Margen · lunes 22 dic</div>
+        <div class="fz-hval">$62.400</div>
+        <div class="fz-vs">día comercial 06:00 → 06:00</div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div class="fz-delta">↗ +12,4% vs. domingo</div>
+        <div class="fz-prov">⚠ Provisional — no cargaste gastos de este día</div>
+      </div>
+    </div>
+
+    <div class="fz-kpis">
+      <div class="g fz-k"><div class="fz-kl">Ventas</div><div class="fz-kv">$184.250</div><div class="fz-kd up">↗ +8,3%</div></div>
+      <div class="g fz-k"><div class="fz-kl">Costo de insumos</div><div class="fz-kv">$78.900</div><div class="fz-kd dn">↗ +2,4%</div></div>
+      <div class="g fz-k"><div class="fz-kl">Gastos</div><div class="fz-kv">$0</div><div class="fz-kd" style="color:#F2A33C;background:rgba(242,163,60,.14)">sin cargar</div></div>
+      <div class="g fz-k"><div class="fz-kl">Pedidos</div><div class="fz-kv">47</div><div class="fz-kd up">↗ +5</div></div>
+    </div>
+
+    <div class="g fz-chart">
+      <div class="fz-ct">Ventas y costos · últimos 14 días</div>
+      <div class="fz-lg"><span><i class="vb"></i>Ventas</span><span><i class="cb"></i>Costos + gastos</span></div>
+      <div class="fz-bars">
+        <div class="fz-bar"><i class="vb" style="height:58%"></i><i class="cb" style="height:36%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:71%"></i><i class="cb" style="height:44%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:49%"></i><i class="cb" style="height:31%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:83%"></i><i class="cb" style="height:50%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:64%"></i><i class="cb" style="height:40%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:92%"></i><i class="cb" style="height:55%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:77%"></i><i class="cb" style="height:47%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:55%"></i><i class="cb" style="height:35%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:68%"></i><i class="cb" style="height:42%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:88%"></i><i class="cb" style="height:52%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:73%"></i><i class="cb" style="height:45%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:61%"></i><i class="cb" style="height:38%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:95%"></i><i class="cb" style="height:57%"></i></div>
+        <div class="fz-bar"><i class="vb" style="height:80%"></i><i class="cb" style="height:43%"></i></div>
+      </div>
+      <div class="fz-xs">
+        <span>9</span><span>10</span><span>11</span><span>12</span><span>13</span><span>14</span><span>15</span>
+        <span>16</span><span>17</span><span>18</span><span>19</span><span>20</span><span>21</span><span>22</span>
+      </div>
+    </div>
+  </div>
+
+  <p class="fz-cap" style="margin-top:26px">▸ Pestaña 2 — <strong style="color:#43C98A">Detalle</strong>: de dónde sale ese margen, línea por línea.</p>
+  <div class="fz-shot">
+    <div class="g fz-bar">
+      <div class="fz-tabs"><div class="fz-tab">Resumen</div><div class="fz-tab on">Detalle</div></div>
+      <div class="fz-per">
+        <div class="fz-pb on">Ayer</div><div class="fz-pb">Semana</div><div class="fz-pb">Mes</div>
+      </div>
+      <div class="fz-cta">+ Cargar gasto</div>
+    </div>
+
+    <div class="fz-grid2">
+      <div class="g fz-panel">
+        <div class="fz-pt">Cómo se arma el margen</div>
+        <div class="fz-line"><span class="n">Ventas</span><span class="v">$184.250</span></div>
+        <div class="fz-line sub"><span class="n">Subtotal productos</span><span class="v">$171.800</span></div>
+        <div class="fz-line sub"><span class="n">Envíos cobrados</span><span class="v">$19.450</span></div>
+        <div class="fz-line sub"><span class="n">Descuentos aplicados</span><span class="v">−$7.000</span></div>
+        <div class="fz-line"><span class="n">Comisión Mercado Pago</span><span class="fz-flag">2 pagos sin dato</span><span class="v neg">−$9.120</span></div>
+        <div class="fz-line"><span class="n">Costo de insumos</span><span class="fz-flag">1 pedido sin consumo</span><span class="v neg">−$78.900</span></div>
+        <div class="fz-line"><span class="n">Merma</span><span class="v neg">−$3.400</span></div>
+        <div class="fz-line"><span class="n">Gastos</span><span class="v neg">−$30.430</span></div>
+        <div class="fz-line tot"><span class="n">Margen</span><span class="v">$62.400</span></div>
+        <div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.1)">
+          <div class="fz-line"><span class="n" style="color:#849187">Reembolsos</span><span class="fz-info">informativo</span><span class="v" style="color:#B7C1B9">$4.200</span></div>
+          <div class="fz-line" style="border-bottom:none"><span class="n" style="color:#849187">Compras de insumos</span><span class="fz-info">informativo</span><span class="v" style="color:#B7C1B9">$52.000</span></div>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:11px">
+        <div class="g fz-panel">
+          <div class="fz-pt">Gastos por categoría</div>
+          <div class="fz-line"><span class="n">Sueldos</span><span class="v">$18.000</span></div>
+          <div class="fz-line"><span class="n">Repartidores</span><span class="v">$7.430</span></div>
+          <div class="fz-line"><span class="n">Servicios</span><span class="v">$3.500</span></div>
+          <div class="fz-line" style="border-bottom:none"><span class="n">Otros</span><span class="v">$1.500</span></div>
+        </div>
+        <div class="g fz-panel">
+          <div class="fz-pt">Descuentos por causa</div>
+          <div class="fz-line"><span class="n">Cupón BIENVENIDO</span><span class="v">$4.200</span></div>
+          <div class="fz-line" style="border-bottom:none"><span class="n">Promo 2x1 martes</span><span class="v">$2.800</span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="g fz-panel" style="margin-top:11px">
+      <div class="fz-pt">Gastos cargados en el período</div>
+      <div class="fz-exp"><span class="fz-cat">sueldos</span><span class="fz-desc">Quincena cocina</span><span class="fz-amt">$18.000</span><span class="fz-act">editar · borrar</span></div>
+      <div class="fz-exp"><span class="fz-cat">repartidores</span><span class="fz-desc">Turno noche — 3 repartidores</span><span class="fz-amt">$7.430</span><span class="fz-act">editar · borrar</span></div>
+      <div class="fz-exp"><span class="fz-cat">servicios</span><span class="fz-desc">Luz</span><span class="fz-amt">$3.500</span><span class="fz-act">editar · borrar</span></div>
+      <div class="fz-exp" style="border-bottom:none"><span class="fz-cat">otros</span><span class="fz-desc">Repuesto horno</span><span class="fz-amt">$1.500</span><span class="fz-act">editar · borrar</span></div>
+    </div>
+  </div>
+
+</div>
+
+<div class="options" style="margin-top:26px">
+  <div class="option" data-choice="ok" onclick="toggleSelect(this)">
+    <div class="letter">✓</div>
+    <div class="content"><h3>Así está bien</h3><p>El reparto entre las dos pestañas me cierra.</p></div>
+  </div>
+  <div class="option" data-choice="cambios" onclick="toggleSelect(this)">
+    <div class="letter">✎</div>
+    <div class="content"><h3>Quiero cambios</h3><p>Hay algo que falta, sobra o está en la pestaña equivocada — lo digo en la terminal.</p></div>
+  </div>
+</div>

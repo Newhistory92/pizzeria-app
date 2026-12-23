@@ -1,0 +1,186 @@
+<h2>En Finanzas, el verde ya significa "subió"</h2>
+<p class="subtitle">
+  Fondo C decidido. Ahora: <strong>qué color llevan los datos y las acciones</strong>.
+  Acá hay un problema que no tenían Pedidos ni Stock: en una pantalla de plata el verde ya tiene un significado
+  — subió, ganancia, bien. Si además el botón, el menú activo y las barras del gráfico son verdes, el verde deja de
+  avisar nada. <em>Por eso la referencia usa naranja para los datos y deja el verde sólo en el fondo.</em>
+  Las tres opciones tienen el mismo fondo y los mismos números.
+</p>
+
+<style>
+  .ac-wrap { display: grid; gap: 22px; margin-top: 6px; }
+  @media (min-width: 1150px) { .ac-wrap { grid-template-columns: repeat(3, 1fr); } }
+
+  .ac-card { border-radius: 15px; overflow: hidden; cursor: pointer; border: 2px solid transparent; transition: border-color .15s, transform .15s; }
+  .ac-card:hover { transform: translateY(-2px); }
+  .ac-card.selected { border-color: #43C98A; }
+
+  .ac-shot {
+    position: relative; padding: 13px; min-height: 290px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    display: flex; flex-direction: column; gap: 9px; background-color: #0b110d;
+  }
+  .ac-shot::before {
+    content: ""; position: absolute; inset: 0;
+    background:
+      radial-gradient(50% 60% at 10% 0%,  rgba(67,201,138,.28), transparent 60%),
+      radial-gradient(45% 55% at 95% 30%, rgba(133,140,67,.26), transparent 62%),
+      radial-gradient(80% 70% at 50% 120%, rgba(16,70,48,.6), transparent 72%),
+      linear-gradient(160deg, #0f1612, #0a0f0c);
+  }
+  .ac-shot::after {
+    content: ""; position: absolute; inset: 0; opacity: .5; mix-blend-mode: overlay;
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='3'/></filter><rect width='160' height='160' filter='url(%23n)' opacity='.38'/></svg>");
+  }
+  .ac-shot > * { position: relative; z-index: 2; }
+
+  .glass {
+    border-radius: 11px;
+    background: linear-gradient(140deg, rgba(255,255,255,.07), rgba(255,255,255,.018));
+    backdrop-filter: blur(16px) saturate(140%); -webkit-backdrop-filter: blur(16px) saturate(140%);
+    border: 1px solid rgba(255,255,255,.1);
+    box-shadow: 0 6px 20px rgba(0,0,0,.32), inset 0 1px 0 rgba(255,255,255,.08);
+  }
+
+  .ac-row { display: flex; align-items: center; gap: 8px; padding: 8px 11px; }
+  .ac-title { font-size: 12px; font-weight: 800; color: #F4F7F4; }
+  .ac-navpill { font-size: 9px; font-weight: 700; padding: 4px 9px; border-radius: 7px; }
+  .ac-btn { margin-left: auto; font-size: 9.5px; font-weight: 800; padding: 6px 11px; border-radius: 8px; }
+
+  .ac-kpis { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .ac-kpi { padding: 9px 10px; }
+  .ac-klabel { font-size: 8.5px; color: #B7C1B9; font-weight: 600; }
+  .ac-kval { font-size: 16px; font-weight: 800; color: #F4F7F4; letter-spacing: -.02em; margin-top: 2px; }
+  .ac-pill { display: inline-block; margin-top: 4px; font-size: 8px; font-weight: 800; padding: 2px 6px; border-radius: 5px; }
+
+  .ac-chart { flex: 1; padding: 10px 11px; display: flex; flex-direction: column; }
+  .ac-ctitle { font-size: 9.5px; font-weight: 700; color: #F4F7F4; }
+  .ac-legend { display: flex; gap: 10px; margin: 5px 0 8px; font-size: 8px; color: #B7C1B9; }
+  .ac-legend span { display: flex; align-items: center; gap: 4px; }
+  .ac-legend i { width: 7px; height: 7px; border-radius: 2px; display: block; }
+  .ac-bars { flex: 1; display: flex; align-items: flex-end; gap: 5px; min-height: 72px; }
+  .ac-bar { flex: 1; display: flex; gap: 2px; align-items: flex-end; height: 100%; }
+  .ac-bar i { flex: 1; border-radius: 2px 2px 0 0; display: block; }
+
+  .ac-body { padding: 13px 15px 15px; }
+  .ac-body h3 { margin: 0 0 6px; font-size: 14.5px; }
+  .ac-body p { margin: 0; font-size: 12.5px; line-height: 1.45; }
+  .ac-warn { display:block; margin-top: 8px; font-size: 11.5px; font-weight: 700; }
+  .ac-bad { color: #c2562f; }
+  .ac-ok { color: #2e9b68; }
+</style>
+
+<div class="ac-wrap">
+
+  <!-- A: todo verde -->
+  <div class="ac-card" data-choice="todo-verde" onclick="toggleSelect(this)">
+    <div class="ac-shot">
+      <div class="glass ac-row">
+        <div class="ac-title">Finanzas</div>
+        <div class="ac-navpill" style="color:#F4F7F4;background:linear-gradient(100deg,rgba(38,155,104,.4),rgba(38,155,104,.12));border:1px solid rgba(67,201,138,.35)">Hoy</div>
+        <div class="ac-btn" style="color:#06150e;background:linear-gradient(135deg,#43C98A,#269B68);box-shadow:0 3px 14px rgba(38,155,104,.45)">+ Gasto</div>
+      </div>
+      <div class="ac-kpis">
+        <div class="glass ac-kpi"><div class="ac-klabel">Ventas</div><div class="ac-kval">$184.250</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +8,3%</div></div>
+        <div class="glass ac-kpi"><div class="ac-klabel">Margen</div><div class="ac-kval">$62.400</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +4,1%</div></div>
+      </div>
+      <div class="glass ac-chart">
+        <div class="ac-ctitle">Ventas vs. costos</div>
+        <div class="ac-legend">
+          <span><i style="background:#43C98A"></i>Ventas</span>
+          <span><i style="background:#1d7a4e"></i>Costos</span>
+        </div>
+        <div class="ac-bars">
+          <div class="ac-bar"><i style="height:62%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:38%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+          <div class="ac-bar"><i style="height:80%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:46%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+          <div class="ac-bar"><i style="height:52%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:31%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+          <div class="ac-bar"><i style="height:92%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:55%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+          <div class="ac-bar"><i style="height:68%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:41%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+          <div class="ac-bar"><i style="height:74%;background:linear-gradient(180deg,#43C98A,#2a9c6a)"></i><i style="height:44%;background:linear-gradient(180deg,#1d7a4e,#135436)"></i></div>
+        </div>
+      </div>
+    </div>
+    <div class="ac-body">
+      <h3>A · Todo esmeralda</h3>
+      <p>La paleta del brief, aplicada a todo: marca, botón, menú activo, barras y flechas de variación.</p>
+      <span class="ac-warn ac-bad">El "+8,3%" verde se pierde entre cinco verdes más. Las ventas y los costos son el mismo color con distinto brillo: de lejos no se distinguen.</span>
+    </div>
+  </div>
+
+  <!-- B: verde marca + naranja datos -->
+  <div class="ac-card" data-choice="verde-naranja" onclick="toggleSelect(this)">
+    <div class="ac-shot">
+      <div class="glass ac-row">
+        <div class="ac-title">Finanzas</div>
+        <div class="ac-navpill" style="color:#F4F7F4;background:linear-gradient(100deg,rgba(38,155,104,.4),rgba(38,155,104,.12));border:1px solid rgba(67,201,138,.35)">Hoy</div>
+        <div class="ac-btn" style="color:#06150e;background:linear-gradient(135deg,#43C98A,#269B68);box-shadow:0 3px 14px rgba(38,155,104,.45)">+ Gasto</div>
+      </div>
+      <div class="ac-kpis">
+        <div class="glass ac-kpi"><div class="ac-klabel">Ventas</div><div class="ac-kval">$184.250</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +8,3%</div></div>
+        <div class="glass ac-kpi"><div class="ac-klabel">Margen</div><div class="ac-kval">$62.400</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +4,1%</div></div>
+      </div>
+      <div class="glass ac-chart">
+        <div class="ac-ctitle">Ventas vs. costos</div>
+        <div class="ac-legend">
+          <span><i style="background:#cfd8d1"></i>Ventas</span>
+          <span><i style="background:#F2822E"></i>Costos</span>
+        </div>
+        <div class="ac-bars">
+          <div class="ac-bar"><i style="height:62%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:38%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+          <div class="ac-bar"><i style="height:80%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:46%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+          <div class="ac-bar"><i style="height:52%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:31%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+          <div class="ac-bar"><i style="height:92%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:55%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+          <div class="ac-bar"><i style="height:68%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:41%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+          <div class="ac-bar"><i style="height:74%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:44%;background:linear-gradient(180deg,#F2822E,#c25f16)"></i></div>
+        </div>
+      </div>
+    </div>
+    <div class="ac-body">
+      <h3>B · Verde la marca, naranja los datos <em>(recomiendo)</em></h3>
+      <p>Lo que hace la referencia. El esmeralda queda para identidad y acciones (botón, menú activo, brillo del fondo). Los datos usan naranja contra gris.</p>
+      <span class="ac-warn ac-ok">El verde vuelve a significar una sola cosa: subió. Y las dos series del gráfico se distinguen de un vistazo, incluso de lejos.</span>
+    </div>
+  </div>
+
+  <!-- C: verde marca + oliva datos -->
+  <div class="ac-card" data-choice="verde-oliva" onclick="toggleSelect(this)">
+    <div class="ac-shot">
+      <div class="glass ac-row">
+        <div class="ac-title">Finanzas</div>
+        <div class="ac-navpill" style="color:#F4F7F4;background:linear-gradient(100deg,rgba(38,155,104,.4),rgba(38,155,104,.12));border:1px solid rgba(67,201,138,.35)">Hoy</div>
+        <div class="ac-btn" style="color:#06150e;background:linear-gradient(135deg,#43C98A,#269B68);box-shadow:0 3px 14px rgba(38,155,104,.45)">+ Gasto</div>
+      </div>
+      <div class="ac-kpis">
+        <div class="glass ac-kpi"><div class="ac-klabel">Ventas</div><div class="ac-kval">$184.250</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +8,3%</div></div>
+        <div class="glass ac-kpi"><div class="ac-klabel">Margen</div><div class="ac-kval">$62.400</div>
+          <div class="ac-pill" style="color:#43C98A;background:rgba(67,201,138,.16)">↗ +4,1%</div></div>
+      </div>
+      <div class="glass ac-chart">
+        <div class="ac-ctitle">Ventas vs. costos</div>
+        <div class="ac-legend">
+          <span><i style="background:#cfd8d1"></i>Ventas</span>
+          <span><i style="background:#A8AD65"></i>Costos</span>
+        </div>
+        <div class="ac-bars">
+          <div class="ac-bar"><i style="height:62%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:38%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+          <div class="ac-bar"><i style="height:80%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:46%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+          <div class="ac-bar"><i style="height:52%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:31%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+          <div class="ac-bar"><i style="height:92%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:55%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+          <div class="ac-bar"><i style="height:68%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:41%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+          <div class="ac-bar"><i style="height:74%;background:linear-gradient(180deg,#5d6b62,#39453e)"></i><i style="height:44%;background:linear-gradient(180deg,#A8AD65,#6c7334)"></i></div>
+        </div>
+      </div>
+    </div>
+    <div class="ac-body">
+      <h3>C · Verde la marca, oliva los datos</h3>
+      <p>Igual que B pero con el oliva que ya usa tu app en vez del naranja. Queda más sobrio y más "tuyo".</p>
+      <span class="ac-warn ac-bad">El oliva es un verde apagado: contra el verde del fondo y el verde del "+8,3%" sigue compitiendo. Menos que en A, pero compite.</span>
+    </div>
+  </div>
+
+</div>
