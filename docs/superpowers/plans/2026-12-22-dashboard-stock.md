@@ -605,6 +605,7 @@ it('la edición deshabilita la unidad cuando unitLocked es true y explica por qu
 it('la edición deja cambiar la unidad cuando unitLocked es false', ...)
 it('el PATCH de edición nunca incluye stockQuantity', ...)
 it('archivar un insumo en uso muestra el mensaje del 409 con los productos', ...)
+it('editar un insumo archivado muestra "Reactivar" en vez de "Archivar" y llama a restoreIngredient', ...)
 ```
 
 - [ ] **Step 2: Correr y verificar que fallan**
