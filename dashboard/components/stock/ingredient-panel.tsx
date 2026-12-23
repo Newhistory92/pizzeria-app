@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { fetchMovements, registerMovement } from '../../lib/stock/api';
@@ -69,23 +69,58 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
    */
   const [formResetToken, setFormResetToken] = useState(0);
 
+  /**
+   * Revisión (Important, revisor de Task 8): `ingredient.ingredientId`
+   * actual, en un ref — así `onSuccess` (que corre en el momento en que la
+   * mutación resuelve, no en el momento en que se la llamó) puede comparar
+   * contra el insumo seleccionado AHORA, nunca contra el que estaba
+   * seleccionado cuando se mandó el movimiento.
+   */
+  const selectedIngredientIdRef = useRef(ingredient.ingredientId);
+  selectedIngredientIdRef.current = ingredient.ingredientId;
+
   const movementMutation = useMutation({
-    mutationFn: (input: MovementFormInput) =>
-      registerMovement(token, { ingredientId: ingredient.ingredientId, ...input }),
-    // Sólo en éxito — nunca en error, que es justo cuando el formulario
-    // tiene que seguir mostrando lo tipeado para que el usuario lo corrija.
-    onSuccess: () => {
-      setFormResetToken((token) => token + 1);
+    mutationFn: (input: MovementFormInput & { ingredientId: string }) => registerMovement(token, input),
+    // Revisión: sólo bumpea `formResetToken` (y así remonta `MovementForm`,
+    // vaciándolo) si la mutación que acaba de resolver sigue siendo la del
+    // insumo ACTUALMENTE seleccionado. Sin este chequeo, un movimiento
+    // todavía en vuelo cuando el usuario ya cambió de insumo (ver
+    // `IngredientTable`/Task 10) llegaría tarde y forzaría el reset del
+    // formulario de un insumo DISTINTO, en el que el usuario puede estar
+    // tipeando algo nuevo sin ninguna relación con ese envío viejo.
+    onSuccess: (_data, variables) => {
+      if (variables.ingredientId === selectedIngredientIdRef.current) {
+        setFormResetToken((token) => token + 1);
+      }
     },
     // Mismo motivo que `useStock` (Task 6): sin estado optimista, porque el
     // stock resultante depende del servidor. `onSettled` (no `onSuccess`)
     // para que tanto un envío exitoso como uno fallido dejen la lista de
-    // insumos y este historial con una lectura fresca.
-    onSettled: () => {
+    // insumos y el historial del insumo AL QUE CORRESPONDÍA ese movimiento
+    // (`variables.ingredientId`, no el `ingredient` actual — pueden diferir
+    // si ya se cambió de insumo) con una lectura fresca.
+    onSettled: (_data, _error, variables) => {
       void queryClient.invalidateQueries({ queryKey: STOCK_QUERY_KEY });
-      void queryClient.invalidateQueries({ queryKey: stockMovementsQueryKey(ingredient.ingredientId) });
+      void queryClient.invalidateQueries({ queryKey: stockMovementsQueryKey(variables.ingredientId) });
     },
   });
+
+  /**
+   * Revisión (Important): sin esto, un error (o un `isPending` que no
+   * llegó a asentarse) del movimiento del insumo ANTERIOR seguía viviendo
+   * en este mismo `movementMutation` —la misma instancia del hook persiste
+   * mientras `IngredientPanel` no se desmonte— y se colaba en el
+   * `MovementForm` del insumo RECIÉN seleccionado. Mismo patrón "ajustar
+   * estado durante el render" que ya usa `MovementForm` para su propio
+   * `loadedIngredientId` (ver su comentario, modelado sobre `ProductEditor`):
+   * al detectar el cambio de insumo, se llama a `movementMutation.reset()`
+   * una sola vez, antes de que este render pinte nada.
+   */
+  const [loadedIngredientId, setLoadedIngredientId] = useState(ingredient.ingredientId);
+  if (loadedIngredientId !== ingredient.ingredientId) {
+    setLoadedIngredientId(ingredient.ingredientId);
+    movementMutation.reset();
+  }
 
   const movementError = movementMutation.error instanceof Error ? movementMutation.error.message : null;
 
@@ -103,7 +138,7 @@ export function IngredientPanel({ token, ingredient, onEdit }: IngredientPanelPr
       <MovementForm
         key={`${ingredient.ingredientId}:${formResetToken}`}
         ingredient={ingredient}
-        onSubmit={(input) => movementMutation.mutate(input)}
+        onSubmit={(input) => movementMutation.mutate({ ...input, ingredientId: ingredient.ingredientId })}
         isPending={movementMutation.isPending}
         error={movementError}
       />

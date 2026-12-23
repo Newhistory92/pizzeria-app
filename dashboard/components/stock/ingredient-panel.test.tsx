@@ -58,12 +58,22 @@ function renderPanel(overrides: { ingredient?: StockIngredient } = {}) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });
-  render(
+  const { rerender } = render(
     <QueryClientProvider client={queryClient}>
       <IngredientPanel token={TOKEN} ingredient={overrides.ingredient ?? insumo()} onEdit={onEdit} />
     </QueryClientProvider>,
   );
-  return { onEdit, queryClient };
+  // Cambia el `ingredient` de la MISMA instancia de `IngredientPanel` ya
+  // montada — nunca desmonta/remonta — para poder probar un cambio de fila
+  // seleccionada en vivo (ver tests de abajo sobre la revisión Important).
+  function rerenderWithIngredient(ingredient: StockIngredient) {
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <IngredientPanel token={TOKEN} ingredient={ingredient} onEdit={onEdit} />
+      </QueryClientProvider>,
+    );
+  }
+  return { onEdit, queryClient, rerenderWithIngredient };
 }
 
 describe('IngredientPanel', () => {
@@ -122,5 +132,85 @@ describe('IngredientPanel', () => {
 
     // Sigue siendo el panel del MISMO insumo — nunca se cierra ni cambia de insumo.
     expect(screen.getByText(ingredient.name)).toBeInTheDocument();
+  });
+
+  it('cambiar de insumo descarta el error pendiente del insumo anterior', async () => {
+    const ingredientA = insumo({ ingredientId: 'ing-1', name: 'Harina' });
+    const ingredientB = insumo({ ingredientId: 'ing-2', name: 'Muzzarella' });
+    const errorMessage = 'quantity admite hasta 3 decimales como máximo';
+
+    mockMovements([]);
+    server.use(
+      http.post('*/admin/inventory/movements', () =>
+        HttpResponse.json({ message: errorMessage }, { status: 400 }),
+      ),
+    );
+
+    const { rerenderWithIngredient } = renderPanel({ ingredient: ingredientA });
+
+    await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cargar movimiento' }));
+
+    await screen.findByText(errorMessage);
+
+    // Cambiamos de insumo (misma instancia de `IngredientPanel`, sin
+    // desmontar) con el error de Harina todavía viva en `movementMutation`.
+    mockMovements([]);
+    rerenderWithIngredient(ingredientB);
+
+    await screen.findByText(ingredientB.name);
+
+    // El form del insumo NUEVO arranca limpio: ni el error ni la cantidad
+    // tipeada del insumo anterior se cuelan acá.
+    expect(screen.queryByText(errorMessage)).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Cantidad')).toHaveValue('');
+    expect(screen.getByRole('button', { name: 'Cargar movimiento' })).not.toBeDisabled();
+  });
+
+  it('una mutación en vuelo del insumo anterior no deja pendiente ni vacía el formulario del insumo nuevo', async () => {
+    const ingredientA = insumo({ ingredientId: 'ing-1', name: 'Harina' });
+    const ingredientB = insumo({ ingredientId: 'ing-2', name: 'Muzzarella' });
+
+    mockMovements([]);
+
+    let resolvePost: () => void = () => {};
+    const postPromise = new Promise<void>((resolve) => {
+      resolvePost = () => resolve();
+    });
+    server.use(
+      http.post('*/admin/inventory/movements', async () => {
+        await postPromise;
+        return HttpResponse.json({ ok: true, stockQuantity: '15.000' });
+      }),
+    );
+
+    const { rerenderWithIngredient } = renderPanel({ ingredient: ingredientA });
+
+    await waitFor(() => expect(screen.getByText('Todavía no hay movimientos.')).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '5' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Cargar movimiento' }));
+    // El POST de Harina queda colgado — todavía no resolvemos `postPromise`.
+
+    // El usuario cambia de insumo MIENTRAS ese envío sigue en vuelo.
+    mockMovements([]);
+    rerenderWithIngredient(ingredientB);
+    await screen.findByText(ingredientB.name);
+
+    // El cambio de insumo resetea la mutación: el form de Muzzarella arranca
+    // sin el `isPending` heredado del envío de Harina que sigue en vuelo.
+    expect(screen.getByRole('button', { name: 'Cargar movimiento' })).not.toBeDisabled();
+
+    // El usuario empieza a cargar un movimiento del insumo NUEVO...
+    fireEvent.change(screen.getByLabelText('Cantidad'), { target: { value: '7' } });
+
+    // ...y recién ahora resuelve, tarde, el envío viejo de Harina.
+    resolvePost();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    // Esa resolución tardía no vació ni remontó el form de Muzzarella.
+    expect(screen.getByLabelText('Cantidad')).toHaveValue('7');
   });
 });
