@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   archiveIngredient,
@@ -28,7 +28,21 @@ export interface IngredientEditorProps {
   token: string;
   /** `null` = alta. */
   ingredient: StockIngredient | null;
-  onClose(): void;
+  /**
+   * `partialFailureMessage` viene seteado SOLO cuando el alta creó el insumo
+   * (`createIngredient` ya resolvió) pero el segundo llamado —
+   * `registerMovement` con la existencia inicial — falló DESPUÉS. Nunca
+   * viene seteado ante un cierre normal (Cancelar/Cerrar/guardado sin
+   * existencia inicial) ni ante un fallo del propio alta/edición de
+   * identidad (ese mantiene el modal abierto y nunca llama a `onClose`, ver
+   * `saveError`). Mismo contrato que `ProductEditor.onClose`/
+   * `photoUploadError` (Task 9) para el mismo tipo de fallo parcial en dos
+   * llamados — revisión del reviewer de Task 10: sin esto, un usuario que ve
+   * el error crudo de `registerMovement` no tiene forma de saber que el
+   * insumo YA existe, y tocar "Guardar" de nuevo arriesgaba un
+   * `createIngredient` duplicado.
+   */
+  onClose(partialFailureMessage?: string): void;
 }
 
 const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
@@ -137,6 +151,20 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
   const [initialStockError, setInitialStockError] = useState<string | null>(null);
   const [confirmingArchive, setConfirmingArchive] = useState(false);
 
+  /**
+   * Id del insumo ya creado en un intento anterior de ESTE mismo alta, si
+   * `createIngredient` resolvió pero el `registerMovement` de la existencia
+   * inicial falló después (ver `saveMutation` más abajo). Vive en un ref, no
+   * en estado: no hace falta re-renderizar al setearlo, sólo que
+   * `mutationFn` lo lea de forma síncrona en el momento exacto de un
+   * segundo intento — mismo patrón que `selectedIngredientIdRef` en
+   * `IngredientPanel`. Mientras esté seteado, un segundo "Guardar" NUNCA
+   * vuelve a llamar a `createIngredient`: la revisión del reviewer de Task
+   * 10 marcó ese doble llamado como el riesgo real (insumo duplicado, o un
+   * 409 confuso si el backend valida nombres únicos).
+   */
+  const createdIngredientIdRef = useRef<string | null>(null);
+
   // Patrón "ajustar estado durante el render" (mismo que `ProductEditor`): al
   // pasar de alta a edición (u otro insumo) el form se reinicia una sola vez.
   // Un refetch posterior del MISMO insumo (p. ej. por invalidación de la
@@ -151,6 +179,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
     setCostError(null);
     setInitialStockError(null);
     setConfirmingArchive(false);
+    createdIngredientIdRef.current = null;
   }
 
   const isEdit = ingredient !== null;
@@ -168,30 +197,65 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
    * `reason: 'stock inicial'`, que sólo se dispara si el usuario tipeó algo
    * distinto de vacío/cero (ver `parseStockQuantity`/`buildPayload` más
    * abajo). Si lo dejó vacío o en `0`, no se carga ningún movimiento.
+   *
+   * Revisión (Important, reviewer de Task 10): `registerMovement` corre
+   * DENTRO de `onSuccess`, nunca dentro de `mutationFn` — igual separación
+   * que `ProductEditor.saveMutation` con `uploadProductImage`. Así, si el
+   * alta en sí (`createIngredient`/`updateIngredient`) falla, el error cae
+   * en `saveMutation.error` de siempre (`saveError`, modal sigue abierto,
+   * reintentar es seguro: todavía no se creó nada). Pero si
+   * `createIngredient` YA resolvió y sólo falla el segundo llamado, ese
+   * error se atrapa ACÁ, nunca se re-lanza a la mutación — así
+   * `saveMutation.error` queda limpio y el mensaje que ve el usuario es uno
+   * propio, distinto del error crudo, que deja clarísimo que el insumo YA
+   * existe (nunca "la operación falló, puede que no se haya creado nada").
+   * `createdIngredientIdRef` (ver su comentario) es la guarda que impide que
+   * un segundo "Guardar" dispare un `createIngredient` duplicado — si el
+   * host no desmonta el modal al instante tras este `onClose`, el próximo
+   * intento sólo reintenta `registerMovement` con el mismo id.
    */
   const saveMutation = useMutation({
     mutationFn: async ({
       input,
-      initialStockQuantity,
     }: {
       input: IngredientFormInput | Partial<IngredientFormInput>;
+      /** Sólo viaja acá para que `onSuccess` lo lea por `variables`. */
       initialStockQuantity: number | null;
-    }) => {
-      if (ingredient === null) {
-        const created = await createIngredient(token, input as IngredientFormInput);
-        if (initialStockQuantity !== null) {
+    }): Promise<{ id: string } | null> => {
+      if (ingredient !== null) {
+        await updateIngredient(token, ingredient.ingredientId, input);
+        return null;
+      }
+      if (createdIngredientIdRef.current !== null) {
+        // Ya se creó en un intento anterior de este mismo alta: nunca de
+        // nuevo. `onSuccess` reintenta sólo el `registerMovement` pendiente.
+        return { id: createdIngredientIdRef.current };
+      }
+      const created = await createIngredient(token, input as IngredientFormInput);
+      createdIngredientIdRef.current = created.id;
+      return created;
+    },
+    onSuccess: async (created, { initialStockQuantity }) => {
+      if (created !== null && initialStockQuantity !== null) {
+        try {
           await registerMovement(token, {
             ingredientId: created.id,
             type: 'adjustment',
             quantity: initialStockQuantity,
             reason: 'stock inicial',
           });
+        } catch (error) {
+          // El insumo ya existe (de este intento o de uno anterior) — sólo
+          // falló cargarle la existencia inicial. Se invalida igual (el
+          // insumo sin esa existencia YA es real y tiene que verse en la
+          // lista) y se cierra con un mensaje propio, nunca con el `saveError`
+          // genérico de un alta fallida de punta a punta.
+          invalidateStock();
+          const detail = error instanceof Error ? error.message : 'error desconocido';
+          onClose(`El insumo se creó, pero no se pudo cargar la existencia inicial: ${detail}`);
+          return;
         }
-        return;
       }
-      await updateIngredient(token, ingredient.ingredientId, input);
-    },
-    onSuccess: () => {
       invalidateStock();
       onClose();
     },
@@ -305,7 +369,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
           </span>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onClose()}
             aria-label="Cerrar"
             className="rounded-[var(--radius-md)] px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]"
           >
@@ -479,7 +543,7 @@ export function IngredientEditor({ token, ingredient, onClose }: IngredientEdito
             )}
           </div>
           <div className="flex gap-2">
-            <button type="button" className={BUTTON_SECONDARY} disabled={isBusy} onClick={onClose}>
+            <button type="button" className={BUTTON_SECONDARY} disabled={isBusy} onClick={() => onClose()}>
               Cancelar
             </button>
             <button type="button" className={BUTTON_PRIMARY} disabled={isBusy} onClick={handleSave}>

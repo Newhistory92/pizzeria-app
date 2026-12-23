@@ -95,6 +95,56 @@ describe('IngredientEditor', () => {
     });
   });
 
+  it('si falla la existencia inicial después de crear el insumo, avisa que ya se creó y nunca duplica el alta', async () => {
+    let createCallCount = 0;
+    let movementCallCount = 0;
+    let failMovement = true;
+    const backendMessage = 'quantity admite hasta 3 decimales como máximo';
+    server.use(
+      http.post('*/admin/ingredients', () => {
+        createCallCount += 1;
+        return HttpResponse.json({ id: 'ing-new' });
+      }),
+      http.post('*/admin/inventory/movements', () => {
+        movementCallCount += 1;
+        if (failMovement) {
+          return HttpResponse.json({ message: backendMessage }, { status: 400 });
+        }
+        return HttpResponse.json({ ok: true, stockQuantity: '5.000' });
+      }),
+    );
+
+    const { onClose } = renderEditor();
+    fillRequiredFields();
+    fireEvent.change(screen.getByLabelText('Existencia inicial'), { target: { value: '5' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    // El insumo YA se creó (createIngredient resolvió) — el mensaje que
+    // llega a `onClose` tiene que dejarlo clarísimo, distinto del error
+    // crudo de `registerMovement`, y la lista tiene que haberse invalidado
+    // (el insumo sin existencia inicial ya es real).
+    await waitFor(() =>
+      expect(onClose).toHaveBeenCalledWith(
+        `El insumo se creó, pero no se pudo cargar la existencia inicial: ${backendMessage}`,
+      ),
+    );
+    expect(createCallCount).toBe(1);
+    expect(movementCallCount).toBe(1);
+
+    // El usuario, sin saber que el insumo ya existe, toca "Guardar" de nuevo
+    // (el host real desmontaría el modal al recibir `onClose`, pero este
+    // test no monta ese host a propósito, para probar la guarda interna).
+    // Nunca tiene que volver a llamar a `createIngredient` — sólo reintenta
+    // la existencia inicial pendiente, con el mismo id ya creado.
+    failMovement = false;
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(movementCallCount).toBe(2));
+    expect(createCallCount).toBe(1);
+    await waitFor(() => expect(onClose).toHaveBeenLastCalledWith());
+  });
+
   it.each(['', '0'])(
     'el alta con existencia inicial %j no carga ningún movimiento',
     async (initialStockText) => {
