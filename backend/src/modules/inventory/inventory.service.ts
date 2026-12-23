@@ -627,6 +627,9 @@ export class InventoryService {
    * Constraints del plan: ver también `registerMovement`/`listMovements`,
    * que tampoco lo exponen). `belowMinimum` usa el mismo criterio
    * (`<=`) que `buildCrossedMinimumAlert` para "por debajo del mínimo".
+   *
+   * Task 1 del plan de Stock: `deleted_at is null` — un insumo archivado no
+   * aparece en la pantalla de existencias.
    */
   async listStock(): Promise<StockRowDto[]> {
     const rows: Array<{
@@ -636,7 +639,10 @@ export class InventoryService {
       stock_quantity: string;
       min_stock: string;
     }> = await this.dataSource.query(
-      `select id, name, unit, stock_quantity, min_stock from ingredients order by name`,
+      `select id, name, unit, stock_quantity, min_stock
+       from ingredients
+       where deleted_at is null
+       order by name`,
     );
     return rows.map((row) => ({
       ingredientId: row.id,

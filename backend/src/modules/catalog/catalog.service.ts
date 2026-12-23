@@ -1213,8 +1213,11 @@ export class CatalogService {
   ): Promise<void> {
     const ingredientIds = [...new Set(ingredients.map((i) => i.ingredientId))];
     if (ingredientIds.length > 0) {
+      // Task 1 del plan de Stock: `deleted_at is null` acá hace que un
+      // insumo archivado caiga como id inexistente (400), aunque siga
+      // presente en la tabla — nunca se puede agregar a una receta nueva.
       const rows: Array<{ id: string }> = await this.dataSource.query(
-        `select id from ingredients where id = any($1)`,
+        `select id from ingredients where id = any($1) and deleted_at is null`,
         [ingredientIds],
       );
       const existingIds = new Set(rows.map((row) => row.id));
@@ -1566,14 +1569,17 @@ export class CatalogService {
   }
 
   /**
-   * `GET /admin/ingredients`: TODOS los insumos, para el selector de
-   * recetas del editor de productos. Sin filtro de ningún tipo.
+   * `GET /admin/ingredients`: TODOS los insumos vivos (Task 1 del plan de
+   * Stock: `deleted_at is null`), para el selector de recetas del editor de
+   * productos. Un insumo archivado no debe poder elegirse en una receta
+   * nueva — ver `assertRecipeAgainstCatalog`, que también filtra.
    */
   async listIngredientsForAdmin(): Promise<AdminIngredientOptionDto[]> {
     const rows: Array<{ id: string; name: string; unit: string }> =
       await this.dataSource.query(
         `select id, name, unit
          from ingredients
+         where deleted_at is null
          order by name asc`,
       );
     return rows.map((row) => ({

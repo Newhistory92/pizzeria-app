@@ -1,0 +1,340 @@
+import 'dotenv/config';
+import { Test, TestingModule } from '@nestjs/testing';
+import {
+  FastifyAdapter,
+  NestFastifyApplication,
+} from '@nestjs/platform-fastify';
+import request from 'supertest';
+import jwt from 'jsonwebtoken';
+import { AppModule } from '../src/app.module';
+import { dataSource } from '../src/database/data-source';
+import { loadEnv } from '../src/config/env';
+import { UserRole } from '../src/modules/auth/entities/user.entity';
+import { PricingService } from '../src/modules/pricing/pricing.service';
+
+/**
+ * Task 1 del plan de la pantalla de Stock: `ingredients.deleted_at`
+ * (archivado lógico). El corazón de este archivo son los últimos dos tests:
+ * archivar un insumo NO puede romper un producto que ya lo tenía en su
+ * receta — ni el precio (`pricing.service.ts`, que no filtra `deleted_at`
+ * a propósito) ni el detalle de admin (`loadRecipeForAdmin`, idem). El
+ * filtro sólo va en los listados/selectores: `GET /admin/ingredients`,
+ * `GET /admin/inventory/stock` y la validación de recetas al guardar.
+ */
+describe('Archivado de insumos (e2e)', () => {
+  let app: NestFastifyApplication;
+  let server: ReturnType<NestFastifyApplication['getHttpServer']>;
+  let env: ReturnType<typeof loadEnv>;
+  let pricing: PricingService;
+
+  let adminToken: string;
+
+  const seededIngredientIds: string[] = [];
+  const seededProductIds: string[] = [];
+  const seededCategoryIds: string[] = [];
+  const seededSizeIds: string[] = [];
+  const seededCrustIds: string[] = [];
+
+  const auth = (token: string): Record<string, string> => ({
+    Authorization: `Bearer ${token}`,
+  });
+
+  const signToken = (role: UserRole, email: string): string =>
+    jwt.sign({ sub: 'test-user', email, role }, env.JWT_SECRET, {
+      expiresIn: '1h',
+    });
+
+  const seedStaffEmail = async (
+    email: string,
+    role: 'admin' | 'staff',
+  ): Promise<void> => {
+    await dataSource.query(
+      `insert into staff_allowed_emails (email, role, active)
+       values ($1, $2, true)
+       on conflict (email) do update set role = excluded.role, active = true`,
+      [email, role],
+    );
+  };
+
+  const seedIngredient = async (
+    name: string,
+    unit: string,
+  ): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into ingredients (name, unit, cost_per_unit_cents)
+       values ($1, $2, 0) returning id`,
+      [name, unit],
+    );
+    seededIngredientIds.push(row.id);
+    return row.id;
+  };
+
+  const archiveIngredient = async (ingredientId: string): Promise<void> => {
+    await dataSource.query(
+      `update ingredients set deleted_at = now() where id = $1`,
+      [ingredientId],
+    );
+  };
+
+  const seedCategory = async (): Promise<string> => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const [row] = await dataSource.query(
+      `insert into categories (name) values ($1) returning id`,
+      [`Categoria archivado ${suffix}`],
+    );
+    seededCategoryIds.push(row.id);
+    return row.id;
+  };
+
+  const seedSize = async (name: string): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into sizes (name) values ($1) returning id`,
+      [name],
+    );
+    seededSizeIds.push(row.id);
+    return row.id;
+  };
+
+  const seedCrust = async (name: string, sizeId: string): Promise<string> => {
+    const [row] = await dataSource.query(
+      `insert into crusts (name) values ($1) returning id`,
+      [name],
+    );
+    seededCrustIds.push(row.id);
+    await dataSource.query(
+      `insert into crust_prices (crust_id, size_id, extra_price_cents) values ($1, $2, 0)`,
+      [row.id, sizeId],
+    );
+    return row.id;
+  };
+
+  /** Producto con un único tamaño activo, usado por los tests de receta/precio/detalle. */
+  const seedProductWithSize = async (
+    name: string,
+    sizeId: string,
+    basePriceCents: number,
+  ): Promise<string> => {
+    const categoryId = await seedCategory();
+    const [row] = await dataSource.query(
+      `insert into products (category_id, name, active)
+       values ($1, $2, true) returning id`,
+      [categoryId, name],
+    );
+    const productId = row.id as string;
+    seededProductIds.push(productId);
+    await dataSource.query(
+      `insert into product_sizes (product_id, size_id, base_price_cents, active)
+       values ($1, $2, $3, true)`,
+      [productId, sizeId, basePriceCents],
+    );
+    return productId;
+  };
+
+  const seedProductIngredient = async (
+    productId: string,
+    ingredientId: string,
+    quantity: number,
+  ): Promise<void> => {
+    await dataSource.query(
+      `insert into product_ingredients (product_id, size_id, ingredient_id, quantity, removable)
+       values ($1, null, $2, $3, false)`,
+      [productId, ingredientId, quantity.toFixed(3)],
+    );
+  };
+
+  beforeAll(async () => {
+    env = loadEnv();
+
+    const moduleFixture: TestingModule = await Test.createTestingModule({
+      imports: [AppModule],
+    }).compile();
+
+    app = moduleFixture.createNestApplication<NestFastifyApplication>(
+      new FastifyAdapter(),
+    );
+    await app.init();
+    await app.getHttpAdapter().getInstance().ready();
+    server = app.getHttpServer();
+    pricing = app.get(PricingService);
+
+    await dataSource.initialize();
+
+    await seedStaffEmail('admin-archivado@pizzeria.com', 'admin');
+    adminToken = signToken(UserRole.ADMIN, 'admin-archivado@pizzeria.com');
+  });
+
+  afterAll(async () => {
+    if (seededProductIds.length > 0) {
+      await dataSource.query(
+        `delete from product_ingredients where product_id = any($1)`,
+        [seededProductIds],
+      );
+      await dataSource.query(
+        `delete from product_sizes where product_id = any($1)`,
+        [seededProductIds],
+      );
+      await dataSource.query(`delete from products where id = any($1)`, [
+        seededProductIds,
+      ]);
+    }
+    if (seededCrustIds.length > 0) {
+      await dataSource.query(
+        `delete from crust_prices where crust_id = any($1)`,
+        [seededCrustIds],
+      );
+      await dataSource.query(`delete from crusts where id = any($1)`, [
+        seededCrustIds,
+      ]);
+    }
+    if (seededSizeIds.length > 0) {
+      await dataSource.query(`delete from sizes where id = any($1)`, [
+        seededSizeIds,
+      ]);
+    }
+    if (seededCategoryIds.length > 0) {
+      await dataSource.query(`delete from categories where id = any($1)`, [
+        seededCategoryIds,
+      ]);
+    }
+    if (seededIngredientIds.length > 0) {
+      await dataSource.query(`delete from ingredients where id = any($1)`, [
+        seededIngredientIds,
+      ]);
+    }
+    await dataSource.query(
+      `delete from staff_allowed_emails where email = 'admin-archivado@pizzeria.com'`,
+    );
+    await dataSource.destroy();
+    await app.close();
+  });
+
+  it('listIngredientsForAdmin no devuelve un insumo archivado', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const vivoId = await seedIngredient(`Vivo ${suffix}`, 'kg');
+    const archivadoId = await seedIngredient(`Archivado ${suffix}`, 'kg');
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .get('/admin/ingredients')
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    const ids = response.body.map((row: any) => row.id);
+    expect(ids).toContain(vivoId);
+    expect(ids).not.toContain(archivadoId);
+  });
+
+  it('listStock no devuelve un insumo archivado', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const vivoId = await seedIngredient(`Stock vivo ${suffix}`, 'kg');
+    const archivadoId = await seedIngredient(`Stock archivado ${suffix}`, 'kg');
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .get('/admin/inventory/stock')
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    const ids = response.body.map((row: any) => row.ingredientId);
+    expect(ids).toContain(vivoId);
+    expect(ids).not.toContain(archivadoId);
+  });
+
+  it('guardar una receta con un insumo archivado devuelve 400', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica receta archivada ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto receta archivada ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const archivadoId = await seedIngredient(
+      `Receta archivada ${suffix}`,
+      'kg',
+    );
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({
+        ingredients: [
+          {
+            ingredientId: archivadoId,
+            visibleToCustomer: true,
+            quantities: [{ sizeId, quantityThousandths: 100 }],
+          },
+        ],
+      });
+
+    expect(response.status).toBe(400);
+  });
+
+  /**
+   * Estos dos tests ("el precio... se sigue resolviendo" y "el detalle de
+   * admin... sigue mostrando") comparten el mismo escenario a propósito: un
+   * producto cuya receta YA incluía el insumo ANTES de archivarlo. El join
+   * de `pricing.service.ts` (~282) y el de `loadRecipeForAdmin`
+   * (`catalog.service.ts` ~575) no llevan `deleted_at is null` — si alguno
+   * lo tuviera, estos dos tests fallarían.
+   */
+  it('el precio de un producto cuya receta tiene un insumo archivado se sigue resolviendo', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica precio archivado ${suffix}`);
+    const crustId = await seedCrust(`Comun precio archivado ${suffix}`, sizeId);
+    const productId = await seedProductWithSize(
+      `Producto precio archivado ${suffix}`,
+      sizeId,
+      650000,
+    );
+    const archivadoId = await seedIngredient(
+      `Precio archivado ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, archivadoId, 0.2);
+    await archiveIngredient(archivadoId);
+
+    const priced = await pricing.priceOrder({
+      items: [
+        {
+          sizeId,
+          crustId,
+          quantity: 1,
+          halves: [{ productId }],
+        },
+      ],
+      deliveryFeeCents: 0,
+    });
+
+    expect(priced.items[0].unitPriceCents).toBe(650000);
+  });
+
+  it('el detalle de admin de ese producto sigue mostrando el ingrediente archivado', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica detalle archivado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto detalle archivado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const archivadoId = await seedIngredient(
+      `Detalle archivado ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, archivadoId, 0.1);
+    await archiveIngredient(archivadoId);
+
+    const response = await request(server)
+      .get(`/admin/products/${productId}`)
+      .set(auth(adminToken));
+
+    expect(response.status).toBe(200);
+    const ingredient = response.body.ingredients.find(
+      (i: any) => i.ingredientId === archivadoId,
+    );
+    expect(ingredient).toBeDefined();
+    expect(ingredient.quantities).toEqual([
+      { sizeId, quantityThousandths: 100 },
+    ]);
+  });
+});
