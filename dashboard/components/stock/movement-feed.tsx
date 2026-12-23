@@ -1,6 +1,8 @@
 'use client';
 
 import { useQuery } from '@tanstack/react-query';
+import { formatHistoryDate } from '../../lib/format/date';
+import { formatMoneyFromCents } from '../../lib/format/money';
 import { fetchMovements } from '../../lib/stock/api';
 import { formatStockQuantity } from '../../lib/stock/quantity';
 import type { StockMovement } from '../../lib/stock/types';
@@ -49,9 +51,16 @@ const MOVEMENT_TYPE_LABEL: Record<string, string> = {
  * Task 5) interpreta como "todos los insumos".
  *
  * Mismas convenciones visuales de fila que `IngredientPanel.MovementRow`
- * (motivo de una merma, número de pedido de un consumo, quién lo cargó,
- * costo unitario si viene) — acá se le suma el nombre del insumo, que acá sí
- * hace falta porque la lista mezcla insumos distintos.
+ * (fecha, motivo de una merma, número de pedido de un consumo, quién lo
+ * cargó, costo unitario si viene) — acá se le suma el nombre del insumo, que
+ * acá sí hace falta porque la lista mezcla insumos distintos.
+ *
+ * Fecha + precio pagado (Finding 3, ronda final): el propósito declarado de
+ * este feed es "auditar el día" — sin fecha eso no tiene sentido, y el
+ * diseño pide el precio pagado como uno de los cuatro datos de esta fila.
+ * `unitCostCents` sigue siendo `null` para un consumo o cualquier movimiento
+ * sin precio registrado — eso NO se fuerza acá, se sigue mostrando sólo
+ * cuando viene.
  */
 export function MovementFeed({ token, enabled = true }: MovementFeedProps) {
   const query = useQuery({
@@ -106,6 +115,8 @@ function MovementFeedRow({ movement }: { movement: StockMovement }) {
           {formatStockQuantity(movement.quantity)}
         </span>
       </div>
+      {/* Finding 3 (ronda final): fecha del movimiento — sin esto, "auditar el día" (propósito declarado de este feed) no tenía forma de cumplirse. */}
+      <span className="text-[color:var(--color-text-secondary)]">{formatHistoryDate(movement.createdAt)}</span>
       {/* `orderNumber` es el entero legible del pedido — nunca el uuid (Task 6). */}
       {movement.orderNumber !== null && (
         <span className="text-[color:var(--color-text-secondary)]">Pedido #{movement.orderNumber}</span>
@@ -113,6 +124,10 @@ function MovementFeedRow({ movement }: { movement: StockMovement }) {
       {movement.reason && <span className="text-[color:var(--color-text-secondary)]">{movement.reason}</span>}
       {movement.createdByName && (
         <span className="text-[color:var(--color-text-muted)]">{movement.createdByName}</span>
+      )}
+      {/* Finding 3 (ronda final): precio pagado — el diseño lo pide como uno de los cuatro datos de esta fila, y antes se omitía pese al comentario que decía lo contrario. */}
+      {movement.unitCostCents !== null && (
+        <span className="text-[color:var(--color-text-muted)]">{formatMoneyFromCents(movement.unitCostCents)}</span>
       )}
     </li>
   );

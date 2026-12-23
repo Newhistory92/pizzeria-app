@@ -2,6 +2,7 @@
 
 import { useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { formatHistoryDate } from '../../lib/format/date';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import { fetchMovements, registerMovement, updateIngredient } from '../../lib/stock/api';
 import { formatStockQuantity } from '../../lib/stock/quantity';
@@ -298,6 +299,8 @@ function MovementRow({ movement }: { movement: StockMovement }) {
           {formatStockQuantity(movement.quantity)}
         </span>
       </div>
+      {/* Finding 3 (ronda final): fecha y hora del movimiento — antes este historial no mostraba ninguna. */}
+      <span className="text-[color:var(--color-text-secondary)]">{formatHistoryDate(movement.createdAt)}</span>
       {/* `orderNumber` es el entero legible del pedido — nunca el uuid (Task 6). */}
       {movement.orderNumber !== null && (
         <span className="text-[color:var(--color-text-secondary)]">Pedido #{movement.orderNumber}</span>

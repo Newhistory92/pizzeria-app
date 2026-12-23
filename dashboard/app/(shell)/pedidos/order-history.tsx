@@ -8,6 +8,7 @@ import { OrderActions } from '../../../components/orders/order-actions';
 import { OrderDetail } from '../../../components/orders/order-detail';
 import { AssignRiderDialog } from '../../../components/orders/assign-rider-dialog';
 import { formatMoneyFromCents } from '../../../lib/format/money';
+import { formatHistoryDate } from '../../../lib/format/date';
 import type { Role } from '../../../lib/auth/session';
 import type { OrderDto, OrderHistoryFilter, OrderStatus } from '../../../lib/orders/types';
 
@@ -26,21 +27,6 @@ const STATUS_OPTIONS: OrderStatus[] = [
   'cancelled',
   'expired',
 ];
-
-/**
- * Fecha y hora de un pedido para la columna "Fecha" del historial — a
- * diferencia de los campos `from`/`to` del filtro (Review Focus 5, nunca
- * recalculados), acá SÍ corresponde pasar por un `Date`: `createdAt` es un
- * instante real (ISO con hora, no un día comercial elegido a mano), y lo que
- * se quiere mostrar es la hora de pared local de ese instante.
- */
-function formatHistoryDate(createdAt: string): string {
-  const date = new Date(createdAt);
-  return `${date.toLocaleDateString('es-AR')} ${date.toLocaleTimeString('es-AR', {
-    hour: '2-digit',
-    minute: '2-digit',
-  })}`;
-}
 
 interface OrderHistoryProps {
   token: string;

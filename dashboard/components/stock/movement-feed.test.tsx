@@ -4,6 +4,8 @@ import { http, HttpResponse } from 'msw';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { MovementFeed } from './movement-feed';
+import { formatHistoryDate } from '../../lib/format/date';
+import { formatMoneyFromCents } from '../../lib/format/money';
 import type { StockMovement } from '../../lib/stock/types';
 
 // Mismo motivo que `ingredient-panel.test.tsx`: `apiFetch` necesita una base absoluta.
@@ -102,6 +104,49 @@ describe('MovementFeed', () => {
 
     await screen.findByText('se mojó en el depósito');
     expect(screen.getByText('Pedido #482')).toBeInTheDocument();
+  });
+
+  it('Finding 3 (ronda final): muestra fecha y precio pagado de cada movimiento', async () => {
+    mockMovements([
+      movimiento({
+        id: 'mov-precio',
+        ingredientId: 'ing-1',
+        ingredientName: 'Harina',
+        unitCostCents: 25000,
+        createdAt: '2026-12-22T10:00:00.000Z',
+      }),
+    ]);
+
+    renderFeed();
+
+    await screen.findByText('Harina');
+
+    // Mismo motivo que en `ingredient-panel.test.tsx`: el matcher de texto de
+    // Testing Library normaliza TODO espacio en blanco del DOM (incluido el
+    // nbsp de `toLocaleTimeString('es-AR')` entre "a." y "m.") a un espacio
+    // normal antes de comparar.
+    expect(
+      screen.getByText(formatHistoryDate('2026-12-22T10:00:00.000Z').replace(/\s+/g, ' ')),
+    ).toBeInTheDocument();
+    expect(screen.getByText(formatMoneyFromCents(25000))).toBeInTheDocument();
+  });
+
+  it('Finding 3 (ronda final): un consumo sin precio registrado no muestra ningún precio', async () => {
+    mockMovements([
+      movimiento({
+        id: 'mov-consumo-sin-precio',
+        ingredientId: 'ing-2',
+        ingredientName: 'Muzzarella',
+        type: 'consumption',
+        unitCostCents: null,
+        createdAt: '2026-12-22T10:00:00.000Z',
+      }),
+    ]);
+
+    renderFeed();
+
+    const item = await screen.findByText('Muzzarella');
+    expect(item.closest('li')).not.toHaveTextContent('$');
   });
 
   it('no dispara la request cuando enabled es false', async () => {

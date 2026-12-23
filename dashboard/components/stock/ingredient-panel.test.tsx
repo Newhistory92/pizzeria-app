@@ -4,6 +4,7 @@ import { http, HttpResponse } from 'msw';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { IngredientPanel } from './ingredient-panel';
+import { formatHistoryDate } from '../../lib/format/date';
 import type { StockIngredient, StockMovement } from '../../lib/stock/types';
 
 // Mismo motivo que `ingredient-table.test.tsx`/`use-stock.test.tsx`: `apiFetch`
@@ -94,6 +95,21 @@ describe('IngredientPanel', () => {
     // propio en el cliente.
     expect(items[0]).toHaveTextContent('compra reciente');
     expect(items[1]).toHaveTextContent('compra vieja');
+  });
+
+  it('Finding 3 (ronda final): cada fila del historial muestra la fecha del movimiento', async () => {
+    mockMovements([movimiento({ id: 'mov-fecha', createdAt: '2026-12-22T10:00:00.000Z' })]);
+
+    renderPanel();
+
+    const item = await screen.findByRole('listitem');
+    // `toHaveTextContent` normaliza TODO espacio en blanco del DOM (incluido
+    // el nbsp que `toLocaleTimeString('es-AR')` mete entre "a." y "m.") a un
+    // espacio normal — hay que normalizar el string esperado de la misma
+    // forma, o la comparación falla por un nbsp que el DOM nunca conserva.
+    expect(item).toHaveTextContent(
+      formatHistoryDate('2026-12-22T10:00:00.000Z').replace(/\s+/g, ' '),
+    );
   });
 
   it('un consumo muestra el número de pedido', async () => {
