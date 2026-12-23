@@ -481,4 +481,87 @@ describe('Archivado de insumos (e2e)', () => {
 
     expect(response.status).toBe(403);
   });
+
+  // --- Task 3: freno al reactivar un producto con insumos archivados ---
+
+  it('reactivar un producto cuya receta tiene un insumo archivado devuelve 409 y nombra los insumos', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica reactivar ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto reactivar ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const ingredientName = `Reactivar archivado ${suffix}`;
+    const ingredientId = await seedIngredient(ingredientName, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    await archiveIngredient(ingredientId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}/availability`)
+      .set(auth(adminToken))
+      .send({ active: true });
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toContain(ingredientName);
+  });
+
+  it('desactivar ese mismo producto sigue funcionando', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica desactivar archivado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto desactivar archivado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const ingredientId = await seedIngredient(
+      `Desactivar archivado ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, ingredientId, 0.1);
+    await archiveIngredient(ingredientId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}/availability`)
+      .set(auth(adminToken))
+      .send({ active: false });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: true });
+  });
+
+  it('reactivarlo después de restaurar el insumo funciona', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica reactivar restaurado ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto reactivar restaurado ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const ingredientId = await seedIngredient(
+      `Reactivar restaurado ${suffix}`,
+      'kg',
+    );
+    await seedProductIngredient(productId, ingredientId, 0.1);
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    await archiveIngredient(ingredientId);
+
+    const restore = await request(server)
+      .post(`/admin/ingredients/${ingredientId}/restore`)
+      .set(auth(adminToken));
+    expect(restore.status).toBe(200);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}/availability`)
+      .set(auth(adminToken))
+      .send({ active: true });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ ok: true });
+  });
 });

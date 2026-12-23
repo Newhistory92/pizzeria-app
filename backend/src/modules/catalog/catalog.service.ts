@@ -1432,6 +1432,10 @@ export class CatalogService {
       throw new NotFoundException(`Producto ${id} no encontrado`);
     }
 
+    if (input.active === true) {
+      await this.assertNoArchivedIngredientsInRecipe(id);
+    }
+
     if (input.ingredients !== undefined) {
       const activeSizeIds = await this.resolveActiveSizeIdsAfterPatch(
         id,
@@ -1509,6 +1513,9 @@ export class CatalogService {
    * el resto del catálogo.
    */
   async setProductAvailability(id: string, active: boolean): Promise<void> {
+    if (active) {
+      await this.assertNoArchivedIngredientsInRecipe(id);
+    }
     // IMPORTANTE: a diferencia de `INSERT ... RETURNING` (que devuelve las
     // filas directamente), el driver de Postgres de TypeORM envuelve el
     // resultado de `UPDATE`/`DELETE` en una tupla `[rows, rowCount]` cuando
@@ -1522,6 +1529,31 @@ export class CatalogService {
     );
     if (rows.length === 0) {
       throw new NotFoundException(`Producto ${id} no encontrado`);
+    }
+  }
+
+  /**
+   * Espejo de la guarda de `archiveIngredient`, desde el lado del producto:
+   * reactivar un producto no puede volver a consumir un insumo archivado
+   * sin que nadie lo decida. Llamar sólo cuando `active` pasa a `true`.
+   */
+  private async assertNoArchivedIngredientsInRecipe(
+    productId: string,
+  ): Promise<void> {
+    const archivedRows: Array<{ name: string }> = await this.dataSource.query(
+      `select distinct i.name
+       from product_ingredients pi
+       join ingredients i on i.id = pi.ingredient_id
+       where pi.product_id = $1
+         and i.deleted_at is not null
+       order by i.name asc`,
+      [productId],
+    );
+    if (archivedRows.length > 0) {
+      const ingredientNames = archivedRows.map((row) => row.name).join(', ');
+      throw new ConflictException(
+        `El producto ${productId} tiene insumos archivados en su receta: ${ingredientNames}`,
+      );
     }
   }
 
