@@ -1432,6 +1432,10 @@ export class CatalogService {
       throw new NotFoundException(`Producto ${id} no encontrado`);
     }
 
+    // La guarda mira las filas persistidas de la receta, no la `ingredients`
+    // entrante: un PATCH con `active: true` + una receta sin el insumo
+    // archivado igual devuelve 409. Es intencional: hay que quitar el insumo
+    // archivado en una request previa, antes de reactivar.
     if (input.active === true) {
       await this.assertNoArchivedIngredientsInRecipe(id);
     }

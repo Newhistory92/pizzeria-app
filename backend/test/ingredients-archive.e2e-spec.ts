@@ -564,4 +564,29 @@ describe('Archivado de insumos (e2e)', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ ok: true });
   });
+
+  it('PATCH del producto con active true y un insumo archivado en la receta devuelve 409 y nombra el insumo', async () => {
+    const suffix = Math.random().toString(36).slice(2, 10);
+    const sizeId = await seedSize(`Chica patch reactivar ${suffix}`);
+    const productId = await seedProductWithSize(
+      `Producto patch reactivar ${suffix}`,
+      sizeId,
+      500000,
+    );
+    const ingredientName = `Patch reactivar archivado ${suffix}`;
+    const ingredientId = await seedIngredient(ingredientName, 'kg');
+    await seedProductIngredient(productId, ingredientId, 0.1);
+    await dataSource.query(`update products set active = false where id = $1`, [
+      productId,
+    ]);
+    await archiveIngredient(ingredientId);
+
+    const response = await request(server)
+      .patch(`/admin/products/${productId}`)
+      .set(auth(adminToken))
+      .send({ active: true });
+
+    expect(response.status).toBe(409);
+    expect(response.body.message).toContain(ingredientName);
+  });
 });
