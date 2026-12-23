@@ -43,7 +43,16 @@ export interface StockMovement {
   id: string;
   ingredientId: string;
   ingredientName: string;
-  type: MovementType;
+  /**
+   * A diferencia de `MovementType` (los tres tipos que un movimiento MANUAL
+   * puede tener, el universo que acepta `registerMovement`), acá el backend
+   * (`DetailedMovementDto.type: StockMovementType`,
+   * `inventory.service.ts`) también puede mandar `'consumption'` — un
+   * movimiento automático que escribe `applyConsumption` al aceptar un
+   * pedido, nunca este dashboard. Task 8 (panel del insumo) necesita poder
+   * tipar esas filas sin un cast.
+   */
+  type: MovementType | 'consumption';
   quantity: string;
   reason: string | null;
   /** El entero legible de `orders.order_number`, nunca el uuid. `null` si no es un consumo. */

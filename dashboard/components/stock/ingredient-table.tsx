@@ -2,6 +2,7 @@
 
 import type { KeyboardEvent } from 'react';
 import { formatMoneyFromCents } from '../../lib/format/money';
+import { formatStockQuantity } from '../../lib/stock/quantity';
 import type { StockIngredient } from '../../lib/stock/types';
 
 interface IngredientTableProps {
@@ -51,30 +52,6 @@ function isStaleCost(ingredient: StockIngredient): boolean {
     ingredient.lastPurchaseCostCents !== null &&
     ingredient.lastPurchaseCostCents !== ingredient.costPerUnitCents
   );
-}
-
-/**
- * `stockQuantity`/`minStock` llegan como string `numeric(10,3)` de Postgres
- * (punto decimal, p. ej. "12.500"), nunca con el formato es-AR que se
- * muestra en pantalla. Igual que `formatThousandthsForInput`
- * (`lib/products/quantity.ts`), separa entero y milésimas como strings y
- * compone el resultado con enteros — nunca `parseFloat`. A diferencia de
- * esa función, acá la entrada YA es un string decimal (no milésimas
- * enteras) y puede venir negativa (existencia negativa).
- */
-function formatStockQuantity(raw: string): string {
-  const negative = raw.startsWith('-');
-  const unsigned = negative ? raw.slice(1) : raw;
-  const [enteros, milesimas = ''] = unsigned.split('.');
-
-  const enterosFormateados = new Intl.NumberFormat('es-AR').format(Number(enteros));
-  const sign = negative ? '-' : '';
-
-  const milesimasSinCerosFinales = milesimas.replace(/0+$/, '');
-  if (milesimasSinCerosFinales === '') {
-    return `${sign}${enterosFormateados}`;
-  }
-  return `${sign}${enterosFormateados},${milesimasSinCerosFinales}`;
 }
 
 const SELECTED_ROW_CLASS = 'ring-2 ring-inset ring-[color:var(--color-accent)]';
