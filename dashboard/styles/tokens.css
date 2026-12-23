@@ -43,8 +43,11 @@
   --color-success-soft: #4fcb8d24;
   --color-danger: #e2776b;
   --color-danger-soft: #e2776b24;
-  --color-warning: #e3b55a;
-  --color-warning-soft: #e3b55a24;
+  /* Oliva claro — el único de los diez valores de Global Constraints que no
+     entra en el degradado ambiente (ese usa el oliva base) ni en texto/
+     acento; caution/warning es el rol semántico donde más natural cae. */
+  --color-warning: #a8ad65;
+  --color-warning-soft: #a8ad6524;
   --color-info: #6fa8cc;
   --color-info-soft: #6fa8cc24;
 
