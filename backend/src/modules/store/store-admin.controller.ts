@@ -41,6 +41,14 @@ interface AdminBusinessHoursDto {
   closeTime: string;
 }
 
+/** Forma de una fila cruda de `business_hours` tal como la devuelve la SQL. */
+interface BusinessHoursRow {
+  id: string;
+  day_of_week: number;
+  open_time: string;
+  close_time: string;
+}
+
 /** Acepta "HH:MM" o "HH:MM:SS", igual que la columna `time` de Postgres. */
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 
@@ -107,6 +115,22 @@ export class StoreAdminController {
     return (await this.storeSettingsRepo.findOneBy({
       id: STORE_SETTINGS_ID,
     })) as StoreSettings;
+  }
+
+  /** Lee el set de horarios vigente, ordenado por día. */
+  @Get('business-hours')
+  async getBusinessHours(): Promise<AdminBusinessHoursDto[]> {
+    const rows: BusinessHoursRow[] = await this.dataSource.query(
+      `select id, day_of_week, open_time, close_time
+       from business_hours
+       order by day_of_week asc`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      dayOfWeek: row.day_of_week,
+      openTime: row.open_time,
+      closeTime: row.close_time,
+    }));
   }
 
   /**
