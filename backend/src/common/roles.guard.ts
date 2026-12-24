@@ -29,15 +29,16 @@ export interface AuthenticatedRequest extends FastifyRequest {
  * Guard de autenticación + autorización por rol.
  *
  * 1. Valida el JWT del header `Authorization: Bearer <token>`.
- * 2. Si el handler tiene `@Roles(...)`, exige que el rol del token esté en
- *    esa lista.
- * 3. Punto central de Task 4: si el rol del token NO es `customer`, vuelve a
+ * 2. Punto central de Task 4: si el rol del token NO es `customer`, vuelve a
  *    consultar `staff_allowed_emails` (vía `StaffWhitelistService`, nunca
  *    cacheado) en cada request, y rechaza con 403 si la fila ya no está
  *    activa. Así un empleado dado de baja pierde el acceso en el acto, en
  *    vez de seguir entrando hasta que su JWT venza (hasta 12hs). A un
  *    `customer` nunca se le hace esta consulta extra: su acceso no depende
  *    de la lista blanca.
+ * 3. Si el handler tiene `@Roles(...)`, exige que el rol VIGENTE (el de la
+ *    lista blanca para personal, el del token para `customer`) esté en esa
+ *    lista. Ese mismo rol es el que queda en `request.user.role`.
  */
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -57,18 +58,25 @@ export class RolesGuard implements CanActivate {
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
     const payload = this.verifyToken(request);
 
-    if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(payload.role)) {
-      throw new ForbiddenException('No tenés permiso para acceder a este recurso');
-    }
-
+    // `payload.role` es el rol que la persona tenía AL LOGUEARSE: queda
+    // congelado en el JWT hasta que vence (hasta 12hs para personal). No
+    // alcanza para decidir permisos, porque un admin bajado a `staff`
+    // seguiría siendo admin todo ese tiempo. Para personal manda la lista
+    // blanca; un `customer` no tiene fila ahí, así que vale el del token.
+    let role = payload.role;
     if (payload.role !== UserRole.CUSTOMER) {
       const currentRole = await this.staffWhitelist.resolveRole(payload.email);
       if (currentRole === null) {
         throw new ForbiddenException('El acceso de personal fue revocado');
       }
+      role = currentRole;
     }
 
-    request.user = payload;
+    if (requiredRoles && requiredRoles.length > 0 && !requiredRoles.includes(role)) {
+      throw new ForbiddenException('No tenés permiso para acceder a este recurso');
+    }
+
+    request.user = { ...payload, role };
     return true;
   }
 

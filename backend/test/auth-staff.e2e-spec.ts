@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { NotFoundException } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   FastifyAdapter,
@@ -11,6 +12,8 @@ import { dataSource } from '../src/database/data-source';
 import { loadEnv } from '../src/config/env';
 import { GOOGLE_OAUTH_CLIENT } from '../src/modules/auth/auth.service';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
+import { StaffWhitelistService } from '../src/modules/auth/staff-whitelist.service';
+import { OrdersService } from '../src/modules/orders/orders.service';
 
 /** Forma mínima de lo que `OAuth2Client.verifyIdToken` resuelve en producción. */
 interface FakeGooglePayload {
@@ -259,5 +262,86 @@ describe('Lista blanca de personal y guard de roles (e2e)', () => {
       .set(auth(adminToken))
       .send({ role: 'pizzero' });
     expect(resInvalidRole.status).toBe(400);
+  });
+
+  it('bajar de rol corta el acceso de admin en el request siguiente', async () => {
+    await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'admin', active: true });
+    const token = signToken(UserRole.ADMIN, 'caja@pizzeria.com');
+    await request(server).get('/admin/store-settings').set(auth(token)).expect(200);
+
+    await request(server)
+      .patch('/admin/staff-emails/caja@pizzeria.com')
+      .set(auth(adminToken))
+      .send({ role: 'staff' })
+      .expect(200);
+
+    const res = await request(server).get('/admin/store-settings').set(auth(token));
+    expect(res.status).toBe(403);
+  });
+
+  it('subir de rol habilita sin volver a loguearse', async () => {
+    await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'staff', active: true });
+    const token = signToken(UserRole.STAFF, 'caja@pizzeria.com');
+    await request(server).get('/admin/store-settings').set(auth(token)).expect(403);
+
+    await request(server)
+      .patch('/admin/staff-emails/caja@pizzeria.com')
+      .set(auth(adminToken))
+      .send({ role: 'admin' })
+      .expect(200);
+
+    const res = await request(server).get('/admin/store-settings').set(auth(token));
+    expect(res.status).toBe(200);
+  });
+
+  it('un cliente con token vigente no consulta la lista blanca al chequear el rol', async () => {
+    // La fila `admin` activa es a propósito: si el guard resolviera el rol
+    // vigente también para un token `customer`, este pedido pasaría.
+    await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'admin', active: true });
+    const token = signToken(UserRole.CUSTOMER, 'caja@pizzeria.com');
+    const resolveRole = jest.spyOn(app.get(StaffWhitelistService), 'resolveRole');
+
+    try {
+      const res = await request(server).get('/admin/store-settings').set(auth(token));
+      expect(res.status).toBe(403);
+      expect(resolveRole).not.toHaveBeenCalled();
+    } finally {
+      resolveRole.mockRestore();
+    }
+  });
+
+  it('la revocación tiene prioridad sobre la falta de permiso por rol', async () => {
+    await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'staff', active: false });
+    const token = signToken(UserRole.STAFF, 'caja@pizzeria.com');
+
+    const res = await request(server).get('/admin/store-settings').set(auth(token));
+    expect(res.status).toBe(403);
+    expect(res.body.message).toBe('El acceso de personal fue revocado');
+  });
+
+  it('`request.user.role` lleva el rol vigente a los handlers, no el del token', async () => {
+    // `GET /orders/:id` no tiene `@Roles(...)`: la regla de acceso la decide
+    // `findByIdFor` leyendo `request.user.role`, así que lo que se mira es
+    // con qué `requester` lo llama el controller.
+    await seedStaffEmail({ email: 'caja@pizzeria.com', role: 'rider', active: true });
+    const token = signToken(UserRole.STAFF, 'caja@pizzeria.com');
+    const findByIdFor = jest
+      .spyOn(app.get(OrdersService), 'findByIdFor')
+      .mockRejectedValue(new NotFoundException());
+
+    try {
+      const orderId = '00000000-0000-4000-8000-000000000000';
+      await request(server).get(`/orders/${orderId}`).set(auth(token)).expect(404);
+      expect(findByIdFor).toHaveBeenCalledWith(
+        orderId,
+        expect.objectContaining({
+          sub: 'test-admin-staff-abm',
+          email: 'caja@pizzeria.com',
+          role: UserRole.RIDER,
+        }),
+      );
+    } finally {
+      findByIdFor.mockRestore();
+    }
   });
 });
