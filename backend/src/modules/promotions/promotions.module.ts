@@ -3,6 +3,7 @@ import { AuthModule } from '../auth/auth.module';
 import { FinanceModule } from '../finance/finance.module';
 import { DiscountEvaluatorService } from './discount-evaluator.service';
 import { LoyaltyService } from './loyalty.service';
+import { MarketingAdminController } from './marketing-admin.controller';
 import { MarketingSummaryService } from './marketing-summary.service';
 import { OrderDiscountsService } from './order-discounts.service';
 import { PromotionsAdminController } from './promotions-admin.controller';
@@ -52,6 +53,7 @@ import { QuoteTokenService } from './quote-token.service';
     PromotionsController,
     ActivePromotionsController,
     PromotionsAdminController,
+    MarketingAdminController,
   ],
   providers: [
     DiscountEvaluatorService,
