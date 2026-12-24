@@ -620,12 +620,35 @@ y **no** es prerrequisito de esta pantalla.
 ```
 cd backend && npx jest --maxWorkers=1
 ```
-**61/61 suites verdes, 650/650 tests verdes.** Un `console.error` de
-`test/payments-webhook.e2e-spec.ts` en el log ("Mercado Pago respondió 500
-en /v1/payments/mp-pay-falla") es parte del propio test, que simula esa
-falla a propósito — la suite completa, incluido ese archivo, pasó
-(`PASS test/payments-webhook.e2e-spec.ts`). Sin reintentos: verde a la
-primera.
+**Corrida propia de esta sesión: 61/61 suites verdes, 650/650 tests
+verdes.** Un `console.error` de `test/payments-webhook.e2e-spec.ts` en el
+log ("Mercado Pago respondió 500 en /v1/payments/mp-pay-falla") es parte
+del propio test, que simula esa falla a propósito — la suite completa,
+incluido ese archivo, pasó (`PASS test/payments-webhook.e2e-spec.ts`).
+
+**Corrección post-commit, verificada por el controlador y confirmada acá
+mismo:** dos corridas independientes de la suite completa hechas por el
+controlador después de este commit dieron **648/650** las dos veces, con
+los mismos 2 tests fallando siempre en `test/stock-consumption.e2e-spec.ts`
+("el consumo congela el costo del insumo al aceptar el pedido" y "cambiar
+el costo del insumo no mueve el costo ya congelado" — ambos esperan
+`unit_cost_cents = 1200` y reciben `0`). Se reprodujo acá: corriendo los
+cuatro specs del módulo de inventario juntos
+(`inventory-admin-screen`, `migrations-stock`, `stock-consumption`,
+`stock-movements`), fallan esos mismos 2 tests; corriendo
+`stock-consumption.e2e-spec.ts` solo, **a veces pasa 21/21 y a veces falla
+con esos mismos 2 tests** (reproducido una vez cada caso en esta sesión) —
+es decir, **flaky de verdad**, no una contaminación 100% determinística
+entre archivos. En cualquiera de los dos escenarios, los otros tres specs
+de inventario (`inventory-admin-screen`, `migrations-stock`,
+`stock-movements`) pasan siempre, y ningún archivo de `store`, `business-
+hours`, `zones` ni `staff` (los módulos que toca este plan) participa en la
+corrida que falla. **Preexistente y fuera de alcance de este plan, no se
+arregla acá** — mismo criterio que el resto de fallas ajenas anotadas
+durante esta ejecución (p. ej. el aviso de `app/layout.tsx` de tareas
+anteriores): el número real a registrar para este plan es **648-650/650**,
+según la corrida, nunca una regresión de horarios/zonas/personal/estado del
+local.
 
 ```
 cd dashboard && npx vitest run
