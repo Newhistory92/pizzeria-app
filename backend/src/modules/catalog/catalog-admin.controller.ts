@@ -24,6 +24,7 @@ import { UserRole } from '../auth/entities/user.entity';
 import {
   AdminCategoryDto,
   AdminCrustDto,
+  AdminCrustWithPricesDto,
   AdminIngredientDto,
   AdminIngredientOptionDto,
   AdminModifierGroupDto,
@@ -299,6 +300,11 @@ export class CatalogAdminController {
   }
 
   // --- Crusts ------------------------------------------------------------
+
+  @Get('crusts')
+  listCrusts(): Promise<AdminCrustWithPricesDto[]> {
+    return this.catalogService.listCrustsWithPrices();
+  }
 
   @Post('crusts')
   createCrust(@Body() body: CreateCrustInput): Promise<AdminCrustDto> {
