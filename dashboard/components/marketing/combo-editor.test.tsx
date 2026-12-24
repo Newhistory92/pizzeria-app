@@ -45,6 +45,9 @@ const SIZES = [
   { id: 'size-2', name: 'Grande', sortOrder: 2 },
 ];
 
+// `crust-3` sólo tiene precio para `size-1` — a propósito, para poder
+// probar un ítem sin precio para su combinación sin tocar `crust-1`/
+// `crust-2` (que otros tests ya usan con las dos tallas con precio).
 const CRUSTS = [
   {
     id: 'crust-1',
@@ -61,6 +64,11 @@ const CRUSTS = [
       { sizeId: 'size-1', extraPriceCents: 50 },
       { sizeId: 'size-2', extraPriceCents: 350 },
     ],
+  },
+  {
+    id: 'crust-3',
+    name: 'Sin gluten',
+    prices: [{ sizeId: 'size-1', extraPriceCents: 100 }],
   },
 ];
 
@@ -210,5 +218,103 @@ describe('ComboEditor', () => {
         { productId: 'prod-2', sizeId: 'size-2', crustId: 'crust-2', quantity: 5 },
       ],
     });
+  });
+
+  // Revisión (Important 1): `CreateComboInput` no tiene campo `active` —
+  // `CatalogAdminController.createCombo` siempre crea el combo activo. Un
+  // checkbox editable en alta sería mentira (destildarlo no evitaría que
+  // naciera activo), así que en alta no se ofrece ningún control de
+  // "Activo", sólo una nota.
+  it('en alta no ofrece desactivar el combo: siempre se crea activo', () => {
+    renderEditor();
+
+    expect(screen.queryByLabelText('Activo')).not.toBeInTheDocument();
+    expect(screen.getByText('Los combos nuevos se crean activos.')).toBeInTheDocument();
+  });
+
+  // Revisión (Important 2): cada "+ agregar ítem" arranca con el mismo
+  // primer producto/tamaño/masa por defecto — si dos filas quedan con la
+  // MISMA tupla completa sin tocar nada, el `INSERT` choca contra el índice
+  // único de la base (`UQ_combo_items_combo_product_size_crust`) y sale
+  // como un 500 crudo. El formulario tiene que rechazarlo antes.
+  it('no deja guardar dos ítems con el mismo producto, tamaño y masa', async () => {
+    let postCalled = false;
+    server.use(
+      http.post('*/admin/combos', async () => {
+        postCalled = true;
+        return HttpResponse.json(combo());
+      }),
+    );
+
+    const { onClose } = renderEditor();
+    await waitForCatalogReady();
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Combo Repetido' } });
+    fireEvent.change(screen.getByLabelText('Precio'), { target: { value: '200' } });
+
+    const addButton = screen.getByRole('button', { name: '+ agregar ítem' });
+    fireEvent.click(addButton);
+    fireEvent.click(addButton);
+    // Las dos filas quedan con exactamente la misma tupla por defecto — a
+    // propósito, nunca se tocan.
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(
+      await screen.findByText('No podés repetir el mismo producto, tamaño y masa en dos ítems.'),
+    ).toBeInTheDocument();
+    expect(postCalled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // Requisito del spec que había quedado sin hacer: `GET /admin/crusts`
+  // existe justamente para que los formularios de premio Y de combo puedan
+  // pre-validar el par (masa, tamaño) de cada ítem antes de mandar — mismo
+  // criterio que `RewardEditor`, pero por ítem.
+  it('no deja guardar un ítem sin precio para su combinación de masa y tamaño', async () => {
+    let postCalled = false;
+    server.use(
+      http.post('*/admin/combos', async () => {
+        postCalled = true;
+        return HttpResponse.json(combo());
+      }),
+    );
+
+    const { onClose } = renderEditor();
+    await waitForCatalogReady();
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Combo Sin Precio' } });
+    fireEvent.change(screen.getByLabelText('Precio'), { target: { value: '200' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '+ agregar ítem' }));
+    // `crust-3` sólo tiene precio para `size-1` — elegir "Grande" (`size-2`)
+    // con esa masa alcanza para que el ítem quede sin precio.
+    fireEvent.change(screen.getByLabelText('Tamaño ítem 1'), { target: { value: 'size-2' } });
+    fireEvent.change(screen.getByLabelText('Masa ítem 1'), { target: { value: 'crust-3' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(
+      await screen.findByText('Hay un ítem sin precio para esa combinación de masa y tamaño.'),
+    ).toBeInTheDocument();
+    expect(postCalled).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  // Revisión (Important 4): `fetchProducts` no trae productos borrados
+  // lógicamente — si el id guardado en un ítem no tiene ningún `<option>`
+  // real que lo matchee, el `<select>` no puede caer solo al primer
+  // producto del catálogo como si ESE fuera el guardado.
+  it('si el producto guardado ya no está en el catálogo, no lo reemplaza por otro en silencio', async () => {
+    const comboWithDeletedProduct = combo({
+      items: [{ productId: 'prod-borrado', sizeId: 'size-1', crustId: 'crust-1', quantity: 1 }],
+    });
+
+    renderEditor({ combo: comboWithDeletedProduct });
+    await waitForCatalogReady();
+
+    const select = screen.getByLabelText('Producto ítem 1') as HTMLSelectElement;
+    expect(select.value).toBe('prod-borrado');
+    expect(screen.getByText('Producto no disponible')).toBeInTheDocument();
   });
 });

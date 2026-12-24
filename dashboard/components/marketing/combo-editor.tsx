@@ -103,6 +103,64 @@ function itemsPayloadFromRows(rows: ComboItemRowState[]): ComboItemPayload[] {
 }
 
 /**
+ * Revisión (Important 2): cada "+ agregar ítem" arranca con el mismo primer
+ * producto/tamaño/masa por defecto — si dos filas quedan con la MISMA
+ * tupla completa (producto, tamaño, masa) sin tocar nada más que la
+ * cantidad, el `INSERT` choca contra el índice único
+ * `UQ_combo_items_combo_product_size_crust` (`1796700000000-marketing.ts`)
+ * y ni `createCombo` ni `updateCombo` lo atrapan antes — sale como un 500
+ * crudo. Esto se chequea por tupla completa, nunca por `productId` solo: el
+ * mismo producto dos veces con una masa DISTINTA sigue siendo válido (ver
+ * el test "permite el mismo producto dos veces en masas distintas").
+ */
+function hasDuplicateItemTuple(items: ComboItemPayload[]): boolean {
+  const tupleKeys = items.map((item) => `${item.productId}::${item.sizeId}::${item.crustId}`);
+  return new Set(tupleKeys).size !== tupleKeys.length;
+}
+
+/**
+ * Revisión (requisito del spec que había quedado sin hacer): el diseño pide
+ * `GET /admin/crusts` justamente para que los formularios de premio Y de
+ * combo puedan pre-validar el par (masa, tamaño) — `RewardEditor` ya lo
+ * hacía, acá faltaba el equivalente por ítem. Mismo criterio que ahí: ¿la
+ * masa elegida tiene, en `prices`, una entrada para el tamaño elegido?
+ */
+function itemHasMissingPrice(item: ComboItemPayload, crusts: ReadonlyArray<{ id: string; prices: ReadonlyArray<{ sizeId: string }> }>): boolean {
+  const crust = crusts.find((candidate) => candidate.id === item.crustId);
+  return !(crust && crust.prices.some((price) => price.sizeId === item.sizeId));
+}
+
+/**
+ * Revisión (Important 4): `fetchProducts`/`fetchSizes`/`fetchCrusts` no
+ * traen lo que ya no existe (p. ej. un producto borrado lógicamente) — si
+ * el id guardado en un ítem no tiene ningún `<option>` que lo matchee, el
+ * navegador cae solo al primer `<option>` real del `<select>`, mostrando
+ * (y, si se guarda sin tocar ese campo, MANDANDO) un valor distinto del que
+ * de verdad está guardado, sin que el admin pueda notarlo. Esta opción
+ * explícita y deshabilitada evita esa sustitución silenciosa: el `<select>`
+ * sigue mostrando el id guardado, con una etiqueta que deja clara su
+ * situación, en vez de mentir con una opción real cualquiera. Sólo se
+ * ofrece una vez que el catálogo terminó de cargar (`ready`) — mientras
+ * sigue en vuelo, `options` todavía está vacío por estar cargando, no por
+ * faltar de verdad.
+ */
+function unavailableOption(
+  ready: boolean,
+  selectedId: string,
+  options: ReadonlyArray<{ id: string }>,
+  label: string,
+) {
+  if (!ready || selectedId === '' || options.some((option) => option.id === selectedId)) {
+    return null;
+  }
+  return (
+    <option value={selectedId} disabled>
+      {label}
+    </option>
+  );
+}
+
+/**
  * Snapshot comparable de un combo — mismas claves y mismo orden tanto si
  * viene de `AdminComboDto` (línea de base, armada una sola vez al cargar)
  * como si viene del form actual (recalculada en cada render). Es el insumo
@@ -280,6 +338,12 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
     const hasIncompleteSelection = itemsPayload.some(
       (item) => item.productId === '' || item.sizeId === '' || item.crustId === '',
     );
+    const hasDuplicateTuple = hasDuplicateItemTuple(itemsPayload);
+    // La validación de precio por ítem necesita el catálogo de masas
+    // realmente cargado — mientras `crusts` sigue vacío por estar en vuelo
+    // (no porque falte de verdad), este chequeo se salta en vez de bloquear
+    // con un falso positivo.
+    const hasMissingPrice = catalogReady && itemsPayload.some((item) => itemHasMissingPrice(item, crusts));
     const hasInvalidQuantity = itemsPayload.some((item) => item.quantity === null);
 
     let itemsErrorMessage: string | null = null;
@@ -287,6 +351,10 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
       itemsErrorMessage = 'Agregá al menos un ítem.';
     } else if (hasIncompleteSelection) {
       itemsErrorMessage = 'Completá producto, tamaño y masa de cada ítem.';
+    } else if (hasDuplicateTuple) {
+      itemsErrorMessage = 'No podés repetir el mismo producto, tamaño y masa en dos ítems.';
+    } else if (hasMissingPrice) {
+      itemsErrorMessage = 'Hay un ítem sin precio para esa combinación de masa y tamaño.';
     } else if (hasInvalidQuantity) {
       itemsErrorMessage = 'La cantidad de cada ítem tiene que ser un entero mayor a cero.';
     }
@@ -409,6 +477,7 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
                       <option value="" disabled>
                         Elegir producto
                       </option>
+                      {unavailableOption(catalogReady, row.productId, products, 'Producto no disponible')}
                       {products.map((product) => (
                         <option key={product.id} value={product.id}>
                           {product.name}
@@ -425,6 +494,7 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
                       <option value="" disabled>
                         Elegir tamaño
                       </option>
+                      {unavailableOption(catalogReady, row.sizeId, sizes, 'Tamaño no disponible')}
                       {sizes.map((size) => (
                         <option key={size.id} value={size.id}>
                           {size.name}
@@ -441,6 +511,7 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
                       <option value="" disabled>
                         Elegir masa
                       </option>
+                      {unavailableOption(catalogReady, row.crustId, crusts, 'Masa no disponible')}
                       {crusts.map((crust) => (
                         <option key={crust.id} value={crust.id}>
                           {crust.name}
@@ -485,16 +556,29 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
               )}
             </fieldset>
 
-            <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
-              <input
-                type="checkbox"
-                aria-label="Activo"
-                checked={form.active}
-                disabled={isBusy}
-                onChange={(event) => setForm((prev) => ({ ...prev, active: event.target.checked }))}
-              />
-              Activo
-            </label>
+            {isEdit ? (
+              <label className="flex items-center gap-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+                <input
+                  type="checkbox"
+                  aria-label="Activo"
+                  checked={form.active}
+                  disabled={isBusy}
+                  onChange={(event) => setForm((prev) => ({ ...prev, active: event.target.checked }))}
+                />
+                Activo
+              </label>
+            ) : (
+              // Revisión (Important 1): `CreateComboInput` no tiene campo
+              // `active` — `CatalogAdminController.createCombo` siempre crea
+              // el combo activo, sin importar qué mande este formulario. Un
+              // checkbox editable acá sería mentira: destildarlo no evitaría
+              // que el combo nazca activo. En alta no se ofrece ningún
+              // control, sólo esta nota; el checkbox real recién aparece al
+              // editar, que es cuando `active` sí viaja en el `PATCH`.
+              <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+                Los combos nuevos se crean activos.
+              </p>
+            )}
 
             {isUnchanged && (
               <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">

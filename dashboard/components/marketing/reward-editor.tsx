@@ -81,6 +81,30 @@ function parseRequiredPositiveInt(text: string): number | null {
 }
 
 /**
+ * Revisión (Important 4, mismo motivo que en `ComboEditor` — ver su
+ * comentario): `fetchProducts`/`fetchSizes`/`fetchCrusts` no traen lo que ya
+ * no existe (p. ej. un producto borrado lógicamente). Si el id guardado del
+ * premio no tiene ningún `<option>` que lo matchee, el navegador cae solo al
+ * primer `<option>` real — este fallback explícito evita esa sustitución
+ * silenciosa.
+ */
+function unavailableOption(
+  ready: boolean,
+  selectedId: string,
+  options: ReadonlyArray<{ id: string }>,
+  label: string,
+) {
+  if (!ready || selectedId === '' || options.some((option) => option.id === selectedId)) {
+    return null;
+  }
+  return (
+    <option value={selectedId} disabled>
+      {label}
+    </option>
+  );
+}
+
+/**
  * Modal de alta/edición de un premio de fidelidad: nombre, descripción,
  * sellos requeridos, producto/tamaño/masa canjeables y activo.
  *
@@ -101,6 +125,21 @@ function parseRequiredPositiveInt(text: string): number | null {
  * viajan al dashboard, así que si vuelven del backend se muestran TAL CUAL
  * vienen (`saveError`, igual que el resto de los editores de este dominio),
  * nunca parafraseados ni reescritos.
+ *
+ * Revisión (Important 3): `updateReward` corre `assertRewardPriceable` cada
+ * vez que CUALQUIERA de `productId`/`sizeId`/`crustId` está presente en el
+ * body (`tripleTouched` en `promotions-admin.controller.ts`) — manda SIEMPRE
+ * los tres, como se hacía antes de esta revisión, significaba que ni
+ * siquiera destildar "Activo" o renombrar el premio se podía guardar si el
+ * producto dejó de ser canjeable después de creado (se pausó, se borró, o
+ * ganó un grupo de modificadores obligatorio) — justo el caso en que más
+ * hace falta poder apagarlo. `productTouched`/`sizeTouched`/`crustTouched`
+ * (mismo patrón que `validFromTouched`/`validToTouched` de `CouponEditor`)
+ * rastrean si el usuario tocó alguno de los tres selects EN ESTA sesión de
+ * edición; la tripleta (y su pre-validación local de precio) sólo viaja si
+ * alguno de los tres cambió. En alta no hace falta rastrear nada: los tres
+ * son siempre obligatorios ahí, así que `tripleTouched` es simplemente
+ * `true`.
  */
 export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
   const mutations = useRewardMutations(token);
@@ -137,6 +176,13 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const [pairError, setPairError] = useState<string | null>(null);
 
+  // Ver el comentario grande de la función (revisión Important 3): sólo
+  // importan en edición — en alta la tripleta es siempre obligatoria, sin
+  // importar estos flags.
+  const [productTouched, setProductTouched] = useState(false);
+  const [sizeTouched, setSizeTouched] = useState(false);
+  const [crustTouched, setCrustTouched] = useState(false);
+
   // Patrón "ajustar estado durante el render" (mismo que `PromotionEditor`):
   // al pasar de alta a edición (u otro premio) el form se reinicia una sola
   // vez.
@@ -148,6 +194,9 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
     setStampsError(null);
     setSelectionError(null);
     setPairError(null);
+    setProductTouched(false);
+    setSizeTouched(false);
+    setCrustTouched(false);
   }
 
   // Segundo ajuste de estado durante el render: en ALTA, apenas el catálogo
@@ -193,14 +242,23 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
     const stampsInvalid = stampsRequired === null;
     setStampsError(stampsInvalid ? 'Los sellos requeridos tienen que ser un entero mayor a cero.' : null);
 
-    const selectionInvalid = form.productId === '' || form.sizeId === '' || form.crustId === '';
+    // Ver el comentario grande de la función (revisión Important 3): en
+    // alta la tripleta siempre es obligatoria; en edición, sólo si el
+    // usuario tocó alguno de los tres selects en esta sesión — si no tocó
+    // ninguno, ni se valida ni se manda, igual que `updateReward` no la
+    // re-valida cuando el `PATCH` no la toca.
+    const tripleTouched = reward === null || productTouched || sizeTouched || crustTouched;
+
+    const selectionInvalid =
+      tripleTouched && (form.productId === '' || form.sizeId === '' || form.crustId === '');
     setSelectionError(selectionInvalid ? 'Elegí producto, tamaño y masa.' : null);
 
     // Pre-validación local del par (masa, tamaño) contra los precios reales
     // de `GET /admin/crusts` — ver el comentario grande de la función sobre
-    // por qué esto es lo único que se puede chequear acá.
+    // por qué esto es lo único que se puede chequear acá, y por qué sólo
+    // corre cuando la tripleta está tocada.
     let pairInvalid = false;
-    if (!selectionInvalid) {
+    if (tripleTouched && !selectionInvalid) {
       const crust = crusts.find((candidate) => candidate.id === form.crustId);
       const hasPrice = crust ? crust.prices.some((price) => price.sizeId === form.sizeId) : false;
       pairInvalid = !hasPrice;
@@ -227,10 +285,14 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
         name: trimmedName,
         stampsRequired: stampsRequired as number,
         description: trimmedDescription,
-        productId: form.productId,
-        sizeId: form.sizeId,
-        crustId: form.crustId,
         active: form.active,
+        // La tripleta viaja completa (nunca sólo el campo tocado: el
+        // backend no soporta un diff parcial de "cuál de los tres cambió",
+        // sólo "¿está presente o no?") pero SÓLO si `tripleTouched` — si no,
+        // la clave se omite por completo, para no disparar
+        // `assertRewardPriceable` de nuevo sobre un premio cuyo
+        // producto/tamaño/masa el usuario ni tocó.
+        ...(tripleTouched ? { productId: form.productId, sizeId: form.sizeId, crustId: form.crustId } : {}),
       };
       mutations.update(reward.id, input);
     }
@@ -332,12 +394,16 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
                 aria-label="Producto"
                 value={form.productId}
                 disabled={isBusy}
-                onChange={(event) => setForm((prev) => ({ ...prev, productId: event.target.value }))}
+                onChange={(event) => {
+                  setForm((prev) => ({ ...prev, productId: event.target.value }));
+                  setProductTouched(true);
+                }}
                 className={TEXT_INPUT}
               >
                 <option value="" disabled>
                   Elegir producto
                 </option>
+                {unavailableOption(catalogReady, form.productId, products, 'Producto no disponible')}
                 {products.map((product) => (
                   <option key={product.id} value={product.id}>
                     {product.name}
@@ -355,12 +421,16 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
                   aria-label="Tamaño"
                   value={form.sizeId}
                   disabled={isBusy}
-                  onChange={(event) => setForm((prev) => ({ ...prev, sizeId: event.target.value }))}
+                  onChange={(event) => {
+                    setForm((prev) => ({ ...prev, sizeId: event.target.value }));
+                    setSizeTouched(true);
+                  }}
                   className={TEXT_INPUT}
                 >
                   <option value="" disabled>
                     Elegir tamaño
                   </option>
+                  {unavailableOption(catalogReady, form.sizeId, sizes, 'Tamaño no disponible')}
                   {sizes.map((size) => (
                     <option key={size.id} value={size.id}>
                       {size.name}
@@ -376,12 +446,16 @@ export function RewardEditor({ token, reward, onClose }: RewardEditorProps) {
                   aria-label="Masa"
                   value={form.crustId}
                   disabled={isBusy}
-                  onChange={(event) => setForm((prev) => ({ ...prev, crustId: event.target.value }))}
+                  onChange={(event) => {
+                    setForm((prev) => ({ ...prev, crustId: event.target.value }));
+                    setCrustTouched(true);
+                  }}
                   className={TEXT_INPUT}
                 >
                   <option value="" disabled>
                     Elegir masa
                   </option>
+                  {unavailableOption(catalogReady, form.crustId, crusts, 'Masa no disponible')}
                   {crusts.map((crust) => (
                     <option key={crust.id} value={crust.id}>
                       {crust.name}

@@ -147,4 +147,50 @@ describe('RewardEditor', () => {
     expect(alert).toHaveAttribute('role', 'alert');
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  // Revisión (Important 3): `updateReward` corre `assertRewardPriceable`
+  // cada vez que CUALQUIERA de productId/sizeId/crustId está presente en el
+  // body — si el formulario los mandara siempre, ni destildar "Activo" se
+  // podría guardar una vez que el producto dejó de ser canjeable (se pausó,
+  // se borró, ganó un grupo de modificadores obligatorio). El par (masa,
+  // tamaño) de este premio ya es "inválido" para el catálogo actual
+  // (`crust-1` no tiene precio para `size-2`) — si el editor igual
+  // re-validara el par al no tocarlo, este guardado fallaría localmente.
+  it('al desactivar sin tocar producto/tamaño/masa, el PATCH no los reenvía ni re-valida el precio', async () => {
+    let patchBody: unknown = null;
+    server.use(
+      http.patch('*/promotions-admin/rewards/:id', async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json(premio());
+      }),
+    );
+
+    const existingReward = premio({ sizeId: 'size-2', crustId: 'crust-1' });
+    const { onClose } = renderEditor({ reward: existingReward });
+    await waitForCatalogReady();
+
+    fireEvent.click(screen.getByLabelText('Activo'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(patchBody).not.toHaveProperty('productId');
+    expect(patchBody).not.toHaveProperty('sizeId');
+    expect(patchBody).not.toHaveProperty('crustId');
+    expect(patchBody).toMatchObject({ active: false });
+  });
+
+  // Revisión (Important 4): `fetchProducts` no trae productos borrados
+  // lógicamente — si el id guardado ya no tiene ningún `<option>` real que
+  // lo matchee, el `<select>` no puede caer solo al primer producto del
+  // catálogo como si ESE fuera el guardado.
+  it('si el producto guardado ya no está en el catálogo, muestra que no está disponible en vez de otro producto', async () => {
+    const rewardWithDeletedProduct = premio({ productId: 'prod-borrado' });
+
+    renderEditor({ reward: rewardWithDeletedProduct });
+    await waitForCatalogReady();
+
+    const select = screen.getByLabelText('Producto') as HTMLSelectElement;
+    expect(select.value).toBe('prod-borrado');
+    expect(screen.getByText('Producto no disponible')).toBeInTheDocument();
+  });
 });
