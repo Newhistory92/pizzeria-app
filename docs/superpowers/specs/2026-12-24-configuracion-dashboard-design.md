@@ -612,3 +612,265 @@ y **no** es prerrequisito de esta pantalla.
 19. Sin hex crudos: todo color sale de los tokens; contraste de los pares de
     texto/fondo nuevos verificado contra el color compuesto real (las
     superficies de vidrio tienen alfa), como se hizo en Marketing.
+
+## Resultados de la verificación (Task 17, 2026-12-24)
+
+### Paso 1: suites completas
+
+```
+cd backend && npx jest --maxWorkers=1
+```
+**61/61 suites verdes, 650/650 tests verdes.** Un `console.error` de
+`test/payments-webhook.e2e-spec.ts` en el log ("Mercado Pago respondió 500
+en /v1/payments/mp-pay-falla") es parte del propio test, que simula esa
+falla a propósito — la suite completa, incluido ese archivo, pasó
+(`PASS test/payments-webhook.e2e-spec.ts`). Sin reintentos: verde a la
+primera.
+
+```
+cd dashboard && npx vitest run
+```
+**70/70 archivos de test verdes, 631/631 tests verdes.** Sin reintentos.
+
+### Paso 2: contraste sobre el color compuesto real
+
+**Qué hay detrás de una tarjeta de Configuración, en el render real.** La
+pantalla no usa `theme-ops-light` (confirmado en `page.tsx`: comentario
+explícito "SIN `theme-ops-light`" — Configuración es Sistema, no
+Operación), así que corre con el tema oscuro único de `:root` en
+`tokens.css`, exactamente igual que Marketing. El `<body>` pinta
+`--gradient-ambient` + `--glow-ambient` (`globals.css`), pero el wrapper de
+la propia pantalla (`dashboard/app/(shell)/configuracion/page.tsx`, línea
+98: `<div className="flex min-h-full flex-col gap-4 bg-[color:var(--color-bg)] px-4 py-4">`)
+es **opaco y plano** (`--color-bg: #0f1009`, sin alfa) y tapa ese degradado
+por completo — mismo patrón que `marketing/page.tsx`. Como el fondo
+inmediato es un color plano (no degradado, no textura), la composición es
+un alpha blend directo por canal: `resultado = alfa·fg + (1-alfa)·bg`.
+
+**Capas compuestas, en orden** (mismos tokens que Marketing — los valores
+de `tokens.css` no cambiaron en este plan, así que los compuestos dan
+idéntico resultado numérico):
+
+1. `SURFACE_RAISED` (`#242819e6`, alfa `0xe6=230/255=0.901961`) sobre el
+   fondo plano de la página (`#0f1009` → rgb(15,16,9)):
+   - R: `0.901961×36 + 0.098039×15 = 32.4706 + 1.4706 = 33.94 ≈ 34`
+   - G: `0.901961×40 + 0.098039×16 = 36.0784 + 1.5686 = 37.65 ≈ 38`
+   - B: `0.901961×25 + 0.098039×9 = 22.5490 + 0.8824 = 23.43 ≈ 23`
+   - **B = rgb(34, 38, 23)** — el fondo real de toda tarjeta `SURFACE_RAISED`
+     nueva de esta pantalla: `store-status-card.tsx`, `hours-editor.tsx`,
+     `general-settings.tsx`, `zone-list.tsx`, `zone-map.tsx`,
+     `zone-editor.tsx` (el panel del diálogo) y las tres secciones de
+     `staff-tab.tsx`.
+2. `--surface-scrim` (`#0a0c06b3`, alfa `0xb3=179/255=0.701961`) sobre el
+   mismo fondo plano, para el telón del diálogo de `ZoneEditor`
+   (`zone-editor.tsx`, el `<div className="fixed inset-0 ... bg-[color:var(--surface-scrim)]">`):
+   - R: `0.701961×10 + 0.298039×15 = 7.02 + 4.47 = 11.49 ≈ 11`
+   - G: `0.701961×12 + 0.298039×16 = 8.42 + 4.77 = 13.19 ≈ 13`
+   - B: `0.701961×6 + 0.298039×9 = 4.21 + 2.68 = 6.89 ≈ 7`
+   - Scrim compuesto = rgb(11, 13, 7). El panel `SURFACE_RAISED` del
+     diálogo compone sobre ESE scrim, no sobre la página directa:
+     R `0.901961×36+0.098039×11=32.47+1.08=33.55≈34`,
+     G `0.901961×40+0.098039×13=36.08+1.27=37.35≈37`,
+     B `0.901961×25+0.098039×7=22.55+0.69=23.24≈23` →
+     **H = rgb(34, 37, 23)**, indistinguible de B para esta medición (la
+     diferencia del scrim contra un fondo ya casi negro es mínima). Se usa
+     H≈B en la tabla de abajo.
+3. Los colores "-soft" (badges, panel de confirmación de "Desactivar") se
+   componen sobre B, no sobre la página directa — están dentro de la
+   tarjeta `SURFACE_RAISED`:
+   - `--color-success-soft` (`#6fd09a24`, alfa `36/255=0.141176`) sobre
+     B(34,38,23): R `0.141176×111+0.858824×34=15.67+29.20=44.87≈45`;
+     G `0.141176×208+0.858824×38=29.36+32.64=62.00≈62`;
+     B `0.141176×154+0.858824×23=21.74+19.75=41.49≈41` →
+     **D = rgb(45, 62, 41)** (badge "Activa"/"Activo").
+   - `--color-danger-soft` (`#f48a8024`) sobre B: R
+     `0.141176×244+0.858824×34=34.45+29.20=63.65≈64`;
+     G `0.141176×138+0.858824×38=19.48+32.64=52.12≈52`;
+     B `0.141176×128+0.858824×23=18.07+19.75=37.82≈38` →
+     **C = rgb(64, 52, 38)** (badge "Inactiva"/"Inactivo",
+     `BUTTON_DANGER`, panel de confirmación).
+   - `--color-card-overlay-soft` (`#ffffff0f`, alfa `15/255=0.058824`)
+     sobre B: R `0.058824×255+0.941176×34=15.0+32.0=47.0`;
+     G `0.058824×255+0.941176×38=15.0+35.76=50.76≈51`;
+     B `0.058824×255+0.941176×23=15.0+21.65=36.65≈37` →
+     **F = rgb(47, 51, 37)** (fondo de `TEXT_INPUT`/`BUTTON_SECONDARY`,
+     reusados sin cambios de `components/stock/movement-form.tsx`).
+
+**Luminancia relativa (WCAG 2.1):** por canal, `s=c/255`; si `s≤0.03928`
+→ `lin=s/12.92`, si no → `lin=((s+0.055)/1.055)^2.4`;
+`L=0.2126·R+0.7152·G+0.0722·B`.
+
+**Arritmética completa, tres pares representativos:**
+
+1. **Texto principal sobre `SURFACE_RAISED`** (encabezados "Estado ahora",
+   "Horario de atención", "Configuración general", "Zonas de entrega",
+   "Antes de invitar", valores de campo, etc. — el par más repetido de
+   todo el plan): fg `--color-text-primary` `#f6eef0` = rgb(246,238,240).
+   - `lin_R`: `s=246/255=0.964706`; `(0.964706+0.055)/1.055=0.966618`;
+     `0.966618^2.4=0.921746`
+   - `lin_G`: `s=238/255=0.933333`; `(0.933333+0.055)/1.055=0.936995`;
+     `0.936995^2.4=0.855417`
+   - `lin_B`: `s=240/255=0.941176`; `(0.941176+0.055)/1.055=0.944243`;
+     `0.944243^2.4=0.871369`
+   - `L(texto) = 0.2126×0.921746 + 0.7152×0.855417 + 0.0722×0.871369
+     = 0.195979 + 0.611754 + 0.062913 = 0.870646`
+   - `L(B) = 0.2126×0.016012 + 0.7152×0.019402 + 0.0722×0.008572
+     = 0.003404 + 0.013875 + 0.000619 = 0.017898`
+   - `CR = (0.870646+0.05)/(0.017898+0.05) = 0.920646/0.067898 = `
+     **13.56:1** → PASS.
+2. **Pestaña inactiva del tablist, directo sobre la página** (sin tarjeta
+   de por medio — único par nuevo que no vive dentro de un `SURFACE_RAISED`):
+   fg `--color-text-muted` `#bba9ae` = rgb(187,169,174), bg = página plana
+   rgb(15,16,9).
+   - `lin` de página: R `s=15/255=0.058824`; `(0.058824+0.055)/1.055=0.107880`;
+     `0.107880^2.4=0.004783`. G `s=16/255=0.062745`;
+     `(0.062745+0.055)/1.055=0.111607`; `0.111607^2.4=0.005186`. B
+     `s=9/255=0.035294 ≤ 0.03928` → `lin=0.035294/12.92=0.002732`.
+   - `L(página) = 0.2126×0.004783+0.7152×0.005186+0.0722×0.002732
+     = 0.001017+0.003709+0.000197 = 0.004923`
+   - `L(texto muted)`: con `lin_R(187)=0.4969`, `lin_G(169)=0.3968`,
+     `lin_B(174)=0.4233` (mismos valores de canal que ya midió Marketing
+     para este mismo tono): `L = 0.2126×0.4969+0.7152×0.3968+0.0722×0.4233
+     = 0.105641+0.283790+0.030562 = 0.419993`
+   - `CR = (0.419993+0.05)/(0.004923+0.05) = 0.469993/0.054923 = `
+     **8.56:1** → PASS.
+3. **Badge "Activa"/"Activo"** (dos capas: "-soft" sobre `SURFACE_RAISED`,
+   después el texto sobre eso): fg `--color-success` `#6fd09a` sobre D
+   `rgb(45,62,41)` (compuesto en el punto 3 de arriba).
+   - `lin` de D: R `s=45/255=0.176471`; `(0.176471+0.055)/1.055=0.219432`;
+     `0.219432^2.4=0.026256`. G `s=62/255=0.243137`;
+     `(0.243137+0.055)/1.055=0.282689`; `0.282689^2.4=0.048383`. B
+     `s=41/255=0.160784`; `(0.160784+0.055)/1.055=0.204536`;
+     `0.204536^2.4=0.022189`.
+   - `L(D) = 0.2126×0.026256+0.7152×0.048383+0.0722×0.022189
+     = 0.005583+0.034603+0.001602 = 0.041788`
+   - `L(texto success #6fd09a)`: con `lin_R(111)=0.1590`, `lin_G(208)=0.6308`,
+     `lin_B(154)=0.3231`: `L = 0.2126×0.1590+0.7152×0.6308+0.0722×0.3231
+     = 0.033803+0.451204+0.023328 = 0.508335`
+   - `CR = (0.508335+0.05)/(0.041788+0.05) = 0.558335/0.091788 = `
+     **6.08:1** → PASS.
+
+**Tabla completa** (todos los pares de texto/fondo que aparecen en el
+código fuente nuevo de Tasks 9-16 — `store-status-card.tsx`,
+`hours-editor.tsx`, `general-settings.tsx`, `zone-list.tsx`,
+`zone-map.tsx`, `zone-editor.tsx`, `staff-tab.tsx`, y el `page.tsx`/
+`layout` propios de `/configuracion`):
+
+| Par (ubicación) | Texto (fg) | Fondo (bg) → compuesto | Ratio | Resultado |
+|---|---|---|---|---|
+| Encabezados de sección, labels, valores de "Día comercial", texto de botón "Pausar/Reanudar" — todos los componentes nuevos — **nuevo** | `--color-text-primary` `#f6eef0` | `SURFACE_RAISED` → B rgb(34,38,23) | **13.56:1** | PASS |
+| Título "Configuración" (h1) y pestaña activa del tablist — `page.tsx` — **nuevo** | `--color-text-primary` `#f6eef0` | página plana `--color-bg` rgb(15,16,9) | **16.76:1** | PASS |
+| Texto secundario: detalle de "Estado ahora", "Cargando…", fila de zona/staff (costo·ETA, "Invitado por…"), explicación del día comercial — **nuevo** | `--color-text-secondary` `#ddd0d4` | `SURFACE_RAISED` → B | **10.35:1** | PASS |
+| Estado vacío ("Todavía no hay ninguna zona de entrega.", "Todavía no hay nadie invitado.") — `zone-list.tsx`, `staff-tab.tsx` — **nuevo** | `--color-text-muted` `#bba9ae` | `SURFACE_RAISED` → B | **6.92:1** | PASS |
+| Pestaña inactiva del tablist (Local/Zonas/Personal no seleccionada) — `page.tsx` — **nuevo** | `--color-text-muted` `#bba9ae` | página plana `--color-bg` rgb(15,16,9) | **8.56:1** | PASS |
+| Mensajes `role="alert"`: horario/config. que no cargó, error de guardado, error de fila, validación de nombre/costo/ETA/forma del polígono, 409 de email duplicado — en TODOS los componentes nuevos — **nuevo** | `--color-danger` `#f48a80` | `SURFACE_RAISED` → B (panel del diálogo: H≈B) | **6.48:1** | PASS |
+| "Cambios sin guardar" — `hours-editor.tsx`, `general-settings.tsx` — **nuevo** | `--color-warning` `#ecbb62` | `SURFACE_RAISED` → B | **8.73:1** | PASS |
+| Badge "Activa"/"Activo" — `zone-list.tsx`, `staff-tab.tsx` — **nuevo** (mismo par de tokens que ya usa Marketing, recalculado acá porque es un archivo nuevo) | `--color-success` `#6fd09a` | `--color-success-soft` sobre `SURFACE_RAISED` → D rgb(45,62,41) | **6.08:1** | PASS |
+| Badge "Inactiva"/"Inactivo", texto de `BUTTON_DANGER` ("Desactivar"/"Reactivar"/"Confirmar"), texto del panel de confirmación — `zone-list.tsx`, `staff-tab.tsx` | `--color-danger` `#f48a80` | `--color-danger-soft` sobre `SURFACE_RAISED` → C rgb(64,52,38) | **5.06:1** | PASS — **preexistente**: mismo patrón de `BUTTON_DANGER`/badges de `catalog-tab.tsx` (Marketing), reusado tal cual acá; no se tocó en este plan |
+| Texto de `TEXT_INPUT` y de `BUTTON_SECONDARY` ("Editar", "Cancelar", "Volver", "Reintentar") — todos los formularios nuevos | `--color-text-primary` `#f6eef0` | `--color-card-overlay-soft` sobre `SURFACE_RAISED` → F rgb(47,51,37) | **11.36:1** | PASS — **componente reusado**, no nuevo: mismas constantes `BUTTON_BASE`/`TEXT_INPUT` de `components/stock/movement-form.tsx` que ya usa Marketing en tema oscuro |
+
+**Chequeo de hex crudo:** `grep` sobre `dashboard/components/config/` solo
+encuentra tres literales hexadecimales, los tres en `zone-map.tsx`
+(`ZONE_COLOR = '#2563eb'`, `HIGHLIGHTED_ZONE_COLOR = '#f97316'`,
+`DRAFT_COLOR = '#16a34a'`). No son clases de Tailwind ni CSS del
+dashboard: son valores de `strokeColor`/`fillColor` que la librería de
+Google Maps pide como string, dibujados por Maps dentro de su propio
+`<canvas>`/`<svg>` de tiles — no hay ninguna variable CSS del proyecto que
+pueda llegar ahí. El criterio 19 ("sin hex crudos") es sobre el CSS/
+Tailwind del dashboard, que cumple sin excepciones; estos tres colores del
+mapa quedan anotados en la lista de verificación pendiente de abajo, junto
+con el resto de lo que depende de una key real.
+
+**Resumen:** 10 pares medidos (más el caso del diálogo de `ZoneEditor`,
+que compone igual por la equivalencia H≈B). Los 10 pasan AA (≥4.5:1 para
+texto normal), entre 5.06:1 y 16.76:1. Ninguno es una falla nueva de este
+plan. Uno (badge/`BUTTON_DANGER` en rojo) usa un patrón de tokens heredado
+de Marketing que ya pasaba igual ahí (5.06:1) y no se tocó acá. Uno
+(`TEXT_INPUT`/`BUTTON_SECONDARY`) es literalmente el mismo componente
+reusado de Stock, sin cambios.
+
+### Paso 3: lo que queda como verificación manual pendiente del dueño
+
+Los criterios de aceptación **8, 9 y 10** de este doc — dibujar las zonas
+sobre un mapa real, crear una zona y que vuelva con la misma forma al
+recargar, y el rechazo visual de un polígono inválido — **no se pudieron
+verificar en esta sesión ni en ninguna de las anteriores de este plan**:
+requieren una API key real de *Maps JavaScript API*, que no existe en este
+repositorio ni en sus `.env.example`. Lo que sí está verificado sin la key
+(criterio 13, y las partes puras de 9 y 10): la pantalla se degrada a lista
+sin mapa cuando `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` falta, con un mensaje
+claro y sin ninguna caja de texto WKT; y `pathToWkt`/`wktToPath`
+(`lib/config/polygon.ts`) tienen tests propios que afirman el orden
+`lng lat` y el cierre del anillo, ida y vuelta, igual que
+`validateZoneShape` (mínimo de vértices, autointersección) — todo contra
+mocks de `@googlemaps/js-api-loader`, nunca contra la API real.
+
+**Pasos exactos para el dueño, el día que genere la key:**
+
+1. Entrar a [Google Cloud Console](https://console.cloud.google.com/) con
+   la cuenta de Google Cloud con facturación que ya paga el login del
+   proyecto ("ya pago en el proyecto" se refería a esa cuenta, no a una
+   integración de mapas ya existente — no se encontró ninguna).
+2. Habilitar la **Maps JavaScript API** para ese proyecto de Google Cloud
+   (API & Services → Library → buscar "Maps JavaScript API" → Enable).
+3. Crear una API key nueva (API & Services → Credentials → Create
+   Credentials → API key).
+4. **Restringirla por referrer HTTP** antes de usarla en ningún lado (API
+   & Services → Credentials → esa key → Application restrictions →
+   "HTTP referrers (web sites)"), con los dominios reales del dashboard
+   (ej. el dominio de producción y, si hace falta probarla antes, el de
+   staging/preview). Es una key pública — viaja al navegador vía
+   `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY` — y sin esta restricción cualquiera
+   que la vea en el código fuente del navegador puede usarla y facturarla
+   a la cuenta del dueño.
+5. Opcionalmente, limitarla además a la sola API habilitada en el paso 2
+   (API restrictions → "Restrict key" → Maps JavaScript API), para que ni
+   siquiera un referrer válido pueda usarla contra otra API de Google.
+6. Poner esa key en `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`, en el archivo de
+   entorno del dashboard que corresponda (`.env.local` en desarrollo, la
+   variable de entorno del hosting en producción).
+7. Con la key puesta, probar en persona, como admin, los tres criterios
+   pendientes: que el mapa dibuje todas las zonas existentes (activas
+   sólidas, inactivas tenues) y encuadre sobre ellas al abrir la pestaña
+   "Zonas de entrega" (criterio 8); crear una zona nueva clickeando sus
+   vértices sobre el mapa, guardarla, recargar la página y confirmar que
+   la forma vuelve igual (criterio 9); y que un polígono con menos de 3
+   vértices o autointersectado se rechace en la interfaz misma, sin
+   llegar a mandarse al backend (criterio 10).
+
+**Mismo bloqueo, surgido durante la ejecución de este plan (Task 12) —
+se extiende la lista de arriba con esto, no es una categoría aparte:**
+
+8. **El flujo de dibujo por clicks.** El plan original pedía
+   `DrawingManager` de la librería `drawing`; se descubrió durante la
+   Task 12 que Google la retiró de la Maps JavaScript API (deprecada desde
+   la versión 3.65, confirmado contra `@types/google.maps@3.67.1`, que ya
+   no tipa ningún método de dibujo en esa clase). El reemplazo construido
+   —cada click sobre el mapa agrega un vértice a un `Polygon` editable,
+   que a partir del tercer punto ya es ajustable arrastrando sus propios
+   vértices— es un diseño nuevo, no el que describía el plan, y solo se
+   probó contra el mock de `@googlemaps/js-api-loader` de
+   `zone-map.test.tsx`. Hace falta probarlo con la mano, con una key real,
+   antes de darlo por bueno: cómo se siente clickear vértices uno por uno
+   en un mapa real, si el polígono se arrastra con la fluidez esperada,
+   si el tercer click cierra la forma de manera intuitiva.
+9. **El encuadre (`fitBounds`) contra geometría real de San Juan.** Los
+   tests de `zone-map.tsx` usan coordenadas sintéticas; falta confirmar
+   que `fitBounds` encuadra de forma razonable zonas reales de la ciudad
+   (zonas chicas superpuestas con otras grandes, por ejemplo) y no un zoom
+   inútil o un recorte que corta zonas visualmente.
+10. **Los colores elegidos para los polígonos** (`#2563eb` zona normal,
+    `#f97316` zona resaltada, `#16a34a` polígono en borrador) contra el
+    estilo real de las teselas de Google Maps — este componente no define
+    ningún `styles` propio del mapa, así que corre con el estilo default
+    de Google, nunca visto en este entorno. Falta confirmar que los tres
+    se distinguen bien entre sí y contra calles/agua/parques reales.
+
+Los tres puntos de arriba comparten la misma causa raíz que 8/9/10: sin
+una API key real, nada de lo que toca la librería real de Google Maps se
+pudo ver ni probar en este entorno — solo contra su mock.
+
+### Paso 4: commit
+
+Resultados escritos en esta sección y commiteados en el worktree
+`dashboard-configuracion` (rama `worktree-dashboard-configuracion`).
