@@ -1,0 +1,303 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { server } from '../../../test/msw/server';
+import { SessionGate } from '../../../components/session/session-gate';
+import { clearSession, saveSession } from '../../../lib/auth/session';
+import type { Session, Role } from '../../../lib/auth/session';
+import type { MarketingSummary, MarketingSummaryRow } from '../../../lib/marketing/types';
+import { reportDateFor } from '../../../lib/marketing/period';
+import MarketingPage from './page';
+
+const redirectSpy = vi.fn();
+
+vi.mock('next/navigation', () => ({
+  useRouter: () => ({ push: redirectSpy }),
+}));
+
+const TOKEN = 't0k3n';
+
+function aSession(role: Role): Session {
+  return {
+    accessToken: TOKEN,
+    expiresAt: Date.now() + 60 * 60_000,
+    user: { id: 'u1', email: 'ana@pizzeria.com', name: 'Ana', role },
+  };
+}
+
+function summaryRow(overrides: Partial<MarketingSummaryRow> = {}): MarketingSummaryRow {
+  return {
+    kind: 'promotion',
+    sourceId: 'promo-1',
+    name: 'Promo Uno',
+    active: true,
+    resignedCents: 1000,
+    orderCount: 3,
+    lifetimeUsed: null,
+    usageLimitTotal: null,
+    ...overrides,
+  };
+}
+
+function buildSummary(overrides: Partial<MarketingSummary> = {}): MarketingSummary {
+  return {
+    period: { kind: 'daily', from: '2026-03-09', to: '2026-03-09' },
+    currentBusinessDate: '2026-03-10',
+    rows: [],
+    combos: null,
+    totalResignedCents: 0,
+    ...overrides,
+  };
+}
+
+function promotionDto(overrides: Record<string, unknown> = {}) {
+  return {
+    id: 'promo-1',
+    name: 'Promo Uno',
+    discountType: 'percent',
+    discountPercent: 50,
+    discountAmountCents: null,
+    daysOfWeek: [2],
+    startTime: '00:00',
+    endTime: '23:59',
+    active: true,
+    ...overrides,
+  };
+}
+
+/** Listas vacías por defecto para los cuatro ABM — se pisan con `server.use` cuando a un test le importa su contenido. */
+function mockEmptyLists() {
+  server.use(
+    http.get('*/promotions-admin/promotions', () => HttpResponse.json([])),
+    http.get('*/promotions-admin/coupons', () => HttpResponse.json([])),
+    http.get('*/admin/combos', () => HttpResponse.json([])),
+    http.get('*/promotions-admin/rewards', () => HttpResponse.json([])),
+  );
+}
+
+/** Mockea el resumen con un `currentBusinessDate` fijo, sin importar `period`/`date` pedidos. */
+function mockSummary(summary: MarketingSummary) {
+  server.use(http.get('*/admin/marketing/summary', () => HttpResponse.json(summary)));
+}
+
+function renderPage() {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  });
+  return render(
+    <QueryClientProvider client={queryClient}>
+      <SessionGate>
+        <MarketingPage />
+      </SessionGate>
+    </QueryClientProvider>,
+  );
+}
+
+beforeEach(() => {
+  clearSession();
+  redirectSpy.mockClear();
+  mockEmptyLists();
+});
+
+afterEach(() => {
+  clearSession();
+  vi.useRealTimers();
+});
+
+describe('/marketing', () => {
+  it('un usuario sin rol admin no ve la pantalla', async () => {
+    saveSession(aSession('staff'));
+    const summarySpy = vi.fn();
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summarySpy();
+        return HttpResponse.json(buildSummary());
+      }),
+    );
+
+    renderPage();
+
+    expect(await screen.findByText(/no tenés permiso/i)).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Marketing' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
+
+    // Le da tiempo a cualquier llamado que pudiera haber quedado en vuelo.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(summarySpy).not.toHaveBeenCalled();
+  });
+
+  it('abre en la pestaña Cómo van, con el período en ayer', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary());
+      }),
+    );
+
+    renderPage();
+
+    const comoVanTab = await screen.findByRole('tab', { name: 'Cómo van' });
+    expect(comoVanTab).toHaveAttribute('aria-selected', 'true');
+
+    const cargaTab = screen.getByRole('tab', { name: 'Carga' });
+    expect(cargaTab).toHaveAttribute('aria-selected', 'false');
+
+    const ayerButton = await screen.findByRole('button', { name: 'Ayer' });
+    expect(ayerButton).toHaveAttribute('aria-pressed', 'true');
+
+    // Espera a que termine también la segunda pata de la cadena del día
+    // comercial (ver el test dedicado más abajo) — así ningún fetch queda
+    // en vuelo filtrándose hacia el test siguiente.
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+  });
+
+  it('la primera consulta va sin date y las siguientes usan el currentBusinessDate del servidor', async () => {
+    saveSession(aSession('admin'));
+    const requests: Array<{ period: string | null; date: string | null }> = [];
+    server.use(
+      http.get('*/admin/marketing/summary', ({ request }) => {
+        const url = new URL(request.url);
+        requests.push({ period: url.searchParams.get('period'), date: url.searchParams.get('date') });
+        return HttpResponse.json(buildSummary());
+      }),
+    );
+
+    renderPage();
+
+    await waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(2));
+
+    expect(requests[0]).toEqual({ period: 'daily', date: null });
+    const expectedYesterday = reportDateFor('ayer', '2026-03-10');
+    expect(requests[1]).toEqual({ period: 'daily', date: expectedYesterday });
+  });
+
+  it('no usa el reloj del browser para elegir el día', async () => {
+    // Reloj fijado bien lejos del `currentBusinessDate` que devuelve el
+    // mock del servidor — si el componente usara `new Date()`/`Date.now()`
+    // en algún lado para decidir qué día es, el `date` pedido reflejaría
+    // este año (2030), nunca el día anterior al 2026-03-10 del servidor.
+    // Se fija el reloj ANTES de crear la sesión (y `SessionGate` usa
+    // `Date.now()` para decidir si venció): así `expiresAt` queda calculado
+    // sobre el mismo reloj falso y la sesión no aparece ya vencida.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2030-05-05T12:00:00Z'));
+    saveSession(aSession('admin'));
+
+    const requests: Array<string | null> = [];
+    server.use(
+      http.get('*/admin/marketing/summary', ({ request }) => {
+        const url = new URL(request.url);
+        requests.push(url.searchParams.get('date'));
+        return HttpResponse.json(buildSummary({ currentBusinessDate: '2026-03-10' }));
+      }),
+    );
+
+    renderPage();
+
+    await waitFor(() => expect(requests.length).toBeGreaterThanOrEqual(2));
+
+    const expectedYesterday = reportDateFor('ayer', '2026-03-10');
+    expect(expectedYesterday).toBe('2026-03-09');
+    expect(requests[1]).toBe('2026-03-09');
+    // Ninguno de los dos pedidos pudo haber salido del reloj falso (2030).
+    expect(requests.some((date) => date?.startsWith('2030'))).toBe(false);
+  });
+
+  it('cambiar de pestaña no vuelve a pedir el resumen', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary());
+      }),
+    );
+
+    renderPage();
+
+    // Espera a que termine la cadena de dos consultas (bootstrap + 'ayer').
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    const callsAfterBootstrap = summaryCalls;
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Carga' }));
+    await screen.findByRole('button', { name: 'Nueva promoción' });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Cómo van' }));
+    await screen.findByRole('button', { name: 'Ayer' });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Carga' }));
+    await screen.findByRole('button', { name: 'Nueva promoción' });
+
+    // Deja pasar un instante por si quedó algo en vuelo.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(summaryCalls).toBe(callsAfterBootstrap);
+  });
+
+  it('remonta el editor en cada apertura', async () => {
+    saveSession(aSession('admin'));
+    mockSummary(buildSummary());
+
+    renderPage();
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Carga' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Nueva promoción' }));
+
+    const nameInput = await screen.findByLabelText('Nombre');
+    expect(nameInput).toHaveValue('');
+
+    fireEvent.change(nameInput, { target: { value: 'Promo temporal sin guardar' } });
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Promo temporal sin guardar');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancelar' }));
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Nueva promoción' }));
+
+    const reopenedNameInput = await screen.findByLabelText('Nombre');
+    expect(reopenedNameInput).toHaveValue('');
+  });
+
+  it('remonta el editor al pasar directamente de una entidad a otra', async () => {
+    saveSession(aSession('admin'));
+    const rows = [
+      summaryRow({ sourceId: 'promo-1', name: 'Promo Uno' }),
+      summaryRow({ sourceId: 'promo-2', name: 'Promo Dos' }),
+    ];
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary({ rows }));
+      }),
+      http.get('*/promotions-admin/promotions', () =>
+        HttpResponse.json([
+          promotionDto({ id: 'promo-1', name: 'Promo Uno' }),
+          promotionDto({ id: 'promo-2', name: 'Promo Dos' }),
+        ]),
+      ),
+    );
+
+    renderPage();
+
+    // Espera a que termine la cadena del día comercial (las dos consultas)
+    // ANTES de tocar la tabla: `summaryQuery.data` queda `undefined` un
+    // instante al cambiar de clave de query (bootstrap `''` -> fecha real),
+    // lo que remonta `PerformanceTab`/`DiscountTable` — clickear una fila
+    // obtenida antes de eso agarraría un nodo ya desmontado.
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    await screen.findByText('Promo Uno');
+
+    fireEvent.click(screen.getByText('Promo Uno'));
+
+    await waitFor(() => expect(screen.getByLabelText('Nombre')).toHaveValue('Promo Uno'));
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Promo Uno MODIFICADA SIN GUARDAR' } });
+
+    fireEvent.click(screen.getByText('Promo Dos'));
+
+    await waitFor(() => expect(screen.getByLabelText('Nombre')).toHaveValue('Promo Dos'));
+  });
+});
