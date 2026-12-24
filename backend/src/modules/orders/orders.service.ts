@@ -159,6 +159,19 @@ export interface OrderQuoteDto {
 interface PricingResolution {
   items: PricedItem[]; // con el precio de combo ya aplicado
   comboNames: Array<string | null>; // alineado con items
+  /**
+   * Task 2: `input.comboIds` tal cual (con repetidos — un id repetido es
+   * más de una unidad del mismo combo), junto con el precio fijo y el
+   * nombre de CADA posición, alineados entre sí y con `comboIds` — los
+   * tres salen de la MISMA llamada a `CombosService.expandCombos` que ya
+   * hizo `resolvePricing` para cotizar, para que lo que se graba en
+   * `order_combos` sea exactamente lo que se cobró (nunca una segunda
+   * lectura de `combos`, que podría ver un precio distinto si cambió entre
+   * medio). Vacíos si el pedido no llevó combos.
+   */
+  comboIds: string[];
+  fixedPriceByCombo: number[];
+  nameByCombo: string[];
   rewardLineIndex: number | null;
   /** `name` del premio, para el `labelSnapshot` del descuento `loyalty_reward`; null si no hay premio. */
   rewardLabelSnapshot: string | null;
@@ -542,6 +555,18 @@ export class OrdersService {
           resolution.comboNames,
         );
 
+        // Task 2 (dashboard de marketing): una fila por combo DISTINTO
+        // pedido — `order_items` sólo guarda las líneas ya expandidas, sin
+        // nada que diga "esto fue 1 unidad del combo X" (ver el comentario
+        // de `insertOrderCombos`).
+        await this.insertOrderCombos(
+          manager,
+          orderRow.id,
+          resolution.comboIds,
+          resolution.fixedPriceByCombo,
+          resolution.nameByCombo,
+        );
+
         // Task 6: el canje del premio de fidelidad, sólo si se pidió uno
         // (`resolution.rewardLineIndex !== null` ⇔ vino `loyaltyRewardId` y
         // `resolvePricing` ya lo validó vía `LoyaltyService.findRedeemableReward`).
@@ -892,6 +917,9 @@ export class OrdersService {
     return {
       items,
       comboNames,
+      comboIds,
+      fixedPriceByCombo: expanded.fixedPriceByCombo,
+      nameByCombo: expanded.nameByCombo,
       rewardLineIndex,
       rewardLabelSnapshot,
       subtotalCents,
@@ -1744,6 +1772,49 @@ export class OrdersService {
           );
         }
       }
+    }
+  }
+
+  /**
+   * Task 2 (dashboard de marketing): agrupa `comboIds` (con repetidos — un
+   * id repetido es más de una unidad del mismo combo) por id distinto y
+   * escribe una fila en `order_combos` por cada uno, con `quantity` igual
+   * a cuántas veces apareció. `fixedPriceByCombo`/`nameByCombo` vienen
+   * alineados con `comboIds` (misma llamada a
+   * `CombosService.expandCombos` que `resolvePricing` ya hizo para
+   * cotizar — nunca una segunda lectura de `combos`), así que el precio
+   * grabado es siempre el mismo que se cobró. Sin combos, no escribe nada.
+   */
+  private async insertOrderCombos(
+    manager: EntityManager,
+    orderId: string,
+    comboIds: string[],
+    fixedPriceByCombo: number[],
+    nameByCombo: string[],
+  ): Promise<void> {
+    const quantityByComboId = new Map<string, number>();
+    const priceByComboId = new Map<string, number>();
+    const nameByComboId = new Map<string, string>();
+
+    for (let i = 0; i < comboIds.length; i++) {
+      const comboId = comboIds[i];
+      quantityByComboId.set(comboId, (quantityByComboId.get(comboId) ?? 0) + 1);
+      priceByComboId.set(comboId, fixedPriceByCombo[i]);
+      nameByComboId.set(comboId, nameByCombo[i]);
+    }
+
+    for (const [comboId, quantity] of quantityByComboId) {
+      await manager.query(
+        `insert into order_combos (order_id, combo_id, combo_name_snapshot, unit_price_snapshot_cents, quantity)
+         values ($1, $2, $3, $4, $5)`,
+        [
+          orderId,
+          comboId,
+          nameByComboId.get(comboId),
+          priceByComboId.get(comboId),
+          quantity,
+        ],
+      );
     }
   }
 
