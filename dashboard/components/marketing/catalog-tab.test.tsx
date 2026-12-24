@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -248,5 +248,98 @@ describe('CatalogTab', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Reactivar' }));
 
     await waitFor(() => expect(capturedBody).toEqual({ active: true }));
+  });
+
+  // Finding 1 (revisión final del branch completo): un PATCH de "desactivar"
+  // que falla no puede desaparecer en silencio — antes, el panel de
+  // confirmación se cerraba de forma SINCRÓNICA apenas se disparaba el PATCH
+  // (antes de que la mutación pudiera resolver), así que el único lugar
+  // donde se pintaba el error ya no existía para cuando el error llegaba, y
+  // la fila volvía a mostrar "Activo" como si nada hubiera pasado.
+  it('un PATCH de desactivar que falla muestra el error en la fila, sin volver silenciosamente a "Activo"', async () => {
+    mockLists({ promotions: [promotion()] });
+    server.use(
+      http.patch('*/promotions-admin/promotions/:id', () =>
+        HttpResponse.json({ message: 'No se pudo desactivar' }, { status: 500 }),
+      ),
+    );
+
+    renderTab();
+
+    await screen.findByText('2x1 martes');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Desactivar' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Confirmar' }));
+
+    // El error aparece, visible, en la fila.
+    expect(await screen.findByText(/no se pudo desactivar/i)).toBeInTheDocument();
+
+    // La fila sigue mostrando "Activo": el fallo nunca se confunde con un
+    // éxito silencioso. El panel de confirmación tampoco se cerró solo
+    // (sigue ofreciendo "Confirmar"/"Volver" para reintentar o cancelar).
+    expect(screen.getByText('Activo')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Confirmar' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Volver' })).toBeInTheDocument();
+  });
+
+  // Mismo problema que arriba pero para "Reactivar": nunca tuvo ninguna
+  // superficie donde pintar un error — un PATCH fallido quedaba
+  // completamente invisible.
+  it('un PATCH de reactivar que falla muestra el error en la fila', async () => {
+    mockLists({ promotions: [promotion({ active: false })] });
+    server.use(
+      http.patch('*/promotions-admin/promotions/:id', () =>
+        HttpResponse.json({ message: 'No se pudo reactivar' }, { status: 500 }),
+      ),
+    );
+
+    renderTab();
+
+    await screen.findByText('2x1 martes');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Reactivar' }));
+
+    expect(await screen.findByText(/no se pudo reactivar/i)).toBeInTheDocument();
+    // Sigue "Inactivo": el fallo no se confunde con éxito.
+    expect(screen.getByText('Inactivo')).toBeInTheDocument();
+  });
+
+  // Finding 1: el error de la fila A no puede filtrarse a la fila B de la
+  // misma sección — cada una comparte el mismo `mutationError` del hook
+  // (uno por `kind`), así que sin el rastreo por fila esto se filtraría.
+  it('el error de desactivar una fila no se filtra a otra fila de la misma sección', async () => {
+    mockLists({
+      promotions: [promotion({ id: 'promo-1', name: 'Promo Uno' }), promotion({ id: 'promo-2', name: 'Promo Dos' })],
+    });
+    server.use(
+      http.patch('*/promotions-admin/promotions/:id', ({ params }) => {
+        if (params.id === 'promo-1') {
+          return HttpResponse.json({ message: 'Falló esta' }, { status: 500 });
+        }
+        return HttpResponse.json(promotion({ id: 'promo-2', name: 'Promo Dos', active: false }));
+      }),
+    );
+
+    renderTab();
+
+    await screen.findByText('Promo Uno');
+    const row1 = screen.getByText('Promo Uno').closest('li')!;
+    const row2 = screen.getByText('Promo Dos').closest('li')!;
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Desactivar' }));
+    fireEvent.click(within(row1).getByRole('button', { name: 'Confirmar' }));
+
+    await screen.findByText(/falló esta/i);
+    expect(within(row1).queryByText(/falló esta/i)).toBeInTheDocument();
+    expect(within(row2).queryByText(/falló esta/i)).toBeNull();
+
+    // Ahora se dispara (y resuelve bien) la otra fila — el error viejo de la
+    // fila 1 tampoco debería reaparecer pegado a la fila 2. Al resolver sin
+    // error, su panel de confirmación se cierra solo (éxito).
+    fireEvent.click(within(row2).getByRole('button', { name: 'Desactivar' }));
+    fireEvent.click(within(row2).getByRole('button', { name: 'Confirmar' }));
+
+    await waitFor(() => expect(within(row2).queryByRole('button', { name: 'Confirmar' })).toBeNull());
+    expect(within(row2).queryByText(/falló esta/i)).toBeNull();
   });
 });

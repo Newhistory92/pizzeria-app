@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { fetchCombos, fetchCoupons, fetchPromotions, fetchRewards } from '../../lib/marketing/api';
 import {
@@ -73,6 +73,47 @@ interface ConfirmingRow {
 }
 
 /**
+ * Finding 1 (revisión final del branch completo): `mutationError` de cada
+ * ABM es UN solo estado por `kind` (el hook `useAbmMutations` se llama una
+ * sola vez por sección) — nunca supo, antes de esto, A QUÉ FILA pertenecía
+ * el único error/pending que puede haber en vuelo a la vez. Como "Desactivar"
+ * /"Reactivar"/"Confirmar"/"Volver" quedan `disabled={isMutating}` para TODA
+ * la sección mientras una mutación de ese `kind` está en vuelo, sólo puede
+ * haber una fila "activa" por `kind` en un momento dado — rastrear ese único
+ * id alcanza para que el error se pinte en la fila correcta y nunca se filtre
+ * a otra.
+ */
+function emptyActiveRows(): Record<EditorKind, string | null> {
+  return { promotion: null, coupon: null, combo: null, reward: null };
+}
+
+/**
+ * Cierra el panel de confirmación de "Desactivar" recién cuando la mutación
+ * de ESE `kind` resolvió sin error — nunca de forma sincrónica apenas se la
+ * dispara (Finding 1: antes, `setConfirming(null)` corría inmediatamente
+ * después de `update(...)`, cerrando el panel —y con él, la única superficie
+ * donde se pintaba `mutationError`— antes de que la mutación pudiera siquiera
+ * haber resuelto). Mismo patrón `wasPendingRef` que ya usan los cuatro
+ * editores de modal (`PromotionEditor` y el resto) para detectar el settle de
+ * una mutación que no expone un callback de éxito propio.
+ */
+function useCloseConfirmOnSettle(
+  kind: EditorKind,
+  isPending: boolean,
+  error: Error | null,
+  confirming: ConfirmingRow | null,
+  setConfirming: (value: ConfirmingRow | null) => void,
+) {
+  const wasPendingRef = useRef(false);
+  useEffect(() => {
+    if (wasPendingRef.current && !isPending && !error && confirming?.kind === kind) {
+      setConfirming(null);
+    }
+    wasPendingRef.current = isPending;
+  }, [kind, isPending, error, confirming, setConfirming]);
+}
+
+/**
  * Pestaña "Carga" del dashboard de marketing: el ABM de las cuatro
  * entidades (promos, cupones, combos, premios). No monta ningún editor —
  * sólo pide al host que abra el que corresponda (`onOpenEditor`), con
@@ -90,6 +131,9 @@ interface ConfirmingRow {
  */
 export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
   const [confirming, setConfirming] = useState<ConfirmingRow | null>(null);
+  // Finding 1: qué fila disparó la última mutación de cada `kind` — ver el
+  // comentario grande de `emptyActiveRows`.
+  const [activeRows, setActiveRows] = useState<Record<EditorKind, string | null>>(emptyActiveRows);
 
   const promotionsQuery = useQuery({
     queryKey: PROMOTIONS_KEY,
@@ -117,6 +161,14 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
   const comboMutations = useComboMutations(token);
   const rewardMutations = useRewardMutations(token);
 
+  // Finding 1: cierra el panel de "Desactivar" recién cuando la mutación de
+  // CADA `kind` resolvió sin error — nunca de forma sincrónica. Cuatro
+  // llamadas fijas (nunca condicionales), una por `kind`.
+  useCloseConfirmOnSettle('promotion', promotionMutations.isPending, promotionMutations.error, confirming, setConfirming);
+  useCloseConfirmOnSettle('coupon', couponMutations.isPending, couponMutations.error, confirming, setConfirming);
+  useCloseConfirmOnSettle('combo', comboMutations.isPending, comboMutations.error, confirming, setConfirming);
+  useCloseConfirmOnSettle('reward', rewardMutations.isPending, rewardMutations.error, confirming, setConfirming);
+
   function openConfirm(kind: EditorKind, id: string) {
     setConfirming({ kind, id });
   }
@@ -132,8 +184,13 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
       combo: comboMutations,
       reward: rewardMutations,
     };
+    // Finding 1: NO se cierra el panel acá de forma sincrónica — lo cierra
+    // `useCloseConfirmOnSettle` de arriba, y sólo si la mutación resuelve sin
+    // error. `activeRows[kind]` marca esta fila como la dueña del próximo
+    // error/pending de este `kind`, para que el render sepa en qué fila
+    // pintarlo (y nunca lo pinte en otra).
+    setActiveRows((prev) => ({ ...prev, [kind]: id }));
     mutations[kind].update(id, { active: false });
-    setConfirming(null);
   }
 
   function reactivate(kind: EditorKind, id: string) {
@@ -143,6 +200,7 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
       combo: comboMutations,
       reward: rewardMutations,
     };
+    setActiveRows((prev) => ({ ...prev, [kind]: id }));
     mutations[kind].update(id, { active: true });
   }
 
@@ -162,6 +220,7 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
         onReactivate={reactivate}
         isMutating={promotionMutations.isPending}
         mutationError={promotionMutations.error}
+        activeRowId={activeRows.promotion}
       />
 
       <CatalogSection
@@ -178,6 +237,7 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
         onReactivate={reactivate}
         isMutating={couponMutations.isPending}
         mutationError={couponMutations.error}
+        activeRowId={activeRows.coupon}
       />
 
       <CatalogSection
@@ -194,6 +254,7 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
         onReactivate={reactivate}
         isMutating={comboMutations.isPending}
         mutationError={comboMutations.error}
+        activeRowId={activeRows.combo}
       />
 
       <CatalogSection
@@ -210,6 +271,7 @@ export function CatalogTab({ token, onOpenEditor }: CatalogTabProps) {
         onReactivate={reactivate}
         isMutating={rewardMutations.isPending}
         mutationError={rewardMutations.error}
+        activeRowId={activeRows.reward}
       />
     </div>
   );
@@ -229,6 +291,8 @@ interface CatalogSectionProps<Dto> {
   onReactivate: (kind: EditorKind, id: string) => void;
   isMutating: boolean;
   mutationError: Error | null;
+  /** Finding 1: id de la fila dueña del `mutationError`/`isMutating` actuales — ver `emptyActiveRows`. */
+  activeRowId: string | null;
 }
 
 /**
@@ -251,6 +315,7 @@ function CatalogSection<Dto>({
   onReactivate,
   isMutating,
   mutationError,
+  activeRowId,
 }: CatalogSectionProps<Dto>) {
   const rows = query.data?.map(toRow) ?? [];
 
@@ -285,6 +350,15 @@ function CatalogSection<Dto>({
         <ul aria-label={title} className="flex flex-col gap-2">
           {rows.map((row) => {
             const isConfirming = confirming !== null && confirming.kind === kind && confirming.id === row.id;
+            // Finding 1: el error se pinta en ESTA fila sólo si fue ella la
+            // que disparó la mutación que falló (`activeRowId === row.id`) —
+            // nunca en cualquier otra fila de la misma sección — e
+            // independientemente de si el panel de confirmación sigue
+            // abierto o no (antes, `mutationError` sólo se pintaba DENTRO de
+            // ese panel, que para "Desactivar" se cerraba de forma
+            // sincrónica antes de que la mutación pudiera resolver, y
+            // "Reactivar" ni siquiera abría un panel donde pintarlo).
+            const rowError = activeRowId === row.id ? mutationError : null;
 
             return (
               <li
@@ -326,16 +400,17 @@ function CatalogSection<Dto>({
                   )}
                 </div>
 
+                {rowError && (
+                  <p role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
+                    {rowError.message}
+                  </p>
+                )}
+
                 {isConfirming && (
                   <div className="flex flex-col gap-2 rounded-[var(--radius-md)] border border-[color:var(--color-danger)] bg-[color:var(--color-danger-soft)] p-3">
                     <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
                       {DEACTIVATE_EXPLANATION}
                     </p>
-                    {mutationError && (
-                      <p role="alert" className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-danger)]">
-                        {mutationError.message}
-                      </p>
-                    )}
                     <div className="flex gap-2">
                       <button
                         type="button"
