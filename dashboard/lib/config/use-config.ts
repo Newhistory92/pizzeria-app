@@ -1,0 +1,57 @@
+'use client';
+
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
+import { fetchBusinessHours, fetchStaffEmails, fetchStoreSettings, fetchZones } from './api';
+import type { AdminZone, BusinessHoursEntry, StaffAllowedEmail, StoreSettings } from './types';
+
+/**
+ * `STORE_STATUS_KEY` no se redefine acá — vive en `lib/orders/keys.ts` y se
+ * reexporta para que la pantalla de Configuración (Task 9, la tarjeta
+ * "Estado ahora") y `kitchen-header.tsx` compartan EXACTAMENTE la misma
+ * clave de React Query. Si cada pantalla tuviera la suya, pausar/reanudar
+ * desde una no invalidaría la caché de la otra.
+ */
+export { STORE_STATUS_KEY } from '../orders/keys';
+
+/**
+ * Claves de React Query del dominio de Configuración del local. Cada una es
+ * el prefijo que invalidan las mutaciones correspondientes (viven en los
+ * componentes de las Tasks 9-13, con `useMutation` + `invalidateQueries`
+ * sobre estas claves — mismo patrón que `lib/marketing/use-marketing.ts`).
+ */
+export const STORE_SETTINGS_KEY = ['store-settings'] as const;
+export const BUSINESS_HOURS_KEY = ['business-hours'] as const;
+export const ZONES_KEY = ['zones'] as const;
+export const STAFF_EMAILS_KEY = ['staff-emails'] as const;
+
+/** Configuración general del local (acepta pedidos, monto mínimo, etc.). */
+export function useStoreSettings(token: string): UseQueryResult<StoreSettings> {
+  return useQuery({
+    queryKey: STORE_SETTINGS_KEY,
+    queryFn: () => fetchStoreSettings(token),
+  });
+}
+
+/** Horarios de atención por día de la semana. */
+export function useBusinessHours(token: string): UseQueryResult<BusinessHoursEntry[]> {
+  return useQuery({
+    queryKey: BUSINESS_HOURS_KEY,
+    queryFn: () => fetchBusinessHours(token),
+  });
+}
+
+/** Zonas de entrega (polígono, costo de envío, ETA). */
+export function useZones(token: string): UseQueryResult<AdminZone[]> {
+  return useQuery({
+    queryKey: ZONES_KEY,
+    queryFn: () => fetchZones(token),
+  });
+}
+
+/** Lista blanca de emails de personal habilitados para loguearse. */
+export function useStaffEmails(token: string): UseQueryResult<StaffAllowedEmail[]> {
+  return useQuery({
+    queryKey: STAFF_EMAILS_KEY,
+    queryFn: () => fetchStaffEmails(token),
+  });
+}
