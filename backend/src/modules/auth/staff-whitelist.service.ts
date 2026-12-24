@@ -10,6 +10,11 @@ export interface CreateStaffAllowedEmailInput {
   invitedBy?: string | null;
 }
 
+export interface UpdateStaffAllowedEmailInput {
+  active?: boolean;
+  role?: UserRole;
+}
+
 @Injectable()
 export class StaffWhitelistService {
   constructor(
@@ -41,6 +46,12 @@ export class StaffWhitelistService {
     return this.staffAllowedEmails.find({ order: { createdAt: 'ASC' } });
   }
 
+  /** Búsqueda case-insensitive (columna `citext`) usada para el chequeo de duplicado. */
+  async findByEmail(email: string): Promise<StaffAllowedEmail | null> {
+    const normalized = email.toLowerCase();
+    return this.staffAllowedEmails.findOne({ where: { email: normalized } });
+  }
+
   async create(input: CreateStaffAllowedEmailInput): Promise<StaffAllowedEmail> {
     const email = input.email.toLowerCase();
     const created = this.staffAllowedEmails.create({
@@ -52,13 +63,22 @@ export class StaffWhitelistService {
     return this.staffAllowedEmails.save(created);
   }
 
-  async setActive(email: string, active: boolean): Promise<StaffAllowedEmail | null> {
+  /** Reemplaza a `setActive`: ahora también permite cambiar `role`. */
+  async update(
+    email: string,
+    input: UpdateStaffAllowedEmailInput,
+  ): Promise<StaffAllowedEmail | null> {
     const normalized = email.toLowerCase();
     const row = await this.staffAllowedEmails.findOne({ where: { email: normalized } });
     if (!row) {
       return null;
     }
-    row.active = active;
+    if (input.active !== undefined) {
+      row.active = input.active;
+    }
+    if (input.role !== undefined) {
+      row.role = input.role;
+    }
     return this.staffAllowedEmails.save(row);
   }
 }
