@@ -183,10 +183,15 @@ export function ZoneList({ token, zones, selectedZoneId, onSelect, onEdit, onNew
                   </button>
 
                   <div className="flex shrink-0 gap-2">
+                    {/* Nunca `disabled={isMutating}` acá: mismo precedente de
+                        `catalog-tab.tsx` (líneas 369-378) — el botón que abre el
+                        editor de OTRA entidad nunca se deshabilita mientras hay
+                        una mutación en vuelo de desactivar/reactivar. Un admin
+                        tiene que poder abrir el editor de una zona mientras otra
+                        fila distinta se está desactivando/reactivando. */}
                     <button
                       type="button"
                       className={BUTTON_SECONDARY}
-                      disabled={isMutating}
                       onClick={() => onEdit(zone)}
                     >
                       Editar
