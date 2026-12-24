@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { SessionGate, useGateSession } from '../../../components/session/session-gate';
 import { PerformanceTab } from '../../../components/marketing/performance-tab';
 import { CatalogTab, type EditorTarget } from '../../../components/marketing/catalog-tab';
@@ -19,6 +19,8 @@ import {
 import { fetchCombos, fetchCoupons, fetchPromotions, fetchRewards } from '../../../lib/marketing/api';
 import { periodKindFor, reportDateFor } from '../../../lib/marketing/period';
 import type { MarketingSummaryRow, PeriodChoice } from '../../../lib/marketing/types';
+import { SURFACE_RAISED } from '../../../lib/ui/surface';
+import { BUTTON_BASE } from '../../../components/stock/movement-form';
 
 type MarketingTab = 'como-van' | 'carga';
 
@@ -65,6 +67,89 @@ function editorTargetForRow(row: MarketingSummaryRow): EditorTarget | null {
     case 'quote_honor':
       return null;
   }
+}
+
+/**
+ * Resultado de buscar, en la lista de ABM correspondiente, la entidad que
+ * hay que precargar en un editor ya abierto para EDICIÓN
+ * (`editorTarget.id !== null`). Ver el comentario grande de
+ * `lookupEditorEntity` sobre por qué esto no puede colapsar a un simple
+ * `T | null`: las filas de "Cómo van" (`PerformanceTab`) vienen del
+ * resumen, no de estas cuatro listas — así que el `id` de una fila
+ * clickeada ahí puede llegar ANTES de que su lista propia haya terminado
+ * de cargar, o mientras esa lista está en error, y las dos cosas tienen
+ * que distinguirse de "no existe" o de "alta".
+ */
+type EditorEntityLookup<T> =
+  | { status: 'alta' }
+  | { status: 'loading' }
+  | { status: 'error' }
+  | { status: 'found'; entity: T };
+
+/**
+ * `id === null` es siempre alta, sin tocar la query. Si no, la entidad
+ * SÓLO se da por encontrada cuando la lista ya resolvió con éxito y el id
+ * aparece en ella — mientras la lista sigue en vuelo (`isLoading`) o
+ * terminó en error (`isError`), o si terminó bien pero el id no está,
+ * se devuelve un estado explícito (`loading`/`error`) que el render usa
+ * para NO montar el editor todavía, o para mostrar un error — nunca
+ * colapsando ninguno de esos casos a `entity: null`, que es exactamente
+ * lo que los cuatro editores de este dominio interpretan como "alta"
+ * (`promotion: null` → `PromotionEditor` arranca en modo creación, con
+ * "Guardar" cableado a `mutations.create`, mismo patrón en los otros
+ * tres). Sin esta distinción, un admin que quiere EDITAR una entidad
+ * cuya lista todavía no cargó (o falló) terminaba, sin ningún aviso,
+ * creando una entidad nueva y duplicada en vez de editar la que quería.
+ */
+function lookupEditorEntity<T extends { id: string }>(
+  id: string | null,
+  query: UseQueryResult<T[], Error>,
+): EditorEntityLookup<T> {
+  if (id === null) {
+    return { status: 'alta' };
+  }
+  if (query.isLoading) {
+    return { status: 'loading' };
+  }
+  if (query.isError) {
+    return { status: 'error' };
+  }
+  const entity = query.data?.find((item) => item.id === id) ?? null;
+  return entity ? { status: 'found', entity } : { status: 'error' };
+}
+
+const EDITOR_OVERLAY_CLASS =
+  'fixed inset-0 z-50 flex items-center justify-center bg-[color:var(--surface-scrim)] p-4';
+const EDITOR_OVERLAY_PANEL_CLASS = `flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-lg)] p-5 text-center ${SURFACE_RAISED}`;
+const EDITOR_OVERLAY_CLOSE_BUTTON = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
+
+/** Overlay mientras la lista de la entidad a editar todavía está en vuelo — nunca el editor en modo alta. */
+function EditorLoadingOverlay() {
+  return (
+    <div className={EDITOR_OVERLAY_CLASS}>
+      <div className={EDITOR_OVERLAY_PANEL_CLASS}>
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+          Cargando…
+        </p>
+      </div>
+    </div>
+  );
+}
+
+/** Overlay cuando la lista de la entidad a editar falló o terminó sin encontrarla — nunca el editor en modo alta. */
+function EditorErrorOverlay({ onClose }: { onClose: () => void }) {
+  return (
+    <div className={EDITOR_OVERLAY_CLASS}>
+      <div role="alert" className={EDITOR_OVERLAY_PANEL_CLASS}>
+        <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
+          No se pudo cargar esta entidad para editarla.
+        </p>
+        <button type="button" className={EDITOR_OVERLAY_CLOSE_BUTTON} onClick={onClose}>
+          Cerrar
+        </button>
+      </div>
+    </div>
+  );
 }
 
 /**
@@ -175,22 +260,11 @@ function MarketingScreen() {
     setEditorTarget(null);
   }
 
-  const editingPromotion =
-    editorTarget?.kind === 'promotion' && editorTarget.id !== null
-      ? (promotionsQuery.data?.find((promotion) => promotion.id === editorTarget.id) ?? null)
-      : null;
-  const editingCoupon =
-    editorTarget?.kind === 'coupon' && editorTarget.id !== null
-      ? (couponsQuery.data?.find((coupon) => coupon.id === editorTarget.id) ?? null)
-      : null;
-  const editingCombo =
-    editorTarget?.kind === 'combo' && editorTarget.id !== null
-      ? (combosQuery.data?.find((combo) => combo.id === editorTarget.id) ?? null)
-      : null;
-  const editingReward =
-    editorTarget?.kind === 'reward' && editorTarget.id !== null
-      ? (rewardsQuery.data?.find((reward) => reward.id === editorTarget.id) ?? null)
-      : null;
+  const promotionLookup =
+    editorTarget?.kind === 'promotion' ? lookupEditorEntity(editorTarget.id, promotionsQuery) : null;
+  const couponLookup = editorTarget?.kind === 'coupon' ? lookupEditorEntity(editorTarget.id, couponsQuery) : null;
+  const comboLookup = editorTarget?.kind === 'combo' ? lookupEditorEntity(editorTarget.id, combosQuery) : null;
+  const rewardLookup = editorTarget?.kind === 'reward' ? lookupEditorEntity(editorTarget.id, rewardsQuery) : null;
 
   return (
     <div className="flex min-h-full flex-col gap-4 bg-[color:var(--color-bg)] px-4 py-4">
@@ -250,35 +324,46 @@ function MarketingScreen() {
 
       {tab === 'carga' && <CatalogTab token={token} onOpenEditor={setEditorTarget} />}
 
-      {editorTarget?.kind === 'promotion' && (
+      {promotionLookup?.status === 'loading' && <EditorLoadingOverlay />}
+      {promotionLookup?.status === 'error' && <EditorErrorOverlay onClose={handleCloseEditor} />}
+      {(promotionLookup?.status === 'alta' || promotionLookup?.status === 'found') && (
         <PromotionEditor
-          key={editorTarget.id ?? 'new'}
+          key={editorTarget?.id ?? 'new'}
           token={token}
-          promotion={editingPromotion}
+          promotion={promotionLookup.status === 'found' ? promotionLookup.entity : null}
           onClose={handleCloseEditor}
         />
       )}
-      {editorTarget?.kind === 'coupon' && (
+
+      {couponLookup?.status === 'loading' && <EditorLoadingOverlay />}
+      {couponLookup?.status === 'error' && <EditorErrorOverlay onClose={handleCloseEditor} />}
+      {(couponLookup?.status === 'alta' || couponLookup?.status === 'found') && (
         <CouponEditor
-          key={editorTarget.id ?? 'new'}
+          key={editorTarget?.id ?? 'new'}
           token={token}
-          coupon={editingCoupon}
+          coupon={couponLookup.status === 'found' ? couponLookup.entity : null}
           onClose={handleCloseEditor}
         />
       )}
-      {editorTarget?.kind === 'combo' && (
+
+      {comboLookup?.status === 'loading' && <EditorLoadingOverlay />}
+      {comboLookup?.status === 'error' && <EditorErrorOverlay onClose={handleCloseEditor} />}
+      {(comboLookup?.status === 'alta' || comboLookup?.status === 'found') && (
         <ComboEditor
-          key={editorTarget.id ?? 'new'}
+          key={editorTarget?.id ?? 'new'}
           token={token}
-          combo={editingCombo}
+          combo={comboLookup.status === 'found' ? comboLookup.entity : null}
           onClose={handleCloseEditor}
         />
       )}
-      {editorTarget?.kind === 'reward' && (
+
+      {rewardLookup?.status === 'loading' && <EditorLoadingOverlay />}
+      {rewardLookup?.status === 'error' && <EditorErrorOverlay onClose={handleCloseEditor} />}
+      {(rewardLookup?.status === 'alta' || rewardLookup?.status === 'found') && (
         <RewardEditor
-          key={editorTarget.id ?? 'new'}
+          key={editorTarget?.id ?? 'new'}
           token={token}
-          reward={editingReward}
+          reward={rewardLookup.status === 'found' ? rewardLookup.entity : null}
           onClose={handleCloseEditor}
         />
       )}

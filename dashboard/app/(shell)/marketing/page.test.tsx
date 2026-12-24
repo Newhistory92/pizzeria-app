@@ -300,4 +300,78 @@ describe('/marketing', () => {
 
     await waitFor(() => expect(screen.getByLabelText('Nombre')).toHaveValue('Promo Dos'));
   });
+
+  it('no abre en modo alta mientras la lista de la entidad todavía no cargó', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary({ rows: [summaryRow({ sourceId: 'promo-1', name: 'Promo Uno' })] }));
+      }),
+    );
+
+    let resolvePromotions: (value: unknown[]) => void = () => {};
+    const promotionsPromise = new Promise<unknown[]>((resolve) => {
+      resolvePromotions = resolve;
+    });
+    server.use(
+      http.get('*/promotions-admin/promotions', async () => {
+        const list = await promotionsPromise;
+        return HttpResponse.json(list);
+      }),
+    );
+
+    renderPage();
+
+    // Espera a que la cadena del día comercial termine (ver el mismo
+    // comentario en el test de "remontar al pasar de una entidad a otra")
+    // antes de clickear la fila, para no agarrar un nodo ya desmontado.
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await screen.findByText('Promo Uno'));
+
+    // Mientras la lista de promociones sigue en vuelo, el editor NUNCA se
+    // abre en modo alta (ver el comentario de `lookupEditorEntity`) — se
+    // ve un overlay de carga en su lugar, y "Nueva promoción"/el campo
+    // "Nombre" (que un alta mostraría de entrada) no aparecen.
+    await screen.findByText('Cargando…');
+    expect(screen.queryByText('Nueva promoción')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
+
+    resolvePromotions([promotionDto({ id: 'promo-1', name: 'Promo Uno' })]);
+
+    // Apenas la lista resuelve con la entidad real, el editor se monta en
+    // modo EDICIÓN con sus datos reales — nunca quedó, ni por un instante
+    // visible, mostrando el formulario de alta.
+    await waitFor(() => expect(screen.getByLabelText('Nombre')).toHaveValue('Promo Uno'));
+    expect(screen.getByText('Editar promoción')).toBeInTheDocument();
+  });
+
+  it('no abre en modo alta si la lista de la entidad falló al cargar', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary({ rows: [summaryRow({ sourceId: 'promo-1', name: 'Promo Uno' })] }));
+      }),
+      http.get('*/promotions-admin/promotions', () => HttpResponse.json({ message: 'error' }, { status: 500 })),
+    );
+
+    renderPage();
+
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await screen.findByText('Promo Uno'));
+
+    // La lista falló (500): nunca se cae a "alta" por no encontrar el id
+    // — se ve un error explícito, con forma de cerrar, y "Nueva
+    // promoción"/el campo "Nombre" jamás aparecen.
+    const errorOverlay = await screen.findByRole('alert');
+    expect(errorOverlay).toHaveTextContent(/no se pudo cargar/i);
+    expect(screen.queryByText('Nueva promoción')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Nombre')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
 });
