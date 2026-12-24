@@ -220,6 +220,38 @@ describe('ComboEditor', () => {
     });
   });
 
+  // Finding 4 (revisión final del branch completo): `updateCombo` sólo
+  // valida y reemplaza `items` cuando el `PATCH` la trae — si el admin no
+  // tocó ningún ítem en esta sesión de edición, el editor tiene que omitir
+  // `items` por completo, aunque algo MÁS haya cambiado (acá, sólo
+  // "Activo"). El combo de este test tiene un ítem cuya masa/tamaño ya NO
+  // tiene precio (`crust-3` + `size-2`, igual que el test de "sin precio"
+  // de arriba) — si el editor igual mandara `items` (o corriera su
+  // pre-validación local), este guardado nunca podría completarse; el
+  // punto del test es demostrar que ninguna de las dos cosas pasa.
+  it('al tocar sólo "Activo" sin tocar ningún ítem, omite "items" del PATCH (aunque esos ítems ya no sean priceable)', async () => {
+    let patchBody: unknown = null;
+    const existingCombo = combo({
+      items: [{ productId: 'prod-1', sizeId: 'size-2', crustId: 'crust-3', quantity: 1 }],
+    });
+    server.use(
+      http.patch('*/admin/combos/:id', async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json({ ...existingCombo, active: false });
+      }),
+    );
+
+    const { onClose } = renderEditor({ combo: existingCombo });
+    await screen.findByLabelText('Nombre');
+
+    fireEvent.click(screen.getByLabelText('Activo'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(patchBody).not.toHaveProperty('items');
+    expect(patchBody).toMatchObject({ name: existingCombo.name, active: false });
+  });
+
   // Revisión (Important 1): `CreateComboInput` no tiene campo `active` —
   // `CatalogAdminController.createCombo` siempre crea el combo activo. Un
   // checkbox editable en alta sería mentira (destildarlo no evitaría que

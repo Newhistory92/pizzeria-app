@@ -260,6 +260,20 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
   const [priceError, setPriceError] = useState<string | null>(null);
   const [itemsError, setItemsError] = useState<string | null>(null);
 
+  /**
+   * Finding 4 (revisión final del branch completo): `updateCombo` sólo
+   * valida y reemplaza `items` cuando `body.items !== undefined`
+   * (`catalog-admin.controller.ts`) — igual que `tripleTouched` en
+   * `RewardEditor`/`validFromTouched`+`validToTouched` en `CouponEditor`,
+   * esto rastrea si el admin tocó de verdad la lista de ítems EN ESTA
+   * sesión de edición (agregó/quitó una fila, o cambió producto/tamaño/
+   * masa/cantidad de alguna). Arranca en `false` en cada carga (alta o
+   * edición de OTRO combo). En ALTA no importa: `items` siempre es
+   * obligatorio y siempre viaja, sin importar este flag (ver `isItemsTouched`
+   * más abajo).
+   */
+  const [itemsTouched, setItemsTouched] = useState(false);
+
   // Patrón "ajustar estado durante el render" (mismo que `PromotionEditor`):
   // al pasar de alta a edición (u otro combo) el form se reinicia una sola
   // vez.
@@ -270,6 +284,7 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
     setNameError(null);
     setPriceError(null);
     setItemsError(null);
+    setItemsTouched(false);
   }
 
   // Ver el comentario de `wasPendingRef` en `PromotionEditor`: mismo patrón.
@@ -290,6 +305,7 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
   const isUnchanged = isEdit && snapshot !== null && JSON.stringify(snapshotFromForm(form)) === JSON.stringify(snapshot);
 
   function handleAddItem() {
+    setItemsTouched(true);
     setForm((prev) => ({
       ...prev,
       items: [
@@ -306,10 +322,12 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
   }
 
   function handleRemoveItem(rowKey: string) {
+    setItemsTouched(true);
     setForm((prev) => ({ ...prev, items: prev.items.filter((row) => row.rowKey !== rowKey) }));
   }
 
   function handleItemChange(rowKey: string, patch: Partial<Omit<ComboItemRowState, 'rowKey'>>) {
+    setItemsTouched(true);
     setForm((prev) => ({
       ...prev,
       items: prev.items.map((row) => (row.rowKey === rowKey ? { ...row, ...patch } : row)),
@@ -333,30 +351,52 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
     const priceInvalid = priceCents === null;
     setPriceError(priceInvalid ? 'El precio tiene que ser un número entero mayor a cero.' : null);
 
-    const itemsPayload = itemsPayloadFromRows(form.items);
-    const itemsEmpty = form.items.length === 0;
-    const hasIncompleteSelection = itemsPayload.some(
-      (item) => item.productId === '' || item.sizeId === '' || item.crustId === '',
-    );
-    const hasDuplicateTuple = hasDuplicateItemTuple(itemsPayload);
-    // La validación de precio por ítem necesita el catálogo de masas
-    // realmente cargado — mientras `crusts` sigue vacío por estar en vuelo
-    // (no porque falte de verdad), este chequeo se salta en vez de bloquear
-    // con un falso positivo.
-    const hasMissingPrice = catalogReady && itemsPayload.some((item) => itemHasMissingPrice(item, crusts));
-    const hasInvalidQuantity = itemsPayload.some((item) => item.quantity === null);
+    // Finding 4: en alta, `items` siempre es obligatorio y siempre viaja. En
+    // edición, sólo se valida y se manda si el admin de verdad tocó la lista
+    // de ítems en esta sesión (`itemsTouched`) — si no la tocó, se omite por
+    // completo la validación de precio por ítem (`assertItemsPriceable`) Y la
+    // clave `items` del `PATCH`, para no volver a disparar esa revalidación
+    // sobre ítems que el admin ni miró. Mismo criterio que `tripleTouched` de
+    // `RewardEditor` para `productId`/`sizeId`/`crustId`.
+    const isItemsTouched = combo === null || itemsTouched;
 
     let itemsErrorMessage: string | null = null;
-    if (itemsEmpty) {
-      itemsErrorMessage = 'Agregá al menos un ítem.';
-    } else if (hasIncompleteSelection) {
-      itemsErrorMessage = 'Completá producto, tamaño y masa de cada ítem.';
-    } else if (hasDuplicateTuple) {
-      itemsErrorMessage = 'No podés repetir el mismo producto, tamaño y masa en dos ítems.';
-    } else if (hasMissingPrice) {
-      itemsErrorMessage = 'Hay un ítem sin precio para esa combinación de masa y tamaño.';
-    } else if (hasInvalidQuantity) {
-      itemsErrorMessage = 'La cantidad de cada ítem tiene que ser un entero mayor a cero.';
+    let items: AdminComboItemDto[] | undefined;
+
+    if (isItemsTouched) {
+      const itemsPayload = itemsPayloadFromRows(form.items);
+      const itemsEmpty = form.items.length === 0;
+      const hasIncompleteSelection = itemsPayload.some(
+        (item) => item.productId === '' || item.sizeId === '' || item.crustId === '',
+      );
+      const hasDuplicateTuple = hasDuplicateItemTuple(itemsPayload);
+      // La validación de precio por ítem necesita el catálogo de masas
+      // realmente cargado — mientras `crusts` sigue vacío por estar en vuelo
+      // (no porque falte de verdad), este chequeo se salta en vez de bloquear
+      // con un falso positivo.
+      const hasMissingPrice = catalogReady && itemsPayload.some((item) => itemHasMissingPrice(item, crusts));
+      const hasInvalidQuantity = itemsPayload.some((item) => item.quantity === null);
+
+      if (itemsEmpty) {
+        itemsErrorMessage = 'Agregá al menos un ítem.';
+      } else if (hasIncompleteSelection) {
+        itemsErrorMessage = 'Completá producto, tamaño y masa de cada ítem.';
+      } else if (hasDuplicateTuple) {
+        itemsErrorMessage = 'No podés repetir el mismo producto, tamaño y masa en dos ítems.';
+      } else if (hasMissingPrice) {
+        itemsErrorMessage = 'Hay un ítem sin precio para esa combinación de masa y tamaño.';
+      } else if (hasInvalidQuantity) {
+        itemsErrorMessage = 'La cantidad de cada ítem tiene que ser un entero mayor a cero.';
+      }
+
+      if (itemsErrorMessage === null) {
+        items = itemsPayload.map((item) => ({
+          productId: item.productId,
+          sizeId: item.sizeId,
+          crustId: item.crustId,
+          quantity: item.quantity as number,
+        }));
+      }
     }
     setItemsError(itemsErrorMessage);
 
@@ -364,27 +404,26 @@ export function ComboEditor({ token, combo, onClose }: ComboEditorProps) {
       return;
     }
 
-    const items: AdminComboItemDto[] = itemsPayload.map((item) => ({
-      productId: item.productId,
-      sizeId: item.sizeId,
-      crustId: item.crustId,
-      quantity: item.quantity as number,
-    }));
-
     if (combo === null) {
-      const input: CreateComboInput = { name: trimmedName, priceCents: priceCents as number, items };
+      const input: CreateComboInput = {
+        name: trimmedName,
+        priceCents: priceCents as number,
+        items: items as AdminComboItemDto[],
+      };
       mutations.create(input);
     } else {
       // `items` viaja siempre como reemplazo completo de la lista actual —
       // nunca un diff contra lo que había al abrir el editor (el backend no
-      // soporta un diff de ítems de combo). `priceCents`/`active` también
-      // viajan completos: al llegar acá `isUnchanged` ya descartó el no-op,
-      // así que este `PATCH` siempre trae al menos un cambio real.
+      // soporta un diff de ítems de combo) — pero SÓLO si `isItemsTouched`;
+      // si no, la clave se omite por completo (ver el comentario grande de
+      // más arriba). `priceCents`/`active` también viajan completos: al
+      // llegar acá `isUnchanged` ya descartó el no-op, así que este `PATCH`
+      // siempre trae al menos un cambio real.
       const input: UpdateComboInput = {
         name: trimmedName,
         priceCents: priceCents as number,
         active: form.active,
-        items,
+        ...(isItemsTouched ? { items: items as AdminComboItemDto[] } : {}),
       };
       mutations.update(combo.id, input);
     }
