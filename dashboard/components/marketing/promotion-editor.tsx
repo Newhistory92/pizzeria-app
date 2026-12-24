@@ -58,6 +58,22 @@ function emptyForm(): FormState {
   };
 }
 
+/**
+ * El backend devuelve `startTime`/`endTime` como salen de una columna
+ * Postgres `TIME` — casi siempre `"HH:MM:SS"` (ver `toAdminPromotionDto`) —
+ * pero `<input type="time">` sólo entiende y sólo emite `"HH:MM"`. Sin esta
+ * normalización, precargar el form con el valor crudo del backend y después
+ * cambiar SÓLO uno de los dos campos (el otro queda intacto, con segundos)
+ * deja la franja en dos formatos distintos; la comparación de igualdad de
+ * `handleSave` (revisión Important 1) los ve como "distintos" aunque
+ * representen la misma hora, así que una franja en verdad ambigua
+ * (`"18:00:00"` contra `"18:00"`) se cuela hasta el backend y recién ahí
+ * cae con un 400 — en vez de bloquearse acá, como pide el diseño.
+ */
+function normalizeTimeForInput(time: string): string {
+  return time.slice(0, 5);
+}
+
 function formFromPromotion(promotion: AdminPromotionDto): FormState {
   return {
     name: promotion.name,
@@ -66,8 +82,8 @@ function formFromPromotion(promotion: AdminPromotionDto): FormState {
     discountAmountText:
       promotion.discountAmountCents !== null ? formatCentsForInput(promotion.discountAmountCents) : '',
     daysOfWeekText: promotion.daysOfWeek.join(','),
-    startTime: promotion.startTime,
-    endTime: promotion.endTime,
+    startTime: normalizeTimeForInput(promotion.startTime),
+    endTime: normalizeTimeForInput(promotion.endTime),
     active: promotion.active,
   };
 }
@@ -200,7 +216,12 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
     setDaysError(daysResult.error);
 
     const timeMissing = form.startTime.trim() === '' || form.endTime.trim() === '';
-    const timeEqual = !timeMissing && form.startTime === form.endTime;
+    // `normalizeTimeForInput` acá también, no sólo al precargar (revisión
+    // Important 1): defensa en profundidad para que esta comparación nunca
+    // dependa de que las dos claves del form hayan pasado por el mismo
+    // camino de carga — compara siempre dos valores "HH:MM".
+    const timeEqual =
+      !timeMissing && normalizeTimeForInput(form.startTime) === normalizeTimeForInput(form.endTime);
     setTimeError(
       timeMissing
         ? 'Definí la hora de inicio y la hora de fin.'

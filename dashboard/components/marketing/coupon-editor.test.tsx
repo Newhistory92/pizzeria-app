@@ -93,6 +93,67 @@ describe('CouponEditor', () => {
     expect(patchBody).not.toHaveProperty('discountPercent');
   });
 
+  // Regresión (revisión de Task 12, Important 2): el backend interpreta una
+  // fecha pelada ("YYYY-MM-DD") como medianoche UTC. Si "desde" y "hasta"
+  // usaran la misma medianoche, un cupón de un solo día (mismo "desde" que
+  // "hasta") sería rechazado por el backend (`validTo` tiene que ser
+  // ESTRICTAMENTE posterior a `validFrom`) — acá se verifica que el form
+  // ancla "desde" al principio del día y "hasta" al final de ESE MISMO día,
+  // así que un cupón de un día es representable y la request sale.
+  it('manda la vigencia como inicio y fin del día elegido, y permite un cupón de un solo día', async () => {
+    let createBody: unknown = null;
+    server.use(
+      http.post('*/promotions-admin/coupons', async ({ request }) => {
+        createBody = await request.json();
+        return HttpResponse.json(cupon());
+      }),
+    );
+
+    const { onClose } = renderEditor();
+    fillRequiredFields();
+    fireEvent.change(screen.getByLabelText('Válido desde'), { target: { value: '2026-12-31' } });
+    fireEvent.change(screen.getByLabelText('Válido hasta'), { target: { value: '2026-12-31' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(
+      screen.queryByText('La fecha "hasta" no puede ser anterior a la fecha "desde".'),
+    ).not.toBeInTheDocument();
+    expect(createBody).toEqual(
+      expect.objectContaining({ validFrom: '2026-12-31T00:00:00.000Z', validTo: '2026-12-31T23:59:59.999Z' }),
+    );
+  });
+
+  // Regresión (revisión de Task 12, Important 2): el backend sólo toca
+  // `valid_from`/`valid_to` si la clave está presente en el body del PATCH
+  // (`validFromTouched = body?.validFrom !== undefined`). Antes de este
+  // fix, el form reenviaba siempre las dos fechas en cada guardado — editar
+  // CUALQUIER otro campo corría en silencio la vigencia real a medianoche/
+  // fin de día UTC aunque nadie hubiera tocado una fecha.
+  it('al editar sin tocar las fechas de vigencia, el PATCH no las reenvía', async () => {
+    let patchBody: unknown = null;
+    server.use(
+      http.patch('*/promotions-admin/coupons/:id', async ({ request }) => {
+        patchBody = await request.json();
+        return HttpResponse.json(cupon());
+      }),
+    );
+
+    const { onClose } = renderEditor({
+      coupon: cupon({ validFrom: '2026-01-01T00:00:00.000Z', validTo: '2026-12-31T23:59:59.999Z' }),
+    });
+
+    // Sólo se toca "Activo" — nunca las fechas.
+    fireEvent.click(screen.getByLabelText('Activo'));
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(patchBody).not.toHaveProperty('validFrom');
+    expect(patchBody).not.toHaveProperty('validTo');
+    expect(patchBody).toMatchObject({ active: false });
+  });
+
   it('un guardado fallido deja el modal abierto y no llama onClose', async () => {
     server.use(
       http.post('*/promotions-admin/coupons', () => HttpResponse.json({ message: 'boom' }, { status: 500 })),

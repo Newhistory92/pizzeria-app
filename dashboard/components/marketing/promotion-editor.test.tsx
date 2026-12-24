@@ -76,6 +76,29 @@ describe('PromotionEditor', () => {
     expect(onClose).not.toHaveBeenCalled();
   });
 
+  // Regresión (revisión de Task 12, Important 1): el backend real devuelve
+  // los horarios como "HH:MM:SS" (columna Postgres `TIME`), pero
+  // `<input type="time">` sólo emite "HH:MM". Si sólo se normalizara al
+  // comparar y no también al precargar (o viceversa), cambiar nada más que
+  // uno de los dos campos a la misma hora que el otro (ya precargado con
+  // segundos) tenía que seguir detectándose como franja ambigua.
+  it('en modo edición, detecta la franja ambigua aunque los horarios precargados tengan segundos y el campo tocado no', () => {
+    const { onClose } = renderEditor({
+      promotion: promo({ startTime: '18:00:00', endTime: '23:00:00' }),
+    });
+
+    // Sólo se toca "Hora de fin", vía el mismo input nativo que el usuario
+    // usaría — nunca "18:00:00" a mano, eso es lo que ya hacía la precarga.
+    fireEvent.change(screen.getByLabelText('Hora de fin'), { target: { value: '18:00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(
+      screen.getByText('La hora de inicio tiene que ser distinta de la hora de fin.'),
+    ).toHaveAttribute('role', 'alert');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('rechaza días de semana repetidos', () => {
     const { onClose } = renderEditor();
 

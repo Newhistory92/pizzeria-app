@@ -83,6 +83,43 @@ function formFromCoupon(coupon: AdminCouponDto): FormState {
 }
 
 /**
+ * `validFrom`/`validTo` viajan como datetime ISO completo, no como la fecha
+ * pelada (`"YYYY-MM-DD"`) que entrega el `<input type="date">` — revisión
+ * (Important 2): el backend hace `new Date(raw)`, que para una fecha pelada
+ * da medianoche UTC. Si las dos puntas usaran esa misma medianoche, un
+ * cupón de un solo día (mismo "desde" que "hasta") sería imposible de crear
+ * — `validTo` tiene que ser ESTRICTAMENTE posterior a `validFrom`, y las dos
+ * fechas iguales dan el mismo instante. Ancla acá "desde" al principio del
+ * día elegido y "hasta" al final de ESE MISMO día, siempre en UTC, para que
+ * un cupón de un día sea representable y la comparación de arriba sea
+ * consistente con lo que de verdad se manda.
+ *
+ * Ojo: esto NO es una resolución completa de huso horario — el backend
+ * resuelve el huso horario real de la tienda sólo para el día comercial
+ * (`store-hours.service.ts`, `readTimezone`/`store_settings.timezone`), no
+ * para la vigencia de un cupón (`discount-evaluator.service.ts` compara
+ * `valid_from`/`valid_to` tal cual contra el momento del pedido, sin ningún
+ * ajuste de huso horario). Este editor no tiene forma de conocer ese huso
+ * horario configurado (no hay ningún fetch de `store_settings` en el
+ * dashboard todavía) — anclar en UTC en vez de en el huso horario real de
+ * la tienda dejaba en una tienda en UTC-3 un cupón "hasta el 31/12" vencido
+ * desde las 21:00 (hora local) del 30/12 en la versión vieja (`"YYYY-MM-DD"`
+ * pelada, interpretada como medianoche UTC del 31). Con el fin de día acá
+ * el corte real pasa a las 20:59 (hora local) del 31 en vez de las 21:00
+ * del 30 — bastante mejor, pero sigue siendo unas horas antes de la
+ * medianoche local real. Arreglar eso del todo requiere que el backend
+ * exponga el huso horario de la tienda a este formulario, que es
+ * infraestructura nueva fuera del alcance de esta tarea.
+ */
+function startOfDayIso(dateText: string): string {
+  return `${dateText}T00:00:00.000Z`;
+}
+
+function endOfDayIso(dateText: string): string {
+  return `${dateText}T23:59:59.999Z`;
+}
+
+/**
  * Misma regla tipo/valor que `PromotionEditor` (ver su comentario) — se
  * reimplementa acá en vez de importarse porque el brief de esta tarea sólo
  * autoriza crear estos dos archivos de componente, no un módulo compartido
@@ -155,6 +192,19 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
   const [usageLimitTotalError, setUsageLimitTotalError] = useState<string | null>(null);
   const [validityError, setValidityError] = useState<string | null>(null);
 
+  // Revisión (Important 2): el `PATCH` de cupones del backend trata cada
+  // clave de vigencia como "tocada" únicamente si la clave está PRESENTE en
+  // el body (`validFromTouched = body?.validFrom !== undefined`,
+  // `promotions-admin.controller.ts`) — nunca por si el valor cambió o no.
+  // Sin rastrear esto acá, `handleSave` reenviaba siempre las dos fechas en
+  // cada edición (aunque el usuario sólo hubiera tocado, por decir,
+  // "Activo"), y cada reenvío las reinterpreta como inicio/fin de día en
+  // UTC — corriendo en silencio la vigencia real aunque nadie haya tocado
+  // una fecha. Arranca en `false` en cada carga (alta o edición de OTRO
+  // cupón) y se prende sólo al editar el campo correspondiente.
+  const [validFromTouched, setValidFromTouched] = useState(false);
+  const [validToTouched, setValidToTouched] = useState(false);
+
   if (loadedKey !== loadKey) {
     setLoadedKey(loadKey);
     setForm(coupon ? formFromCoupon(coupon) : emptyForm());
@@ -165,6 +215,8 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
     setUsageLimitPerUserError(null);
     setUsageLimitTotalError(null);
     setValidityError(null);
+    setValidFromTouched(false);
+    setValidToTouched(false);
   }
 
   // Ver el comentario de `wasPendingRef` en `PromotionEditor`: mismo patrón,
@@ -213,10 +265,14 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
 
     const validFromTrimmed = form.validFrom.trim();
     const validToTrimmed = form.validTo.trim();
+    // Comparación sobre los mismos límites inicio/fin de día que
+    // `validFromPayload`/`validToPayload` van a mandar (ver su comentario)
+    // — nunca sobre las dos fechas peladas, que haría rechazar un cupón de
+    // un solo día (mismo "desde" que "hasta") por iguales.
     let validityInvalid = false;
     if (validFromTrimmed !== '' && validToTrimmed !== '') {
-      const fromDate = new Date(validFromTrimmed);
-      const toDate = new Date(validToTrimmed);
+      const fromDate = new Date(startOfDayIso(validFromTrimmed));
+      const toDate = new Date(endOfDayIso(validToTrimmed));
       if (
         !Number.isNaN(fromDate.getTime()) &&
         !Number.isNaN(toDate.getTime()) &&
@@ -225,7 +281,7 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
         validityInvalid = true;
       }
     }
-    setValidityError(validityInvalid ? 'La fecha "hasta" tiene que ser posterior a la fecha "desde".' : null);
+    setValidityError(validityInvalid ? 'La fecha "hasta" no puede ser anterior a la fecha "desde".' : null);
 
     if (
       codeInvalid ||
@@ -239,8 +295,11 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
       return;
     }
 
-    const validFrom = validFromTrimmed === '' ? null : validFromTrimmed;
-    const validTo = validToTrimmed === '' ? null : validToTrimmed;
+    // Inicio del día elegido para "desde", fin de ESE MISMO día para
+    // "hasta" (ver el comentario de `startOfDayIso`/`endOfDayIso`) — nunca
+    // la fecha pelada tal cual.
+    const validFromPayload = validFromTrimmed === '' ? null : startOfDayIso(validFromTrimmed);
+    const validToPayload = validToTrimmed === '' ? null : endOfDayIso(validToTrimmed);
 
     if (coupon === null) {
       const input: CreateCouponInput = {
@@ -254,8 +313,8 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
         minOrderAmountCents: minOrderCents as number,
         usageLimitPerUser: usageLimitPerUser.value,
         usageLimitTotal: usageLimitTotal.value,
-        validFrom,
-        validTo,
+        validFrom: validFromPayload,
+        validTo: validToPayload,
         active: form.active,
       };
       mutations.create(input);
@@ -267,14 +326,20 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
         minOrderAmountCents: minOrderCents as number,
         usageLimitPerUser: usageLimitPerUser.value,
         usageLimitTotal: usageLimitTotal.value,
-        validFrom,
-        validTo,
         active: form.active,
         // Edición: se manda sólo el tipo nuevo y su propio valor — el campo
         // del tipo viejo se omite (no se manda en `null`), el backend ya lo
         // limpia solo al ver el `discountType` nuevo.
         ...(form.discountType === 'percent' ? { discountPercent: discountResult.percent } : {}),
         ...(form.discountType === 'fixed' ? { discountAmountCents: discountResult.amountCents } : {}),
+        // Revisión (Important 2): el backend trata `validFrom`/`validTo`
+        // como "tocado" sólo si la clave está presente en el body — si el
+        // usuario no editó la fecha, la clave se omite por completo, nunca
+        // se reenvía el valor actual (eso correría en silencio la vigencia
+        // real a medianoche/fin de día UTC en cada edición de cualquier
+        // otro campo).
+        ...(validFromTouched ? { validFrom: validFromPayload } : {}),
+        ...(validToTouched ? { validTo: validToPayload } : {}),
       };
       mutations.update(coupon.id, input);
     }
@@ -471,7 +536,10 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
                   aria-label="Válido desde"
                   value={form.validFrom}
                   disabled={isBusy}
-                  onChange={(event) => setForm((prev) => ({ ...prev, validFrom: event.target.value }))}
+                  onChange={(event) => {
+                    setForm((prev) => ({ ...prev, validFrom: event.target.value }));
+                    setValidFromTouched(true);
+                  }}
                   className={TEXT_INPUT}
                 />
               </label>
@@ -484,7 +552,10 @@ export function CouponEditor({ token, coupon, onClose }: CouponEditorProps) {
                   aria-label="Válido hasta"
                   value={form.validTo}
                   disabled={isBusy}
-                  onChange={(event) => setForm((prev) => ({ ...prev, validTo: event.target.value }))}
+                  onChange={(event) => {
+                    setForm((prev) => ({ ...prev, validTo: event.target.value }));
+                    setValidToTouched(true);
+                  }}
                   className={TEXT_INPUT}
                 />
               </label>
