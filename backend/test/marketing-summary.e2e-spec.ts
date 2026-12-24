@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import { dataSource } from '../src/database/data-source';
+import { currentBusinessDate } from '../src/modules/finance/business-day';
 import { FinanceService } from '../src/modules/finance/finance.service';
 import { MarketingSummaryService } from '../src/modules/promotions/marketing-summary.service';
 
@@ -425,5 +426,21 @@ describe('Resumen de marketing (e2e)', () => {
       unitsSold: 2,
       revenueCents: 2000,
     });
+  });
+
+  it('currentBusinessDate siempre es el día comercial en curso, no la fecha pedida', async () => {
+    // Fecha explícita bien distinta de "hoy": si el campo de la respuesta
+    // la reflejara a ELLA (en vez de al día comercial real), este test lo
+    // detecta sin depender de qué día sea "hoy" en el momento de correrlo.
+    const diaPedido = '2034-04-27';
+    const hoyEsperado = currentBusinessDate(new Date(), TZ, CUTOFF_HOUR);
+
+    const summary = await service.summary('daily', diaPedido);
+
+    expect(summary.currentBusinessDate).not.toBe(diaPedido);
+    expect(summary.currentBusinessDate).toBe(hoyEsperado);
+    // La ventana resuelta sí tiene que seguir siendo la fecha pedida: el
+    // fix no puede filtrar por "hoy" cuando se pasó una fecha explícita.
+    expect(summary.period).toEqual({ kind: 'daily', from: diaPedido, to: diaPedido });
   });
 });

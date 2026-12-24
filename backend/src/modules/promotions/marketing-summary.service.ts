@@ -87,8 +87,15 @@ export class MarketingSummaryService {
     date: string | null,
   ): Promise<MarketingSummary> {
     const { timezone, cutoffHour } = await this.loadSettings();
-    const businessDate =
-      date ?? currentBusinessDate(new Date(), timezone, cutoffHour);
+    // `today` es el día comercial EN CURSO según el reloj del servidor,
+    // siempre — nunca lo que vino en `date`. Se usa para resolver la
+    // ventana sólo cuando `date` viene ausente (regla 10, igual que
+    // `FinanceService.report`), pero el campo `currentBusinessDate` de la
+    // respuesta SIEMPRE lo refleja a él, no a la fecha pedida: un caller que
+    // pide "ayer" no puede leer "ayer" como si fuera "hoy" en la respuesta
+    // (Task 15 encadena el próximo período a partir de este campo).
+    const today = currentBusinessDate(new Date(), timezone, cutoffHour);
+    const businessDate = date ?? today;
     const window = resolveWindow(period, businessDate);
     // Reutiliza la aritmética de día comercial de Finanzas (Task 1 del plan
     // de fundaciones): nunca reimplementarla acá.
@@ -120,7 +127,7 @@ export class MarketingSummaryService {
 
     return {
       period: window,
-      currentBusinessDate: businessDate,
+      currentBusinessDate: today,
       rows,
       combos,
       totalResignedCents,
