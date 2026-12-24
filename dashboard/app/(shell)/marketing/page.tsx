@@ -3,7 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { SessionGate, useGateSession } from '../../../components/session/session-gate';
-import { PerformanceTab } from '../../../components/marketing/performance-tab';
+import { PerformanceTab, PeriodSelector } from '../../../components/marketing/performance-tab';
 import { CatalogTab, type EditorTarget } from '../../../components/marketing/catalog-tab';
 import { PromotionEditor } from '../../../components/marketing/promotion-editor';
 import { CouponEditor } from '../../../components/marketing/coupon-editor';
@@ -18,7 +18,7 @@ import {
 } from '../../../lib/marketing/use-marketing';
 import { fetchCombos, fetchCoupons, fetchPromotions, fetchRewards } from '../../../lib/marketing/api';
 import { periodKindFor, reportDateFor } from '../../../lib/marketing/period';
-import type { MarketingSummaryRow, PeriodChoice } from '../../../lib/marketing/types';
+import type { MarketingSummaryComboRow, MarketingSummaryRow, PeriodChoice } from '../../../lib/marketing/types';
 import { SURFACE_RAISED } from '../../../lib/ui/surface';
 import { BUTTON_BASE } from '../../../components/stock/movement-form';
 
@@ -100,6 +100,22 @@ type EditorEntityLookup<T> =
  * tres). Sin esta distinción, un admin que quiere EDITAR una entidad
  * cuya lista todavía no cargó (o falló) terminaba, sin ningún aviso,
  * creando una entidad nueva y duplicada en vez de editar la que quería.
+ *
+ * Finding 2 (revisión final del branch completo, sobre el fix de la Task
+ * 15): `query.data` se chequea PRIMERO, antes que `query.isLoading`/
+ * `query.isError`. En TanStack Query v5 un REFETCH EN BACKGROUND que falla
+ * deja `status: 'error'` (`isError: true`) pero CONSERVA el `data` de la
+ * última respuesta exitosa — no lo vacía. La versión anterior chequeaba
+ * `isError` antes que `data`, así que un admin con el editor ya abierto,
+ * escribiendo, que sufría un refetch de fondo fallido (blip de red, o la
+ * propia invalidación de `useAbmMutations` del Task 8 corriendo contra una
+ * conexión intermitente) se encontraba el editor real reemplazado por el
+ * overlay de error — perdiendo lo que tenía tipeado — AUNQUE la entidad
+ * siguiera ahí, intacta, en `query.data`. Revisar `data` primero conserva
+ * el fix original de la Task 15 (nunca cae a alta cuando `id` no es null y
+ * la entidad de verdad no está) sin tratar "también hubo un refetch de
+ * fondo fallido, pero ya tengo el dato" como motivo para destruir un editor
+ * abierto.
  */
 function lookupEditorEntity<T extends { id: string }>(
   id: string | null,
@@ -108,20 +124,27 @@ function lookupEditorEntity<T extends { id: string }>(
   if (id === null) {
     return { status: 'alta' };
   }
+  const entity = query.data?.find((item) => item.id === id) ?? null;
+  if (entity) {
+    return { status: 'found', entity };
+  }
+  if (query.data !== undefined) {
+    // La lista ya resolvió con éxito (con o sin un refetch de fondo fallido
+    // encima) y el id no aparece en ella.
+    return { status: 'error' };
+  }
   if (query.isLoading) {
     return { status: 'loading' };
   }
-  if (query.isError) {
-    return { status: 'error' };
-  }
-  const entity = query.data?.find((item) => item.id === id) ?? null;
-  return entity ? { status: 'found', entity } : { status: 'error' };
+  return { status: 'error' };
 }
 
 const EDITOR_OVERLAY_CLASS =
   'fixed inset-0 z-50 flex items-center justify-center bg-[color:var(--surface-scrim)] p-4';
 const EDITOR_OVERLAY_PANEL_CLASS = `flex w-full max-w-sm flex-col items-center gap-3 rounded-[var(--radius-lg)] p-5 text-center ${SURFACE_RAISED}`;
 const EDITOR_OVERLAY_CLOSE_BUTTON = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
+/** Finding 3: botón de "Reintentar" del resumen fallido — mismo estilo secundario que el resto de los botones de este archivo. */
+const RETRY_BUTTON_CLASS = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
 
 /** Overlay mientras la lista de la entidad a editar todavía está en vuelo — nunca el editor en modo alta. */
 function EditorLoadingOverlay() {
@@ -256,6 +279,18 @@ function MarketingScreen() {
     }
   }
 
+  /**
+   * Finding 5: ruteo equivalente a `handleEditRow`, pero para las filas de
+   * la tabla de combos — que vienen de `summary.combos`
+   * (`MarketingSummaryComboRow`), no de `summary.rows`, así que no pasan
+   * por `editorTargetForRow`. A diferencia de esa función, acá no hay
+   * ningún caso análogo a `quote_honor`: todo combo de esta tabla tiene un
+   * `comboId` real.
+   */
+  function handleEditCombo(row: MarketingSummaryComboRow) {
+    setEditorTarget({ kind: 'combo', id: row.comboId });
+  }
+
   function handleCloseEditor() {
     setEditorTarget(null);
   }
@@ -299,6 +334,20 @@ function MarketingScreen() {
 
       {tab === 'como-van' && (
         <>
+          {/*
+           * Finding 3 (revisión final del branch completo): el selector de
+           * período vive ACÁ, siempre montado y siempre clickeable, sin
+           * importar en qué estado esté `summaryQuery` — nunca adentro de
+           * `PerformanceTab` (que sólo se monta con `summaryQuery.data`
+           * resuelto). Con `retry: false`/`refetchOnWindowFocus: false` en
+           * el `QueryClient` (`query-provider.tsx`), una sola consulta
+           * fallida (p. ej. al tocar "Mes") antes dejaba al admin frente a
+           * un error sin ningún control para volver a "Ayer"/"Semana" ni
+           * para reintentar el mismo período — los botones vivían adentro
+           * de la rama de éxito, que dejaba de existir.
+           */}
+          <PeriodSelector choice={choice} onChoiceChange={setChoice} />
+
           {summaryQuery.isLoading && (
             <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
               Cargando resumen…
@@ -306,18 +355,18 @@ function MarketingScreen() {
           )}
 
           {summaryQuery.isError && (
-            <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
-              No se pudo cargar el resumen.
-            </p>
+            <div className="flex items-center gap-3">
+              <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
+                No se pudo cargar el resumen.
+              </p>
+              <button type="button" className={RETRY_BUTTON_CLASS} onClick={() => void summaryQuery.refetch()}>
+                Reintentar
+              </button>
+            </div>
           )}
 
           {summaryQuery.data && (
-            <PerformanceTab
-              summary={summaryQuery.data}
-              choice={choice}
-              onChoiceChange={setChoice}
-              onEdit={handleEditRow}
-            />
+            <PerformanceTab summary={summaryQuery.data} onEdit={handleEditRow} onEditCombo={handleEditCombo} />
           )}
         </>
       )}

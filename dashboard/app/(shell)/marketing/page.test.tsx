@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,6 +8,7 @@ import { clearSession, saveSession } from '../../../lib/auth/session';
 import type { Session, Role } from '../../../lib/auth/session';
 import type { MarketingSummary, MarketingSummaryRow } from '../../../lib/marketing/types';
 import { reportDateFor } from '../../../lib/marketing/period';
+import { PROMOTIONS_KEY } from '../../../lib/marketing/use-marketing';
 import MarketingPage from './page';
 
 const redirectSpy = vi.fn();
@@ -85,13 +86,14 @@ function renderPage() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
   });
-  return render(
+  const result = render(
     <QueryClientProvider client={queryClient}>
       <SessionGate>
         <MarketingPage />
       </SessionGate>
     </QueryClientProvider>,
   );
+  return { ...result, queryClient };
 }
 
 beforeEach(() => {
@@ -373,5 +375,119 @@ describe('/marketing', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Cerrar' }));
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
+  });
+
+  // Finding 2 (revisión final del branch completo): un refetch EN SEGUNDO
+  // PLANO que falla (`isError: true`) mientras `query.data` sigue teniendo
+  // la respuesta exitosa anterior NO puede destruir un editor ya abierto
+  // con algo tipeado sin guardar — la entidad sigue ahí, en `data`, aunque
+  // la query también esté en `error` por encima.
+  it('un refetch de fondo fallido no reemplaza el editor abierto por el overlay de error (la entidad sigue en `data`)', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(buildSummary({ rows: [summaryRow({ sourceId: 'promo-1', name: 'Promo Uno' })] }));
+      }),
+      http.get('*/promotions-admin/promotions', () =>
+        HttpResponse.json([promotionDto({ id: 'promo-1', name: 'Promo Uno' })]),
+      ),
+    );
+
+    const { queryClient } = renderPage();
+
+    // Espera a que termine la cadena del día comercial (mismo motivo que en
+    // los otros tests de este archivo) antes de clickear la fila.
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await screen.findByText('Promo Uno'));
+
+    const nameInput = await screen.findByLabelText('Nombre');
+    await waitFor(() => expect(nameInput).toHaveValue('Promo Uno'));
+
+    fireEvent.change(nameInput, { target: { value: 'Promo Uno SIN GUARDAR TODAVÍA' } });
+
+    // Ahora la lista de promociones falla — pero sólo en el REFETCH, nunca
+    // reemplazando el `data` ya resuelto en la caché de React Query (v5
+    // conserva `data` ante un refetch fallido, nunca lo vacía).
+    server.use(
+      http.get('*/promotions-admin/promotions', () =>
+        HttpResponse.json({ message: 'falló el refetch' }, { status: 500 }),
+      ),
+    );
+
+    await act(async () => {
+      await queryClient.refetchQueries({ queryKey: PROMOTIONS_KEY });
+    });
+
+    // El editor real sigue montado, con lo tipeado intacto — nunca el
+    // overlay de error, y nunca el formulario de alta vacío.
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Promo Uno SIN GUARDAR TODAVÍA');
+    expect(screen.getByText('Editar promoción')).toBeInTheDocument();
+    expect(screen.queryByText(/no se pudo cargar esta entidad/i)).not.toBeInTheDocument();
+  });
+
+  // Finding 3 (revisión final del branch completo): con `retry: false` en
+  // el `QueryClient`, una consulta de resumen fallida no puede dejar al
+  // admin sin ningún control para volver a otro período, ni para
+  // reintentar el mismo — el selector tiene que seguir montado y
+  // clickeable, y tiene que haber un "Reintentar" visible.
+  it('una consulta de resumen fallida no deja sin forma de volver: el selector y "Reintentar" siguen ahí', async () => {
+    saveSession(aSession('admin'));
+    server.use(http.get('*/admin/marketing/summary', () => HttpResponse.json({ message: 'error' }, { status: 500 })));
+
+    renderPage();
+
+    const errorMsg = await screen.findByRole('alert');
+    expect(errorMsg).toHaveTextContent(/no se pudo cargar el resumen/i);
+
+    // El selector de período sigue montado y clickeable pese al error.
+    expect(screen.getByRole('button', { name: 'Ayer' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Semana' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Mes' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Semana' }));
+    // Cambiar de período dispara una consulta NUEVA (otra clave) — sigue
+    // fallando (mismo mock), pero el selector nunca desaparece.
+    await screen.findByRole('alert');
+    expect(screen.getByRole('button', { name: 'Semana' })).toHaveAttribute('aria-pressed', 'true');
+
+    // "Reintentar" también está disponible y es clickeable.
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+    await screen.findByRole('alert');
+    expect(screen.getByRole('button', { name: 'Ayer' })).toBeInTheDocument();
+  });
+
+  // Finding 5 (revisión final del branch completo): las filas de la
+  // sección de combos de "Cómo van" no eran clickeables — a diferencia de
+  // las otras tres entidades, tocar una fila de combo no abría ningún
+  // editor.
+  it('clickear una fila de combo en "Cómo van" abre el editor de ese combo', async () => {
+    saveSession(aSession('admin'));
+    let summaryCalls = 0;
+    server.use(
+      http.get('*/admin/marketing/summary', () => {
+        summaryCalls += 1;
+        return HttpResponse.json(
+          buildSummary({
+            combos: [{ comboId: 'combo-1', name: 'Combo Familiar', active: true, unitsSold: 3, revenueCents: 10_000 }],
+          }),
+        );
+      }),
+      http.get('*/admin/combos', () =>
+        HttpResponse.json([{ id: 'combo-1', name: 'Combo Familiar', priceCents: 15_000, active: true, items: [] }]),
+      ),
+    );
+
+    renderPage();
+
+    // Espera a que termine la cadena del día comercial (mismo motivo que en
+    // los tests de arriba) antes de clickear, para no agarrar un nodo que la
+    // remontada por cambio de queryKey ya desmontó.
+    await waitFor(() => expect(summaryCalls).toBeGreaterThanOrEqual(2));
+    fireEvent.click(await screen.findByText('Combo Familiar'));
+
+    await waitFor(() => expect(screen.getByLabelText('Nombre')).toHaveValue('Combo Familiar'));
+    expect(screen.getByText('Editar combo')).toBeInTheDocument();
   });
 });
