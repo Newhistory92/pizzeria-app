@@ -1,5 +1,5 @@
-import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
 import { ComboTable } from './combo-table';
 import type { MarketingSummaryComboRow } from '../../lib/marketing/types';
 
@@ -18,9 +18,7 @@ function combo(overrides: Partial<MarketingSummaryComboRow> = {}): MarketingSumm
 describe('ComboTable', () => {
   it('muestra cantidad y facturación por combo', () => {
     render(
-      <ComboTable
-        combos={[combo({ comboId: 'combo-1', name: 'Combo familiar', unitsSold: 7, revenueCents: 123_456 })]}
-      />,
+      <ComboTable combos={[combo({ comboId: 'combo-1', name: 'Combo familiar', unitsSold: 7, revenueCents: 123_456 })]} onEdit={vi.fn()} />,
     );
 
     const fila = screen.getByText('Combo familiar').closest('tr')!;
@@ -31,7 +29,7 @@ describe('ComboTable', () => {
   });
 
   it('no tiene columna de plata resignada y explica por qué', () => {
-    render(<ComboTable combos={[combo()]} />);
+    render(<ComboTable combos={[combo()]} onEdit={vi.fn()} />);
 
     const encabezados = screen.getAllByRole('columnheader').map((th) => th.textContent);
     expect(encabezados.some((texto) => /resignad/i.test(texto ?? ''))).toBe(false);
@@ -41,7 +39,7 @@ describe('ComboTable', () => {
   });
 
   it('con combos en null dice que no hay dato, sin mostrar ceros', () => {
-    render(<ComboTable combos={null} />);
+    render(<ComboTable combos={null} onEdit={vi.fn()} />);
 
     expect(screen.getByText(/no hay dato/i)).toBeInTheDocument();
     // Ningún cero literal en ningún lado del documento: ni tabla ni celdas.
@@ -50,7 +48,7 @@ describe('ComboTable', () => {
   });
 
   it('distingue un período sin combos vendidos (array vacío) de un período sin dato (null)', () => {
-    const { rerender } = render(<ComboTable combos={[]} />);
+    const { rerender } = render(<ComboTable combos={[]} onEdit={vi.fn()} />);
 
     // Array vacío: sí hay dato, es cero combos vendidos — se pinta la tabla con su estado vacío,
     // no el mensaje de "no hay dato".
@@ -58,9 +56,34 @@ describe('ComboTable', () => {
     expect(screen.getByRole('table')).toBeInTheDocument();
     expect(screen.getByText(/no hay combos/i)).toBeInTheDocument();
 
-    rerender(<ComboTable combos={null} />);
+    rerender(<ComboTable combos={null} onEdit={vi.fn()} />);
 
     expect(screen.getByText(/no hay dato/i)).toBeInTheDocument();
     expect(screen.queryByRole('table')).toBeNull();
+  });
+
+  // Finding 5 (revisión final del branch completo): `onEdit` se había
+  // perdido durante la Task 10 — las filas de esta tabla no eran
+  // clickeables, a diferencia de `DiscountTable`. Mismo patrón de
+  // click/teclado (Enter y Espacio también abren el editor).
+  it('clickear una fila llama a onEdit con esa fila', () => {
+    const onEdit = vi.fn();
+    render(<ComboTable combos={[combo({ comboId: 'combo-7', name: 'Combo Especial' })]} onEdit={onEdit} />);
+
+    fireEvent.click(screen.getByText('Combo Especial'));
+
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    expect(onEdit).toHaveBeenCalledWith(expect.objectContaining({ comboId: 'combo-7', name: 'Combo Especial' }));
+  });
+
+  it('Enter y Espacio en una fila también llaman a onEdit', () => {
+    const onEdit = vi.fn();
+    render(<ComboTable combos={[combo({ comboId: 'combo-7', name: 'Combo Especial' })]} onEdit={onEdit} />);
+
+    const fila = screen.getByText('Combo Especial').closest('tr')!;
+    fireEvent.keyDown(fila, { key: 'Enter' });
+    fireEvent.keyDown(fila, { key: ' ' });
+
+    expect(onEdit).toHaveBeenCalledTimes(2);
   });
 });

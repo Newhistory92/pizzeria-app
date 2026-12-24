@@ -3,13 +3,17 @@
 import { ComboTable } from './combo-table';
 import { DiscountTable } from './discount-table';
 import { formatMoneyFromCents } from '../../lib/format/money';
-import type { MarketingSummary, MarketingSummaryRow, PeriodChoice } from '../../lib/marketing/types';
+import type {
+  MarketingSummary,
+  MarketingSummaryComboRow,
+  MarketingSummaryRow,
+  PeriodChoice,
+} from '../../lib/marketing/types';
 
 interface PerformanceTabProps {
   summary: MarketingSummary;
-  choice: PeriodChoice;
-  onChoiceChange: (choice: PeriodChoice) => void;
   onEdit: (row: MarketingSummaryRow) => void;
+  onEditCombo: (row: MarketingSummaryComboRow) => void;
 }
 
 const PERIOD_OPTIONS: Array<{ value: PeriodChoice; label: string }> = [
@@ -37,8 +41,18 @@ const SECTION_LABEL_CLASS =
  * pestaña propio" (las dos secciones de abajo no cambian de identidad
  * según el período, solo de datos), un grupo de botones es el control más
  * simple que sigue siendo 100% operable por teclado y lector de pantalla.
+ *
+ * Finding 3 (revisión final del branch completo): este selector se
+ * EXPORTA y se monta en `page.tsx` como hermano de `PerformanceTab`, nunca
+ * adentro — `PerformanceTab` sólo se monta cuando `summaryQuery.data`
+ * existe, así que si el selector viviera adentro (como antes), UNA sola
+ * consulta de resumen fallida (con `retry: false`/`refetchOnWindowFocus:
+ * false` en el `QueryClient`, ver `query-provider.tsx`) dejaba al admin
+ * frente a un mensaje de error sin ningún botón para volver a elegir otro
+ * período — ni para reintentar el mismo. Movido acá afuera, el selector
+ * sigue montado y clickeable sin importar en qué estado esté la query.
  */
-function PeriodSelector({
+export function PeriodSelector({
   choice,
   onChoiceChange,
 }: {
@@ -67,16 +81,20 @@ function PeriodSelector({
 
 /**
  * Pestaña "Cómo van" del dashboard de marketing: arma lo ya construido
- * (`DiscountTable`, Task 9; `ComboTable`, Task 10) con el selector de
- * período y el total de plata resignada. 100% controlado por props — ni
- * fetching ni estado de `choice` propio viven acá, eso es de la página que
- * la usa (una tarea posterior).
+ * (`DiscountTable`, Task 9; `ComboTable`, Task 10) con el total de plata
+ * resignada. 100% controlado por props — ni fetching ni estado de `choice`
+ * propio viven acá, eso es de la página que la usa.
+ *
+ * El selector de período (`PeriodSelector`, exportado arriba) ya NO vive
+ * acá adentro — ver su comentario grande sobre por qué (Finding 3). Este
+ * componente sigue requiriendo `summary` completo porque sólo se monta
+ * cuando la query de resumen ya resolvió con datos; `page.tsx` es quien
+ * decide cuándo montarlo.
  */
-export function PerformanceTab({ summary, choice, onChoiceChange, onEdit }: PerformanceTabProps) {
+export function PerformanceTab({ summary, onEdit, onEditCombo }: PerformanceTabProps) {
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <PeriodSelector choice={choice} onChoiceChange={onChoiceChange} />
+      <div className="flex flex-wrap items-center justify-end gap-4">
         <div className="flex flex-col items-end gap-1">
           <span className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-muted)]">
             Plata resignada en el período
@@ -94,7 +112,7 @@ export function PerformanceTab({ summary, choice, onChoiceChange, onEdit }: Perf
 
       <div className="flex flex-col gap-2">
         <h3 className={SECTION_LABEL_CLASS}>Combos</h3>
-        <ComboTable combos={summary.combos} />
+        <ComboTable combos={summary.combos} onEdit={onEditCombo} />
       </div>
     </div>
   );

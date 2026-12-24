@@ -1,10 +1,12 @@
 'use client';
 
+import type { KeyboardEvent } from 'react';
 import { formatMoneyFromCents } from '../../lib/format/money';
 import type { MarketingSummaryComboRow } from '../../lib/marketing/types';
 
 interface ComboTableProps {
   combos: MarketingSummaryComboRow[] | null;
+  onEdit: (row: MarketingSummaryComboRow) => void;
 }
 
 const TH_CLASS = 'px-3 py-2 text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-muted)]';
@@ -32,7 +34,8 @@ const NO_DATA_MESSAGE =
 /**
  * Sección de combos de la pestaña "Cómo van" del dashboard de marketing.
  * Presentacional pura: ni fetching ni mutaciones viven acá, sólo pinta
- * `MarketingSummaryComboRow[] | null`.
+ * `MarketingSummaryComboRow[] | null` y delega el click de edición al
+ * padre.
  *
  * `combos === null` significa "sin dato confiable para este período" (ver
  * `MarketingSummaryService`, Task 4) y nunca se interpreta como cero — por
@@ -40,8 +43,24 @@ const NO_DATA_MESSAGE =
  * es un caso legítimo distinto: sí hay dato, y es que no se vendió ningún
  * combo — ahí sí se pinta la tabla, con su fila de estado vacío (mismo
  * patrón que `DiscountTable`).
+ *
+ * Finding 5 (revisión final del branch completo): `onEdit` se había
+ * perdido durante la Task 10 — a diferencia de `DiscountTable`, ninguna
+ * fila de esta tabla era clickeable, así que "Cómo van" nunca podía abrir
+ * el editor de un combo tocando su fila (el design doc lo pide para las
+ * cuatro entidades, sin excepción). Mismo patrón de click/teclado que
+ * `DiscountTable` — `tabIndex`, `onClick`, `onKeyDown` con Enter/Espacio —
+ * acá SIN la excepción de `quote_honor` de esa tabla: todas las filas de
+ * ésta tienen un combo real detrás, así que todas son clickeables.
  */
-export function ComboTable({ combos }: ComboTableProps) {
+export function ComboTable({ combos, onEdit }: ComboTableProps) {
+  function handleKeyDown(event: KeyboardEvent<HTMLTableRowElement>, row: MarketingSummaryComboRow) {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      onEdit(row);
+    }
+  }
+
   if (combos === null) {
     return (
       <div className="flex flex-col gap-2">
@@ -79,7 +98,13 @@ export function ComboTable({ combos }: ComboTableProps) {
             </tr>
           ) : (
             combos.map((row) => (
-              <tr key={row.comboId} className="border-b border-b-[color:var(--color-line)]">
+              <tr
+                key={row.comboId}
+                tabIndex={0}
+                onClick={() => onEdit(row)}
+                onKeyDown={(event) => handleKeyDown(event, row)}
+                className="cursor-pointer border-b border-b-[color:var(--color-line)]"
+              >
                 <td className={TD_CLASS}>{row.name}</td>
                 <td className={TD_CLASS}>{row.unitsSold}</td>
                 <td className={TD_CLASS}>{formatMoneyFromCents(row.revenueCents)}</td>
