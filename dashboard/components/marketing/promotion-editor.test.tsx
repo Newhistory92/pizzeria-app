@@ -1,0 +1,116 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { PromotionEditor } from './promotion-editor';
+import type { AdminPromotionDto } from '../../lib/marketing/types';
+
+// Mismo motivo que el resto de `components/**/*.test.tsx`: `apiFetch`
+// necesita una base absoluta aunque estos tests no lleguen a pegarle a la
+// red (la validación cliente corta antes).
+vi.stubEnv('NEXT_PUBLIC_API_URL', 'http://localhost');
+afterAll(() => {
+  vi.unstubAllEnvs();
+});
+
+const TOKEN = 't0k3n';
+
+function promo(overrides: Partial<AdminPromotionDto> = {}): AdminPromotionDto {
+  return {
+    id: 'promo-1',
+    name: 'Promo verano',
+    discountType: 'percent',
+    discountPercent: 15,
+    discountAmountCents: null,
+    daysOfWeek: [1, 2, 3],
+    startTime: '18:00',
+    endTime: '23:00',
+    active: true,
+    ...overrides,
+  };
+}
+
+function renderEditor(overrides: { promotion?: AdminPromotionDto | null } = {}) {
+  const onClose = vi.fn();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
+  });
+  render(
+    <QueryClientProvider client={queryClient}>
+      <PromotionEditor token={TOKEN} promotion={overrides.promotion ?? null} onClose={onClose} />
+    </QueryClientProvider>,
+  );
+  return { onClose };
+}
+
+describe('PromotionEditor', () => {
+  it('con percent no deja mandar un monto fijo', () => {
+    renderEditor();
+
+    // El tipo por defecto es "Porcentaje": el campo de monto fijo ni
+    // siquiera existe en el DOM, así que no hay forma de tipear ni de
+    // mandar `discountAmountCents` mientras el tipo sea `percent`.
+    expect(screen.getByLabelText('Porcentaje de descuento')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Monto fijo')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Tipo de descuento'), { target: { value: 'fixed' } });
+
+    // Al revés: con "Monto fijo" elegido, el campo de porcentaje desaparece.
+    expect(screen.getByLabelText('Monto fijo')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Porcentaje de descuento')).not.toBeInTheDocument();
+  });
+
+  it('rechaza una franja con inicio igual al fin', () => {
+    const { onClose } = renderEditor();
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Promo happy hour' } });
+    fireEvent.change(screen.getByLabelText('Porcentaje de descuento'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Días de la semana'), { target: { value: '1,2,3' } });
+    fireEvent.change(screen.getByLabelText('Hora de inicio'), { target: { value: '18:00' } });
+    fireEvent.change(screen.getByLabelText('Hora de fin'), { target: { value: '18:00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(
+      screen.getByText('La hora de inicio tiene que ser distinta de la hora de fin.'),
+    ).toHaveAttribute('role', 'alert');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('rechaza días de semana repetidos', () => {
+    const { onClose } = renderEditor();
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Promo happy hour' } });
+    fireEvent.change(screen.getByLabelText('Porcentaje de descuento'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Días de la semana'), { target: { value: '1,1,2' } });
+    fireEvent.change(screen.getByLabelText('Hora de inicio'), { target: { value: '18:00' } });
+    fireEvent.change(screen.getByLabelText('Hora de fin'), { target: { value: '23:00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    expect(screen.getByText('No repitas un mismo día.')).toHaveAttribute('role', 'alert');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('precarga los valores en modo edición', () => {
+    renderEditor({
+      promotion: promo({
+        name: 'Promo verano',
+        discountType: 'fixed',
+        discountPercent: null,
+        discountAmountCents: 50_00,
+        daysOfWeek: [0, 6],
+        startTime: '12:00',
+        endTime: '15:00',
+        active: false,
+      }),
+    });
+
+    expect(screen.getByLabelText('Nombre')).toHaveValue('Promo verano');
+    expect(screen.getByLabelText('Tipo de descuento')).toHaveValue('fixed');
+    expect(screen.getByLabelText('Monto fijo')).toHaveValue('50');
+    expect(screen.getByLabelText('Días de la semana')).toHaveValue('0,6');
+    expect(screen.getByLabelText('Hora de inicio')).toHaveValue('12:00');
+    expect(screen.getByLabelText('Hora de fin')).toHaveValue('15:00');
+    expect(screen.getByLabelText('Activo')).not.toBeChecked();
+  });
+});
