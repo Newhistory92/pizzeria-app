@@ -133,10 +133,23 @@ describe('Configuración del local para admin (e2e)', () => {
     );
   });
 
-  it('staff también puede pausar pedidos cuando la cocina se saturó', async () => {
+  it('staff ya no puede pausar ni reanudar', async () => {
     await request(server)
       .post('/admin/orders/pause')
       .set(auth(staffToken))
+      .expect(403);
+    await request(server)
+      .post('/admin/orders/resume')
+      .set(auth(staffToken))
+      .expect(403);
+
+    await request(server)
+      .post('/admin/orders/pause')
+      .set(auth(adminToken))
+      .expect(200);
+    await request(server)
+      .post('/admin/orders/resume')
+      .set(auth(adminToken))
       .expect(200);
   });
 

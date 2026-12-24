@@ -55,11 +55,11 @@ const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 /**
  * Configuración del local y pausa de pedidos para admin.
  *
- * `POST /admin/orders/pause` y `POST /admin/orders/resume` son la única
- * excepción admin+staff de este controller (matriz de permisos del diseño:
- * la pausa es una decisión operativa de cocina cuando se saturó, no una
- * configuración de negocio). Todo lo demás —settings y horarios— es
- * admin-only vía `@Roles(UserRole.ADMIN)` a nivel de clase.
+ * `POST /admin/orders/pause` y `POST /admin/orders/resume` eran la única
+ * excepción admin+staff de este controller, pero la decisión del dueño del
+ * 2026-12-24 la eliminó: pausar/reanudar la toma de pedidos pasó a ser
+ * admin-only, igual que el resto de settings y horarios, vía
+ * `@Roles(UserRole.ADMIN)` a nivel de clase.
  */
 @Controller('admin')
 @UseGuards(RolesGuard)
@@ -180,7 +180,6 @@ export class StoreAdminController {
 
   @Post('orders/pause')
   @HttpCode(200)
-  @Roles(UserRole.ADMIN, UserRole.STAFF)
   async pause(): Promise<{ ok: true }> {
     await this.storeSettingsRepo.update(STORE_SETTINGS_ID, {
       acceptingOrders: false,
@@ -190,7 +189,6 @@ export class StoreAdminController {
 
   @Post('orders/resume')
   @HttpCode(200)
-  @Roles(UserRole.ADMIN, UserRole.STAFF)
   async resume(): Promise<{ ok: true }> {
     await this.storeSettingsRepo.update(STORE_SETTINGS_ID, {
       acceptingOrders: true,
