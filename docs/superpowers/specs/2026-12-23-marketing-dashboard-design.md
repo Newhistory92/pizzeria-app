@@ -485,3 +485,153 @@ el problema recién al guardar.
     cero.
 15. Pedidos, Productos, Stock y Finanzas siguen funcionando igual, y la suite
     e2e de Finanzas pasa limpia después de extraer el criterio de estados.
+
+## Resultados de la verificación (Task 16, 2026-12-24)
+
+### Pasos 1-3: PENDIENTE
+
+Los criterios 1, 2, 3, 5 (Paso 1), 4 (Paso 2) y 9 (Paso 3) **no se
+verificaron** en esta sesión. Bloqueo: requieren una sesión admin real
+contra el dev server, y la única autenticación del proyecto es Google
+OAuth — no existe atajo de desarrollo en este entorno (agente sin
+navegador interactivo ni cuenta de Google habilitada). Esto lo tiene que
+correr el dueño del proyecto, o alguien con una cuenta en
+`staff_allowed_emails`, levantando `backend` y `dashboard` y entrando a
+`/marketing` como admin.
+
+### Paso 4: Contraste sobre el color compuesto real
+
+**Qué hay detrás de un panel de Marketing, en el render real.** Marketing
+no usa `theme-ops-light` (confirmado en `page.tsx`: comentario explícito
+"SIN `theme-ops-light`"), así que corre con el tema oscuro único de
+`:root` en `tokens.css`. El `<body>` pinta `--gradient-ambient` +
+`--glow-ambient` (`globals.css`), pero el wrapper de la propia página
+(`dashboard/app/(shell)/marketing/page.tsx`, línea 305:
+`<div className="flex min-h-full flex-col gap-4 bg-[color:var(--color-bg)] px-4 py-4">`)
+es **opaco y plano** (`--color-bg: #0f1009`, sin alpha) y tapa ese
+degradado por completo dentro del área de contenido — mismo patrón que
+usan `stock/page.tsx` y `productos/page.tsx` (con `theme-ops-light`
+encima, que Marketing no suma). Por el método del brief: como el fondo
+inmediato es un color plano (no degradado, no textura), el
+`backdrop-blur` no aporta nada a la cuenta de color — la composición es
+un alpha blend directo por canal:
+`resultado = alpha·fg + (1-alpha)·bg`.
+
+**Capas compuestas, en orden:**
+
+1. `SURFACE_RAISED` (`#242819e6`, alpha `0xe6=230/255=0.901961`) sobre el
+   fondo plano de la página (`#0f1009` → rgb(15,16,9)):
+   - R: `0.901961×36 + 0.098039×15 = 32.471 + 1.471 = 33.94 ≈ 34`
+   - G: `0.901961×40 + 0.098039×16 = 36.078 + 1.569 = 37.65 ≈ 38`
+   - B: `0.901961×25 + 0.098039×9 = 22.549 + 0.882 = 23.43 ≈ 23`
+   - **B = rgb(34, 38, 23)** — el fondo real de toda tarjeta `SURFACE_RAISED`
+     en esta pantalla (`CatalogSection` en `catalog-tab.tsx`).
+2. `--surface-scrim` (`#0a0c06b3`, alpha `0xb3=179/255=0.701961`) sobre el
+   mismo fondo plano, para los overlays de `EditorLoadingOverlay`/
+   `EditorErrorOverlay` (`page.tsx`):
+   - R: `0.701961×10 + 0.298039×15 = 7.02 + 4.47 = 11.49 ≈ 11`
+   - G: `0.701961×12 + 0.298039×16 = 8.42 + 4.77 = 13.19 ≈ 13`
+   - B: `0.701961×6 + 0.298039×9 = 4.21 + 2.68 = 6.89 ≈ 7`
+   - Scrim compuesto = rgb(11, 13, 7). Encima de eso, el panel
+     `SURFACE_RAISED` del overlay compone casi igual que el paso 1
+     (la diferencia del scrim contra el fondo plano es mínima, el scrim ya
+     es casi negro sobre un fondo casi negro): **H ≈ rgb(34, 37, 23)**,
+     indistinguible de B para esta medición.
+3. Los colores "-soft" (badges, caja de confirmación) se componen, a su
+   vez, sobre B (no sobre el fondo plano directo — están dentro de la
+   tarjeta `SURFACE_RAISED`):
+   - `--color-danger-soft` (`#f48a8024`, alpha `36/255=0.141176`) sobre B(34,38,23):
+     R `0.141176×244+0.858824×34=34.45+29.2=63.65≈64`;
+     G `0.141176×138+0.858824×38=19.48+32.64=52.12≈52`;
+     B `0.141176×128+0.858824×23=18.07+19.75=37.82≈38` →
+     **C = rgb(64, 52, 38)**
+   - `--color-success-soft` (`#6fd09a24`) sobre B:
+     R `0.141176×111+0.858824×34=15.67+29.2=44.87≈45`;
+     G `0.141176×208+0.858824×38=29.36+32.64=62.0≈62`;
+     B `0.141176×154+0.858824×23=21.74+19.75=41.49≈41` →
+     **D = rgb(45, 62, 41)**
+   - `--color-info-soft` (`#8cbdf024`) sobre B:
+     R `0.141176×140+0.858824×34=19.76+29.2=48.97≈49`;
+     G `0.141176×189+0.858824×38=26.68+32.64=59.32≈59`;
+     B `0.141176×240+0.858824×23=33.88+19.75=53.64≈54` →
+     **E = rgb(49, 59, 54)**
+   - `--color-card-overlay-soft` (`#ffffff0f`, alpha `15/255=0.058824`) sobre B:
+     R `0.058824×255+0.941176×34=15.0+32.0=47.0`;
+     G `0.058824×255+0.941176×38=15.0+35.76=50.76≈51`;
+     B `0.058824×255+0.941176×23=15.0+21.65=36.65≈37` →
+     **F = rgb(47, 51, 37)**
+   - `--color-accent-soft` (`#54692a33`, alpha `51/255=0.2`) sobre B:
+     R `0.2×84+0.8×34=16.8+27.2=44.0`;
+     G `0.2×105+0.8×38=21.0+30.4=51.4≈51`;
+     B `0.2×42+0.8×23=8.4+18.4=26.8≈27` →
+     **G = rgb(44, 51, 27)**
+   - `--color-accent` (`#54692a`, **sin alpha, opaco**) no se compone: es
+     el fondo sólido de `OPTION_ACTIVE` en `performance-tab.tsx` tal cual,
+     rgb(84, 105, 42).
+
+**Luminancia relativa (WCAG 2.1):** por canal,
+`s=c/255`; si `s≤0.03928` → `lin=s/12.92`, si no →
+`lin=((s+0.055)/1.055)^2.4`; `L=0.2126·R+0.7152·G+0.0722·B`. Valores de
+`lin` usados (c → lin): 34→0.0160, 38→0.0194, 23→0.00857, 64→0.0513,
+52→0.0344, 45→0.0263, 62→0.0482, 41→0.0222, 49→0.0307, 59→0.0437,
+54→0.0369, 47→0.0284, 51→0.0331, 37→0.0185, 44→0.0252, 27→0.0110,
+84→0.0887, 105→0.1413, 42→0.0232, 140→0.2623, 189→0.5089, 240→0.8714,
+111→0.1590, 208→0.6308, 154→0.3231, 187→0.4969, 169→0.3968, 174→0.4233,
+244→0.9047, 138→0.2544, 128→0.2160, 221→0.7231, 212→0.6587, 181→0.4631,
+214→0.6725.
+
+Luminancias resultantes: L(B)=0.01788, L(C)=0.03687, L(D)=0.04163,
+L(E)=0.04048, L(F)=0.03105, L(G)=0.02982, L(accent opaco)=0.12157;
+L(texto info `#8cbdf0`)=0.48263, L(texto success `#6fd09a`)=0.50822,
+L(texto muted `#bba9ae`)=0.41998, L(texto danger `#f48a80`)=0.38991,
+L(texto secondary `#ddd0d4`)=0.65242, L(texto accent-text
+`#b5d68a`)=0.59786.
+
+`CR = (L_claro+0.05)/(L_oscuro+0.05)`.
+
+| Par (ubicación) | Texto (fg) | Fondo (bg) → compuesto | Ratio | Resultado |
+|---|---|---|---|---|
+| Badge "Promo" — `KIND_CONFIG.promotion` (`discount-table.tsx`) — **nuevo** | `--color-info` `#8cbdf0` | `--color-info-soft` sobre `SURFACE_RAISED`/página → E rgb(49,59,54) | (0.48263+0.05)/(0.04048+0.05)=0.53263/0.09048=**5.89:1** | PASS |
+| Badge "Premio" (`KIND_CONFIG.loyalty_reward`) y `ACTIVE_BADGE`/`activo` (`discount-table.tsx`, `catalog-tab.tsx`) — **nuevo** | `--color-success` `#6fd09a` | `--color-success-soft` sobre `SURFACE_RAISED` → D rgb(45,62,41) | (0.50822+0.05)/(0.04163+0.05)=0.55822/0.09163=**6.09:1** | PASS |
+| Badge "Cotización respetada" (`quote_honor`, `discount-table.tsx`) — **nuevo** | `--color-text-muted` `#bba9ae` | `--color-card-overlay-soft` sobre `SURFACE_RAISED` → F rgb(47,51,37) | (0.41998+0.05)/(0.03105+0.05)=0.46998/0.08105=**5.80:1** | PASS |
+| `INACTIVE_BADGE` / `BUTTON_DANGER` / caja de confirmar desactivar (`catalog-tab.tsx`); badge "inactivo" de `discount-table.tsx` — **nuevo** | `--color-danger` `#f48a80` | `--color-danger-soft` sobre `SURFACE_RAISED` → C rgb(64,52,38) | (0.38991+0.05)/(0.03687+0.05)=0.43991/0.08687=**5.06:1** | PASS |
+| Texto de error en fila (`rowError.message`), "No se pudo cargar la lista" (`catalog-tab.tsx`), `EditorErrorOverlay` (`page.tsx`) — texto danger plano, sin chip — **nuevo** | `--color-danger` `#f48a80` | `SURFACE_RAISED`/página, sin "-soft" → B rgb(34,38,23) (overlay: H≈B) | (0.38991+0.05)/(0.01788+0.05)=0.43991/0.06788=**6.48:1** | PASS |
+| `EditorLoadingOverlay` ("Cargando…", `page.tsx`) — **nuevo** | `--color-text-secondary` `#ddd0d4` | panel `SURFACE_RAISED` sobre scrim → H≈B rgb(34,37,23) | (0.65242+0.05)/(0.01788+0.05)=0.70242/0.06788=**10.35:1** | PASS |
+| Badge "Cupón" (`KIND_CONFIG.coupon`, `discount-table.tsx`) — **token reusado**, no nuevo: mismo par `--color-accent-soft`/`--color-accent-text` que ya usan `sidebar.tsx` (ítem activo) y `topbar.tsx` (avatar) dentro del `ShellChrome` oscuro — se registra igual por estar visible en esta pantalla | `--color-accent-text` `#b5d68a` | `--color-accent-soft` sobre `SURFACE_RAISED` → G rgb(44,51,27) | (0.59786+0.05)/(0.02982+0.05)=0.64786/0.07982=**8.12:1** | PASS |
+| `PeriodSelector`, botón activo (`performance-tab.tsx`, `OPTION_ACTIVE`) — **token reusado**, no nuevo: mismo par `--color-accent`/`--color-accent-text` que `BUTTON_PRIMARY` en `order-actions.tsx`/`product-editor.tsx`/`movement-form.tsx`; la revisión final del branch ya lo había marcado en ~3.77:1 — confirmado acá de forma independiente (color opaco, sin composición posible) | `--color-accent-text` `#b5d68a` | `--color-accent` opaco, sin componer → rgb(84,105,42) | (0.59786+0.05)/(0.12157+0.05)=0.64786/0.17157=**3.78:1** | **FAIL** (problema preexistente, heredado, no introducido por Marketing) |
+
+**Chequeo de convención:** no se encontró ningún color Tailwind crudo
+(`bg-red-500`, `text-blue-600`, etc.) en `dashboard/components/marketing/`
+ni en `dashboard/app/(shell)/marketing/` — los ocho pares de arriba son
+los únicos que aparecen en el código fuente de la feature, y todos
+resuelven a variables CSS del proyecto (`tokens.css`), sin excepción.
+
+**Resumen:** 8 pares medidos. 6 nuevos a esta feature, los 6 pasan
+(≥4.5:1, entre 5.06:1 y 10.35:1). 2 son pares de tokens ya existentes en
+otras partes del dashboard oscuro (`ShellChrome`), reusados tal cual acá:
+uno pasa (8.12:1, badge "Cupón") y el otro es el problema de contraste ya
+conocido del botón activo del selector de período (~3.78:1, por debajo de
+4.5:1) — preexistente y heredado, no introducido por esta feature.
+
+### Paso 5: Suites completas
+
+```
+cd backend && npx jest --maxWorkers=2
+```
+Primera corrida: 60/61 suites verdes, 636/637 tests verdes — un solo
+fallo en `test/loyalty-release.e2e-spec.ts` ("devuelve el cupón cuando el
+pedido se cancela"). Ese test, corrido solo, pasa limpio (8/8). Una
+segunda corrida de la suite completa con `--maxWorkers=2` pasó **61/61
+suites, 637/637 tests**, sin ningún fallo — confirma que el primer fallo
+fue un flake de contención entre workers paralelos contra la misma base,
+no una regresión de Marketing.
+
+```
+cd dashboard && npx vitest run
+```
+**58/58 archivos de test verdes, 518/518 tests verdes.**
+
+### Paso 6: Commit
+
+Resultados escritos en esta sección y commiteados en el worktree
+`dashboard-marketing` (rama `worktree-dashboard-marketing`).
