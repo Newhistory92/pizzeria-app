@@ -118,6 +118,34 @@ describe('ZoneMap', () => {
     expect(MapMock).toHaveBeenCalledTimes(1);
   });
 
+  // Revisión de la Task 16: el efecto que dibuja las zonas no liberaba los
+  // `Polygon` ya creados al DESMONTAR `ZoneMap` — sólo los limpiaba antes
+  // de un re-render con zonas nuevas. Una pantalla que monta y desmonta
+  // este componente repetidamente (p. ej. `/configuracion`, abriendo y
+  // cerrando el editor de una zona) acumulaba instancias huérfanas. Este
+  // test desmonta el componente y confirma que el `Polygon` creado se
+  // liberó (`setMap(null)`) en ese momento, no sólo en un re-render.
+  it('al desmontar, libera los polígonos ya dibujados (no deja instancias huérfanas)', async () => {
+    mockMapsLoadSuccess();
+    const zoneA = makeZone({ id: 'a' });
+
+    const { unmount } = render(<ZoneMap apiKey="test-key" zones={[zoneA]} />);
+
+    await waitFor(() => expect(MapMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(PolygonMock).toHaveBeenCalled());
+
+    // El mock de `Polygon` devuelve siempre la misma instancia compartida
+    // (`polygonInstance`, ver el `vi.hoisted` de arriba) — alcanza con
+    // limpiar sus llamadas previas y comprobar que el desmontaje dispara
+    // una nueva.
+    const polygonInstance = PolygonMock.mock.results[0].value as { setMap: ReturnType<typeof vi.fn> };
+    polygonInstance.setMap.mockClear();
+
+    unmount();
+
+    expect(polygonInstance.setMap).toHaveBeenCalledWith(null);
+  });
+
   it('nunca muestra una caja de texto para pegar el polígono', () => {
     render(<ZoneMap apiKey={undefined} zones={[]} />);
 

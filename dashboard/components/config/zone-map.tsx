@@ -173,6 +173,32 @@ export function ZoneMap({
 
     return () => {
       cancelled = true;
+      // Libera el `Map` ya creado (y cualquier listener que Google haya
+      // atado internamente, p. ej. los de sus propios controles) al
+      // desmontar, o antes de recrearlo si `apiKey` cambia — sin esto,
+      // cada vez que `ZoneMap` se desmonta y se vuelve a montar (p. ej.
+      // abrir y cerrar el editor de una zona en `/configuracion`, Task
+      // 16, que remonta la lista+mapa al cerrar) queda una instancia de
+      // `google.maps.Map` huérfana con sus listeners sin liberar, además
+      // de las que ya dejaban sueltas los otros dos efectos de este
+      // archivo (ver sus propios cleanups, abajo).
+      //
+      // `coreLibraryRef.current?.event` es el mismo `google.maps.event`
+      // (vía `CoreLibrary.event` en `@types/google.maps`) que ya se
+      // cargó con `loader.importLibrary('core')` — se usa esa referencia
+      // en vez del global `google.maps.event` para no depender de que el
+      // script real esté cargado en el entorno (los tests de este
+      // archivo mockean `@googlemaps/js-api-loader` entero y nunca
+      // definen `window.google`). El encadenado de `?.` cubre tanto el
+      // mock de test (que no expone `event`) como el caso real de
+      // desmontar antes de que la carga llegue a resolver.
+      const map = mapRef.current;
+      if (map) {
+        coreLibraryRef.current?.event?.clearInstanceListeners?.(map);
+      }
+      mapRef.current = null;
+      mapsLibraryRef.current = null;
+      coreLibraryRef.current = null;
     };
   }, [apiKey]);
 
@@ -235,6 +261,20 @@ export function ZoneMap({
       map.setCenter(SAN_JUAN_CENTER);
       map.setZoom(CITY_ZOOM);
     }
+
+    // Cleanup real (no sólo el clear-al-principio de este mismo efecto, que
+    // sólo cubre el próximo RE-RENDER de este componente): sin esto, al
+    // DESMONTAR `ZoneMap` ningún `Polygon` ya dibujado se liberaba —
+    // quedaban huérfanos, enganchados a un `map` que tampoco se liberaba.
+    // Se repite la misma limpieza del tope del efecto (clear-al-principio
+    // + este cleanup) a propósito: React llama a este cleanup tanto antes
+    // de la próxima corrida (dejando el clear-al-principio como no-op,
+    // sobre un array ya vacío) como en el desmontaje final, que es el caso
+    // que faltaba cubrir.
+    return () => {
+      zonePolygonsRef.current.forEach((polygon) => polygon.setMap(null));
+      zonePolygonsRef.current = [];
+    };
   }, [state, zones, highlightedZoneId]);
 
   // Modo dibujo/edición: `draftPath` controla si hay un polígono editable
@@ -300,7 +340,14 @@ export function ZoneMap({
 
     if (draftPath === null || draftPath === undefined) {
       teardownDraft();
-      return;
+      // Se retorna igual (en vez de `return;` a secas) para que, si ESTA
+      // es la última corrida de este efecto antes de desmontar `ZoneMap`,
+      // React tenga un cleanup que llamar — `teardownDraft` ya se corrió
+      // una vez arriba de forma síncrona (apagar el modo dibujo tiene que
+      // verse YA, no recién en el próximo cleanup), pero es idempotente:
+      // una segunda llamada no hace nada porque los refs ya quedaron en
+      // `null`/vacíos.
+      return teardownDraft;
     }
 
     // El `draftPath` que acabamos de emitir nosotros mismos (el admin
@@ -309,7 +356,12 @@ export function ZoneMap({
     // polígono con sus propios datos, eso reiniciaría el gesto y podría
     // disparar un loop de eventos.
     if (samePath(draftPath, lastEmittedPathRef.current)) {
-      return;
+      // Nada nuevo se creó en esta corrida, pero el polígono/listeners de
+      // una corrida ANTERIOR pueden seguir vivos — sin devolver acá el
+      // mismo `teardownDraft` (que lee los refs en vivo, nunca un valor
+      // cerrado de cuando se definió), un desmontaje justo después de esta
+      // corrida se iría sin limpiar nada.
+      return teardownDraft;
     }
 
     if (draftPath.length === 0) {
@@ -354,7 +406,10 @@ export function ZoneMap({
           },
         );
       }
-      return;
+      // Cubre el desmontaje mientras se está construyendo una zona nueva a
+      // clicks: libera el listener de click del mapa y cualquier vértice
+      // ya puesto (`teardownDraft`, vía los mismos refs en vivo).
+      return teardownDraft;
     }
 
     // Edición de una zona existente: ya hay puntos, se muestra directo un
@@ -374,6 +429,14 @@ export function ZoneMap({
       });
       attachDraftPolygon(polygon);
     }
+
+    // Cubre el desmontaje mientras se edita el polígono de una zona
+    // existente: libera ese `Polygon` y sus listeners de `insert_at`/
+    // `remove_at`/`set_at` — sin esto, cerrar el editor (`ZoneEditor`,
+    // Task 14/16) dejaba el polígono de edición huérfano, enganchado a un
+    // `map` que a su vez tampoco se liberaba (ver el cleanup del primer
+    // efecto, arriba).
+    return teardownDraft;
   }, [state, draftPath]);
 
   // El `<div ref={containerRef}>` es SIEMPRE el mismo nodo del DOM en todos
