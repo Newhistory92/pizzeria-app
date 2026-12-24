@@ -1,7 +1,8 @@
 import { useState } from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AdminZone, LatLng } from '../../lib/config/types';
+import { FakePolygon } from '../../test/fake-google-maps';
 
 // `@googlemaps/js-api-loader` es la única frontera con Google Maps — se
 // mockea acá entero, tanto el camino feliz (el `Loader` resuelve las
@@ -177,6 +178,12 @@ describe('ZoneMap', () => {
   // sola vez pese a los dos renders (el inicial y el disparado por el eco).
   it('un eco de `onDraftPathChange` (mismo path que el componente ya emitió) no destruye el polígono vivo', async () => {
     mockMapsLoadSuccess();
+    // Un polígono con estado: cargar un path existente no emite nada, así
+    // que el eco lo tiene que disparar un arrastre de vértice de verdad.
+    PolygonMock.mockImplementationOnce(function Polygon(options: { paths: LatLng[] }) {
+      return new FakePolygon(options);
+    } as never);
+    const onEmit = vi.fn();
     const initialPath: LatLng[] = [
       { lat: 10, lng: 20 },
       { lat: 11, lng: 21 },
@@ -190,7 +197,17 @@ describe('ZoneMap', () => {
     // `onDraftPathChange`, en texto.
     function Harness() {
       const [path, setPath] = useState<LatLng[]>(initialPath);
-      return <ZoneMap apiKey="test-key" zones={[]} draftPath={path} onDraftPathChange={setPath} />;
+      return (
+        <ZoneMap
+          apiKey="test-key"
+          zones={[]}
+          draftPath={path}
+          onDraftPathChange={(next) => {
+            onEmit(next);
+            setPath(next);
+          }}
+        />
+      );
     }
 
     render(<Harness />);
@@ -198,11 +215,13 @@ describe('ZoneMap', () => {
     await waitFor(() => expect(MapMock).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(PolygonMock).toHaveBeenCalledTimes(1));
 
-    const polygonInstance = PolygonMock.mock.results[0].value as { setMap: ReturnType<typeof vi.fn> };
+    const polygonInstance = PolygonMock.mock.results[0].value as unknown as FakePolygon;
+    expect(onEmit).not.toHaveBeenCalled();
 
-    // Le da tiempo al re-render disparado por el `onDraftPathChange` del
-    // montaje inicial (el eco) a asentarse.
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    // `act` deja asentado el re-render con el eco de cada arrastre.
+    act(() => polygonInstance.dragVertex(0, { lat: 9, lng: 19 }));
+    act(() => polygonInstance.dragVertex(0, { lat: 8, lng: 18 }));
+    expect(onEmit).toHaveBeenCalledTimes(2);
 
     // El polígono recién creado sigue siendo el MISMO: nunca se liberó
     // (`setMap(null)`) como efecto colateral de reconciliar el eco. Esta es
@@ -213,6 +232,7 @@ describe('ZoneMap', () => {
     // nada. También se confirma que ninguna construcción nueva reemplazó a
     // la original.
     expect(polygonInstance.setMap).not.toHaveBeenCalledWith(null);
+    expect(polygonInstance.setPath).not.toHaveBeenCalled();
     expect(PolygonMock).toHaveBeenCalledTimes(1);
   });
 

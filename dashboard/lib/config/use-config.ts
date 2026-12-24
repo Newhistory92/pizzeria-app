@@ -24,11 +24,18 @@ export const BUSINESS_HOURS_KEY = ['business-hours'] as const;
 export const ZONES_KEY = ['zones'] as const;
 export const STAFF_EMAILS_KEY = ['staff-emails'] as const;
 
-/** Configuración general del local (acepta pedidos, monto mínimo, etc.). */
+/**
+ * Configuración general del local (acepta pedidos, monto mínimo, etc.).
+ *
+ * `refetchOnMount: 'always'` acá y en `useBusinessHours`: sus editores no
+ * dejan guardar hasta que resuelva un fetch posterior al montaje, así que ese
+ * fetch tiene que existir siempre — no puede depender del `staleTime` global.
+ */
 export function useStoreSettings(token: string): UseQueryResult<StoreSettings> {
   return useQuery({
     queryKey: STORE_SETTINGS_KEY,
     queryFn: () => fetchStoreSettings(token),
+    refetchOnMount: 'always',
   });
 }
 
@@ -37,6 +44,7 @@ export function useBusinessHours(token: string): UseQueryResult<BusinessHoursEnt
   return useQuery({
     queryKey: BUSINESS_HOURS_KEY,
     queryFn: () => fetchBusinessHours(token),
+    refetchOnMount: 'always',
   });
 }
 

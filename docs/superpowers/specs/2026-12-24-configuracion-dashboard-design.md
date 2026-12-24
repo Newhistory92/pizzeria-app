@@ -70,10 +70,12 @@ apunta a `/configuracion` — una ruta que hoy no existe (404).
   se muestran **solo de lectura**. Si alguna vez hay que cambiarlas, es a
   mano en la base, a sabiendas.
 - **Alta operativa de repartidores.** Invitar a alguien con rol `rider` le
-  da acceso de login como repartidor, pero **no** lo vuelve asignable a un
-  pedido: la tabla `riders` (vehículo, disponibilidad) no tiene alta en
-  ninguna parte del backend. Es un hueco ya anotado en el spec del
-  dashboard; se documenta en pantalla, no se resuelve acá.
+  da acceso de login como repartidor, pero **no** alcanza para volverlo
+  asignable a un pedido: además necesita su ficha en la tabla `riders`
+  (vehículo, disponibilidad). El backend ya la da de alta
+  (`POST /admin/riders`, que exige esta misma fila activa con rol `rider`),
+  pero el dashboard no tiene pantalla para eso; se documenta en pantalla, no
+  se resuelve acá.
 - **Datos públicos del local** (nombre, dirección, teléfono, redes). No
   existen como columnas en ningún lado y nadie los pidió.
 - **Mapa para el cliente final.** Acá se dibujan zonas para el admin. Lo que
@@ -433,8 +435,9 @@ evitando.
     email**. Un botón que dice "Invitar" sin esta aclaración promete algo que
     el sistema no hace;
   - invitar a alguien como **Repartidor** le da acceso de login, pero
-    todavía **no** se lo puede asignar a un pedido: falta el alta operativa
-    de repartidores (vehículo, disponibilidad), que es otra pantalla.
+    **no** se lo puede asignar a un pedido hasta crear su ficha de
+    repartidor (vehículo, disponibilidad; `POST /admin/riders`), que no se
+    maneja desde esta pantalla.
 - **Candado contra dejarse afuera:** la interfaz no deja desactivar el
   propio email del admin logueado ni cambiarse el propio rol, y explica por
   qué. El backend no lo impide (ver "Limitaciones conocidas"), así que es
@@ -543,8 +546,9 @@ y **no** es prerrequisito de esta pantalla.
    entra en este plan para no meter reglas nuevas de permisos en una
    pantalla de lectura/escritura simple, y queda anotado como candidato a
    una tanda posterior.
-4. **Un `rider` invitado acá todavía no se puede asignar a un pedido.** Falta
-   el alta operativa de repartidores, hueco preexistente del backend.
+4. **Un `rider` invitado acá no se puede asignar a un pedido hasta tener su
+   ficha de repartidor.** El backend la crea con `POST /admin/riders`, pero
+   el dashboard no tiene pantalla para esa alta.
 5. **Zonas superpuestas no se bloquean.** Se ven en el mapa; el backend
    desempata cobrando el envío más barato.
 6. **Google Maps cuesta plata por carga de mapa** y la key es pública. Hay
@@ -602,7 +606,8 @@ y **no** es prerrequisito de esta pantalla.
 16. La pantalla dice explícitamente que dar de baja corta el acceso de
     inmediato, que invitar no le avisa a nadie (hay que decírselo aparte y
     tiene que entrar con Google con ese mismo email), y que un repartidor
-    invitado todavía no se puede asignar a un pedido.
+    invitado no se puede asignar a un pedido hasta tener su ficha de
+    repartidor.
 17. Un cambio de rol surte efecto en el request siguiente, sin volver a
     loguearse, con tests e2e que lo prueban en las dos direcciones (admin →
     staff queda sin acceso admin; staff → admin lo gana).

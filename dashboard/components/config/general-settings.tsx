@@ -4,6 +4,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import { updateStoreSettings } from '../../lib/config/api';
 import { STORE_SETTINGS_KEY, useStoreSettings } from '../../lib/config/use-config';
+import type { StoreSettings } from '../../lib/config/types';
 import { formatAmountForInput, parseAmountToCents } from '../../lib/format/money';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
 import { BUTTON_BASE, BUTTON_PRIMARY, TEXT_INPUT } from '../stock/movement-form';
@@ -45,6 +46,9 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
 
   const [amountText, setAmountText] = useState<string | null>(null);
   const [savedAmountText, setSavedAmountText] = useState<string | null>(null);
+  /** La respuesta de la que salió `savedAmountText`: si `data` es otra, hay que resincronizar. */
+  const [loadedData, setLoadedData] = useState<StoreSettings | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
   const [parseError, setParseError] = useState<string | null>(null);
 
   const saveMutation = useMutation({
@@ -54,6 +58,9 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
       const text = formatAmountForInput(settings.minOrderAmountCents);
       setAmountText(text);
       setSavedAmountText(text);
+      // La respuesta del PATCH ya es el valor vigente: va a la caché ahora,
+      // sin esperar al refetch de abajo.
+      queryClient.setQueryData(STORE_SETTINGS_KEY, settings);
       void queryClient.invalidateQueries({ queryKey: STORE_SETTINGS_KEY });
     },
   });
@@ -63,12 +70,24 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
   // Mismo patrón "ajustar estado durante el render" que `HoursEditor`: el
   // borrador del input arranca en `null` y solo se inicializa una vez que
   // `useStoreSettings` (Task 8) resolvió con datos reales — así nunca se
-  // puede mandar un PATCH basado en un valor que no vino del backend.
+  // puede mandar un PATCH basado en un valor que no vino del backend. Si
+  // después llega un valor distinto (p. ej. al remontar con la caché vieja),
+  // se adopta salvo que haya una edición sin guardar.
   let currentText = amountText;
-  if (data && savedAmountText === null) {
-    currentText = formatAmountForInput(data.minOrderAmountCents);
-    setAmountText(currentText);
-    setSavedAmountText(currentText);
+  if (data && data !== loadedData) {
+    const freshText = formatAmountForInput(data.minOrderAmountCents);
+    if (amountText === savedAmountText) {
+      currentText = freshText;
+      setAmountText(freshText);
+    }
+    setSavedAmountText(freshText);
+    setLoadedData(data);
+  }
+  // Como en `HoursEditor`: nada se edita ni se guarda sobre datos de caché
+  // hasta que un fetch posterior al montaje resuelva bien
+  // (`isFetchedAfterMount` también cuenta los fallidos, de ahí `isSuccess`).
+  if (!confirmed && settingsQuery.isFetchedAfterMount && settingsQuery.isSuccess) {
+    setConfirmed(true);
   }
 
   if (data === undefined) {
@@ -111,8 +130,12 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
   const previewCents = parseAmountToCents(currentText);
   const showsNoMinimum = previewCents === 0;
   const hasUnsavedChanges = currentText !== savedAmountText;
+  const isLocked = !confirmed || saveMutation.isPending;
 
   function handleSave() {
+    if (!confirmed) {
+      return;
+    }
     const cents = parseAmountToCents(currentText ?? '');
     if (cents === null) {
       setParseError('Ingresá un monto válido, en pesos (ej. "1.250,00" o "0" para sin mínimo).');
@@ -145,7 +168,7 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
             inputMode="decimal"
             aria-label="Monto mínimo de pedido"
             value={currentText}
-            disabled={saveMutation.isPending}
+            disabled={isLocked}
             onChange={(event) => {
               setAmountText(event.target.value);
               setParseError(null);
@@ -158,6 +181,29 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
               : 'En pesos argentinos, con coma para los centavos (ej. "1.250,00").'}
           </span>
         </label>
+
+        {!confirmed &&
+          (settingsQuery.isError && !settingsQuery.isFetching ? (
+            <>
+              <p
+                role="alert"
+                className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-danger)]"
+              >
+                No se pudo confirmar la configuración vigente. Hasta confirmarla no se puede editar ni guardar.
+              </p>
+              <button
+                type="button"
+                onClick={() => void settingsQuery.refetch()}
+                className={`${BUTTON_BASE} self-start border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`}
+              >
+                Reintentar
+              </button>
+            </>
+          ) : (
+            <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+              Actualizando la configuración…
+            </p>
+          ))}
 
         {parseError && (
           <p
@@ -179,7 +225,7 @@ export function GeneralSettings({ token }: GeneralSettingsProps) {
 
         <button
           type="button"
-          disabled={saveMutation.isPending}
+          disabled={isLocked}
           onClick={handleSave}
           className={`${BUTTON_PRIMARY} self-start`}
         >

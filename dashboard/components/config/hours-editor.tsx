@@ -3,7 +3,7 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { replaceBusinessHours } from '../../lib/config/api';
 import { BUSINESS_HOURS_KEY, STORE_STATUS_KEY, useBusinessHours } from '../../lib/config/use-config';
-import type { BusinessHoursInput } from '../../lib/config/types';
+import type { BusinessHoursEntry, BusinessHoursInput } from '../../lib/config/types';
 import {
   WEEK_DAYS,
   crossesMidnight,
@@ -19,6 +19,22 @@ import { useState } from 'react';
 
 interface HoursEditorProps {
   token: string;
+}
+
+/**
+ * Lleva el borrador a un horario recién leído: cada día que el admin no tocó
+ * (igual a `base`, lo último que se cargó) toma el valor nuevo, y los que
+ * tocó conservan su edición. Sin ediciones, es el horario nuevo tal cual.
+ */
+function rebaseDraft(
+  draft: HoursRowDraft[],
+  base: HoursRowDraft[],
+  fresh: HoursRowDraft[],
+): HoursRowDraft[] {
+  // Los tres arrays salen de `draftFromEntries`: siete filas en el mismo orden.
+  return fresh.map((freshRow, index) =>
+    JSON.stringify(draft[index]) === JSON.stringify(base[index]) ? freshRow : draft[index],
+  );
 }
 
 /**
@@ -41,6 +57,13 @@ interface HoursEditorProps {
  * "Guardar" ni inputs editables existen en el DOM. No alcanza con
  * deshabilitar el botón: acá directamente no existe, así que no hay forma
  * de clickearlo ni de enviarlo por teclado.
+ *
+ * **Caché vieja al remontar:** cambiar de pestaña desmonta este editor, y al
+ * volver `data` arranca con lo que haya en la caché, que puede ser viejo.
+ * Ese horario se muestra, pero inputs y "Guardar" quedan deshabilitados
+ * hasta que un fetch posterior al montaje resuelva BIEN (`confirmed`). Y
+ * cada vez que llega un horario distinto, el borrador se rearma sobre él
+ * (`rebaseDraft`), para que el PUT nunca revierta días que el admin no tocó.
  */
 export function HoursEditor({ token }: HoursEditorProps) {
   const queryClient = useQueryClient();
@@ -48,6 +71,9 @@ export function HoursEditor({ token }: HoursEditorProps) {
 
   const [draft, setDraft] = useState<HoursRowDraft[] | null>(null);
   const [savedDraft, setSavedDraft] = useState<HoursRowDraft[] | null>(null);
+  /** La respuesta de la que salió `savedDraft`: si `data` es otra, hay que rearmar. */
+  const [loadedData, setLoadedData] = useState<BusinessHoursEntry[] | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
 
   const saveMutation = useMutation({
     mutationFn: (hours: BusinessHoursInput[]) => replaceBusinessHours(token, hours),
@@ -55,6 +81,9 @@ export function HoursEditor({ token }: HoursEditorProps) {
       const saved = draftFromEntries(entries);
       setDraft(saved);
       setSavedDraft(saved);
+      // La respuesta del PUT ya es el horario vigente: va a la caché ahora,
+      // sin esperar al refetch de abajo.
+      queryClient.setQueryData(BUSINESS_HOURS_KEY, entries);
       // El guardado exitoso reemplazó la tabla entera: tanto el horario
       // vigente como la tarjeta "Estado ahora" (Task 9, misma
       // `STORE_STATUS_KEY` que `kitchen-header.tsx`) dependen de estas
@@ -67,16 +96,23 @@ export function HoursEditor({ token }: HoursEditorProps) {
   const data = hoursQuery.data;
 
   // Patrón "ajustar estado durante el render" (mismo que `MovementForm`):
-  // una sola vez, apenas la consulta resuelve con datos, se arma el
-  // borrador inicial. `currentDraft` se usa para el resto de este render
+  // cada vez que la consulta trae datos distintos de los ya cargados se
+  // arma (o rearma) el borrador. `currentDraft` se usa para el resto de este render
   // en vez de `draft` porque, si el `setDraft` de acá dispara, React
   // descarta este render y repite con el estado ya actualizado — pero
   // calcularlo también acá evita depender de ese segundo pase.
   let currentDraft = draft;
-  if (data && savedDraft === null) {
-    currentDraft = draftFromEntries(data);
+  if (data && data !== loadedData) {
+    const fresh = draftFromEntries(data);
+    currentDraft = draft && savedDraft ? rebaseDraft(draft, savedDraft, fresh) : fresh;
     setDraft(currentDraft);
-    setSavedDraft(currentDraft);
+    setSavedDraft(fresh);
+    setLoadedData(data);
+  }
+  // `isFetchedAfterMount` también cuenta fetches fallidos — de ahí el
+  // `isSuccess`. Una vez confirmado no se vuelve atrás.
+  if (!confirmed && hoursQuery.isFetchedAfterMount && hoursQuery.isSuccess) {
+    setConfirmed(true);
   }
 
   if (data === undefined) {
@@ -117,6 +153,7 @@ export function HoursEditor({ token }: HoursEditorProps) {
   const rows = currentDraft;
   const errors = validateHoursDraft(rows);
   const hasUnsavedChanges = JSON.stringify(rows) !== JSON.stringify(savedDraft);
+  const isLocked = !confirmed || saveMutation.isPending;
 
   function updateRow(dayOfWeek: number, patch: Partial<HoursRowDraft>) {
     setDraft((prev) =>
@@ -125,7 +162,7 @@ export function HoursEditor({ token }: HoursEditorProps) {
   }
 
   function handleSave() {
-    if (Object.keys(errors).length > 0) {
+    if (!confirmed || Object.keys(errors).length > 0) {
       return;
     }
     saveMutation.mutate(hoursInputFromDraft(rows));
@@ -172,7 +209,7 @@ export function HoursEditor({ token }: HoursEditorProps) {
                     type="checkbox"
                     aria-label={`${day.label}: abierto`}
                     checked={row.open}
-                    disabled={saveMutation.isPending}
+                    disabled={isLocked}
                     onChange={(event) => updateRow(day.dayOfWeek, { open: event.target.checked })}
                   />
                   Abierto
@@ -187,7 +224,7 @@ export function HoursEditor({ token }: HoursEditorProps) {
                       type="time"
                       aria-label={`${day.label}: hora de apertura`}
                       value={row.openTime}
-                      disabled={saveMutation.isPending}
+                      disabled={isLocked}
                       onChange={(event) => updateRow(day.dayOfWeek, { openTime: event.target.value })}
                       className={`${TEXT_INPUT} w-auto`}
                     />
@@ -198,14 +235,14 @@ export function HoursEditor({ token }: HoursEditorProps) {
                       type="time"
                       aria-label={`${day.label}: hora de cierre`}
                       value={row.closeTime}
-                      disabled={saveMutation.isPending}
+                      disabled={isLocked}
                       onChange={(event) => updateRow(day.dayOfWeek, { closeTime: event.target.value })}
                       className={`${TEXT_INPUT} w-auto`}
                     />
                   </label>
                   {showsMidnightLabel && (
                     <span className="text-[length:var(--font-size-xs)] text-[color:var(--color-text-secondary)]">
-                      Cierra de madrugada, ya del {nextDayLabel(day.dayOfWeek)}
+                      {`Cierra a las ${row.closeTime} del día siguiente (${nextDayLabel(day.dayOfWeek)})`}
                     </span>
                   )}
                   {rowError && (
@@ -227,6 +264,26 @@ export function HoursEditor({ token }: HoursEditorProps) {
         })}
       </div>
 
+      {!confirmed &&
+        (hoursQuery.isError && !hoursQuery.isFetching ? (
+          <>
+            <p role="alert" className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-danger)]">
+              No se pudo confirmar el horario vigente. Hasta confirmarlo no se puede editar ni guardar.
+            </p>
+            <button
+              type="button"
+              onClick={() => void hoursQuery.refetch()}
+              className={`${BUTTON_BASE} self-start border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`}
+            >
+              Reintentar
+            </button>
+          </>
+        ) : (
+          <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+            Actualizando el horario…
+          </p>
+        ))}
+
       {saveMutation.isError && (
         <p role="alert" className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-danger)]">
           {(saveMutation.error as Error).message}
@@ -235,7 +292,7 @@ export function HoursEditor({ token }: HoursEditorProps) {
 
       <button
         type="button"
-        disabled={saveMutation.isPending}
+        disabled={isLocked}
         onClick={handleSave}
         className={`${BUTTON_PRIMARY} self-start`}
       >

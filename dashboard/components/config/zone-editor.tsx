@@ -32,6 +32,9 @@ interface FormState {
 /** Clave estable para un alta, análoga al `NEW_KEY` de los editores de Marketing. */
 const NEW_KEY = '__new__';
 
+/** El editor no dibuja las demás zonas. Constante de módulo para no pasarle a `ZoneMap` un array nuevo en cada render. */
+const NO_ZONES: AdminZone[] = [];
+
 /**
  * Mismo texto exacto que muestra `ZoneMap` sin API key/script fallido —
  * nunca se reemplaza por una caja de texto para pegar el WKT a mano. Acá se
@@ -89,7 +92,8 @@ function parseEtaMinutes(text: string): number | null {
  * admin no tocó la forma en esta sesión de edición, la clave se omite por
  * completo — nunca se reenvía el WKT actual. Arranca en `false` en cada
  * carga (alta o edición de OTRA zona) y se prende sólo cuando `ZoneMap`
- * emite un `onDraftPathChange` real. En ALTA no importa: `polygon` siempre
+ * emite un `onDraftPathChange`, que sólo ocurre ante un cambio hecho por el
+ * admin — cargar la forma guardada no lo emite. En ALTA no importa: `polygon` siempre
  * es obligatorio y siempre viaja, sin importar este flag.
  *
  * **Por qué este componente nunca lee ni manda `active`:** la activación y
@@ -348,9 +352,12 @@ export function ZoneEditor({ token, zone, apiKey, onClose }: ZoneEditorProps) {
               <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 Forma de la zona
               </span>
+              {/* `key`: pasar a otra zona monta un mapa nuevo, que carga y
+                  encuadra la forma de ESA zona como si recién se abriera. */}
               <ZoneMap
+                key={loadKey}
                 apiKey={apiKey}
-                zones={[]}
+                zones={NO_ZONES}
                 draftPath={path}
                 onDraftPathChange={handleDraftPathChange}
                 onUnavailable={() => setMapUnavailable(true)}

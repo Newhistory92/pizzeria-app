@@ -192,6 +192,45 @@ describe('/configuracion', () => {
     expect(await screen.findByText('Zona resaltada: zone-2')).toBeInTheDocument();
   });
 
+  it('mientras las zonas cargan no dice que no hay ninguna', async () => {
+    saveSession(aSession('admin'));
+    server.use(http.get('*/admin/zones', () => new Promise(() => {})));
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Zonas' }));
+
+    expect(screen.getByText(/cargando zonas/i)).toBeInTheDocument();
+    expect(screen.queryByText(/todavía no hay ninguna zona/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Nueva zona' })).not.toBeInTheDocument();
+  });
+
+  it('si las zonas no cargan muestra el error, y "Reintentar" trae la lista', async () => {
+    saveSession(aSession('admin'));
+    server.use(http.get('*/admin/zones', () => HttpResponse.json({ message: 'x' }, { status: 500 })));
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Zonas' }));
+
+    expect(await screen.findByText(/no se pudieron cargar las zonas/i)).toBeInTheDocument();
+    expect(screen.queryByText(/todavía no hay ninguna zona/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Nueva zona' })).not.toBeInTheDocument();
+
+    server.use(http.get('*/admin/zones', () => HttpResponse.json([makeZone({ name: 'Centro' })])));
+    fireEvent.click(screen.getByRole('button', { name: 'Reintentar' }));
+
+    expect(await screen.findByText('Centro')).toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('con cero zonas de verdad sí muestra la lista vacía', async () => {
+    saveSession(aSession('admin'));
+
+    renderPage();
+    fireEvent.click(await screen.findByRole('tab', { name: 'Zonas' }));
+
+    expect(await screen.findByText(/todavía no hay ninguna zona/i)).toBeInTheDocument();
+  });
+
   it('abrir el editor desde la lista lo muestra, y cerrarlo vuelve a la lista', async () => {
     vi.stubEnv('NEXT_PUBLIC_GOOGLE_MAPS_API_KEY', 'fake-key');
     saveSession(aSession('admin'));

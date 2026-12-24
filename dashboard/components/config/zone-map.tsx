@@ -1,7 +1,7 @@
 'use client';
 
 import { Loader } from '@googlemaps/js-api-loader';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { AdminZone, LatLng } from '../../lib/config/types';
 import { wktToPath } from '../../lib/config/polygon';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
@@ -98,6 +98,33 @@ function samePath(a: LatLng[] | null | undefined, b: LatLng[] | null | undefined
   if (!a || !b) return false;
   if (a.length !== b.length) return false;
   return a.every((point, index) => point.lat === b[index].lat && point.lng === b[index].lng);
+}
+
+/** Un WKT inválido no tiene que tirar abajo el mapa entero: esa zona queda sin puntos. */
+function zonePath(zone: AdminZone): LatLng[] {
+  try {
+    return wktToPath(zone.polygon);
+  } catch {
+    // No debería pasar: el backend valida el polígono antes de guardarlo.
+    return [];
+  }
+}
+
+/** Puntos a encuadrar: los de la zona resaltada o, si no hay ninguna, los de todas. */
+function pointsToFrame(zones: AdminZone[], highlightedZoneId: string | null): LatLng[] {
+  const highlighted = zones.find((zone) => zone.id === highlightedZoneId);
+  const highlightedPath = highlighted ? zonePath(highlighted) : [];
+  return highlightedPath.length > 0 ? highlightedPath : zones.flatMap(zonePath);
+}
+
+function fitToPoints(
+  map: google.maps.Map,
+  coreLibrary: google.maps.CoreLibrary,
+  points: LatLng[],
+) {
+  const bounds = new coreLibrary.LatLngBounds();
+  points.forEach((point) => bounds.extend(point));
+  map.fitBounds(bounds);
 }
 
 export function ZoneMap({
@@ -202,36 +229,25 @@ export function ZoneMap({
     };
   }, [apiKey]);
 
-  // Dibuja cada zona como `Polygon` y encuadra el mapa. Las zonas inactivas
-  // se ven con menos opacidad; la resaltada (`highlightedZoneId`) se ve con
-  // trazo más grueso y otro color.
+  // Dibuja cada zona como `Polygon`. Las zonas inactivas se ven con menos
+  // opacidad; la resaltada (`highlightedZoneId`) se ve con trazo más grueso y
+  // otro color. NUNCA mueve el mapa: el encuadre vive en su propio efecto,
+  // más abajo.
   useEffect(() => {
     if (state !== 'ready') {
       return;
     }
     const map = mapRef.current;
     const mapsLibrary = mapsLibraryRef.current;
-    const coreLibrary = coreLibraryRef.current;
-    if (!map || !mapsLibrary || !coreLibrary) {
+    if (!map || !mapsLibrary) {
       return;
     }
 
     zonePolygonsRef.current.forEach((polygon) => polygon.setMap(null));
     zonePolygonsRef.current = [];
 
-    const bounds = new coreLibrary.LatLngBounds();
-    let hasPoints = false;
-
     for (const zone of zones) {
-      let path: LatLng[];
-      try {
-        path = wktToPath(zone.polygon);
-      } catch {
-        // Un WKT inválido no tiene que tirar abajo el mapa entero — se
-        // salta esa zona. No debería pasar: el backend valida el polígono
-        // antes de guardarlo.
-        continue;
-      }
+      const path = zonePath(zone);
       if (path.length === 0) {
         continue;
       }
@@ -248,18 +264,6 @@ export function ZoneMap({
         fillOpacity: zone.active ? 0.35 : 0.1,
       });
       zonePolygonsRef.current.push(polygon);
-
-      for (const point of path) {
-        bounds.extend(point);
-        hasPoints = true;
-      }
-    }
-
-    if (hasPoints) {
-      map.fitBounds(bounds);
-    } else {
-      map.setCenter(SAN_JUAN_CENTER);
-      map.setZoom(CITY_ZOOM);
     }
 
     // Cleanup real (no sólo el clear-al-principio de este mismo efecto, que
@@ -276,6 +280,37 @@ export function ZoneMap({
       zonePolygonsRef.current = [];
     };
   }, [state, zones, highlightedZoneId]);
+
+  // Encuadre, separado del dibujo a propósito: cada `fitBounds`/`setCenter`
+  // le pisa al admin el paneo y el zoom que haya hecho a mano, así que sólo
+  // corre cuando el mapa queda listo o cuando cambia de verdad lo que hay que
+  // encuadrar (otra zona resaltada, otras formas). `frameKey` compara esos
+  // puntos por CONTENIDO: un array `zones` nuevo en cada render del padre, o
+  // un refetch que sólo cambió un costo o un estado, no mueve el mapa.
+  const frameKey = useMemo(
+    () => JSON.stringify(pointsToFrame(zones, highlightedZoneId)),
+    [zones, highlightedZoneId],
+  );
+  const hasDraftPoints = (draftPath?.length ?? 0) > 0;
+
+  useEffect(() => {
+    const map = mapRef.current;
+    const coreLibrary = coreLibraryRef.current;
+    // Con un borrador con puntos el mapa es del borrador: el efecto de dibujo
+    // de más abajo lo encuadra una única vez al abrir una zona existente, y
+    // mientras se dibuja una nueva nadie lo mueve.
+    if (state !== 'ready' || !map || !coreLibrary || hasDraftPoints) {
+      return;
+    }
+
+    const points = JSON.parse(frameKey) as LatLng[];
+    if (points.length > 0) {
+      fitToPoints(map, coreLibrary, points);
+    } else {
+      map.setCenter(SAN_JUAN_CENTER);
+      map.setZoom(CITY_ZOOM);
+    }
+  }, [state, frameKey, hasDraftPoints]);
 
   // Funciones de limpieza del polígono/listeners de dibujo — definidas acá
   // (nivel de componente, no dentro del efecto de reconciliación de abajo)
@@ -355,7 +390,8 @@ export function ZoneMap({
     }
     const map = mapRef.current;
     const mapsLibrary = mapsLibraryRef.current;
-    if (!map || !mapsLibrary) {
+    const coreLibrary = coreLibraryRef.current;
+    if (!map || !mapsLibrary || !coreLibrary) {
       return;
     }
 
@@ -373,12 +409,6 @@ export function ZoneMap({
         mvcPath.addListener('remove_at', () => emitDraftPath(polygon)),
         mvcPath.addListener('set_at', () => emitDraftPath(polygon)),
       );
-    }
-
-    function attachDraftPolygon(polygon: google.maps.Polygon) {
-      draftPolygonRef.current = polygon;
-      attachDraftPolygonListeners(polygon);
-      emitDraftPath(polygon);
     }
 
     if (draftPath === null || draftPath === undefined) {
@@ -427,7 +457,9 @@ export function ZoneMap({
                 strokeColor: DRAFT_COLOR,
                 fillColor: DRAFT_COLOR,
               });
-              attachDraftPolygon(polygon);
+              draftPolygonRef.current = polygon;
+              attachDraftPolygonListeners(polygon);
+              emitDraftPath(polygon);
             } else {
               draftPolygonRef.current.setPath(clickedVertices);
               attachDraftPolygonListeners(draftPolygonRef.current);
@@ -458,7 +490,16 @@ export function ZoneMap({
         strokeColor: DRAFT_COLOR,
         fillColor: DRAFT_COLOR,
       });
-      attachDraftPolygon(polygon);
+      draftPolygonRef.current = polygon;
+      attachDraftPolygonListeners(polygon);
+      // Cargar una forma que ya existe NO es una edición: se anota para el
+      // guard anti-eco de arriba pero no se llama a `onDraftPathChange`, que
+      // queda reservado a cambios hechos por el admin (de eso depende
+      // `pathTouched` en `ZoneEditor` para no reenviar `polygon`).
+      lastEmittedPathRef.current = draftPath;
+      // Único encuadre del borrador: sólo al crear el polígono, nunca en los
+      // renders que dispara después cada arrastre de vértice.
+      fitToPoints(map, coreLibrary, draftPath);
     }
   }, [state, draftPath, clearClickListener, clearDraftListeners, teardownDraft]);
 

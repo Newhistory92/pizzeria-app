@@ -34,24 +34,29 @@ const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Texto fijo de la sección "Antes de invitar" (brief, último caso de test):
- * tres afirmaciones de producto que tienen que estar SIEMPRE visibles, no
+ * cuatro afirmaciones de producto que tienen que estar SIEMPRE visibles, no
  * sólo en un tooltip o en un mensaje de error condicional — un admin tiene
  * que poder leerlas antes de tocar nada.
  *
  * (a) Invitar no manda ningún aviso — ni mail ni notificación — a la
  * persona invitada: alguien tiene que avisarle por fuera de este sistema.
- * (b) El rol Repartidor está en el enum (`StaffRole`, `lib/config/types.ts`)
- * pero hoy no sirve para nada: este sistema todavía no asigna pedidos a
- * repartidores (la asignación de `AssignRiderDialog` usa su propia lista de
- * repartidores, sin relación con esta lista blanca de login).
- * (c) Dar de baja corta el acceso de inmediato — no es un aviso para "la
+ * (b) Sólo se entra con Google, y con exactamente el email invitado.
+ * (c) El rol Repartidor habilita el login, pero no alcanza para recibir
+ * pedidos: `AssignRiderDialog` elige de `GET /admin/riders`, que exige las
+ * DOS cosas — una fila activa con rol `rider` en esta misma lista blanca y
+ * una ficha en la tabla `riders` (vehículo, disponibilidad). Esa ficha se
+ * crea con `POST /admin/riders`, no desde esta pantalla, y necesita que la
+ * persona ya haya entrado una vez (`riders.user_id` apunta a su usuario).
+ * (d) Dar de baja corta el acceso de inmediato — no es un aviso para "la
  * próxima vez que inicie sesión", el backend revalida la lista blanca en
  * cada request (ver comentario de `lib/auth/session.ts`).
  */
 const INVITE_NO_NOTIFICATION_TEXT =
-  'Invitar a alguien acá no le avisa nada a nadie: no sale ningún mail ni notificación. Hay que avisarle por fuera que ya puede entrar con esa cuenta.';
-const RIDER_NOT_ASSIGNABLE_TEXT =
-  'El rol Repartidor todavía no se puede asignar a nada útil: este sistema todavía no asigna pedidos a repartidores.';
+  'Invitar a alguien acá no le avisa nada a nadie: no sale ningún mail ni notificación. Hay que avisarle por fuera.';
+const GOOGLE_SAME_EMAIL_TEXT =
+  'Para acceder, la persona tiene que entrar con Google usando el mismo email con el que la invitaste: con otra cuenta no va a poder.';
+const RIDER_NEEDS_RECORD_TEXT =
+  'El rol Repartidor habilita a iniciar sesión, pero no se le pueden asignar pedidos hasta que tenga su ficha de repartidor (vehículo, disponibilidad). Esa ficha se da de alta aparte: acá sólo se maneja el acceso.';
 const DEACTIVATE_CUTS_ACCESS_TEXT =
   'Dar de baja corta el acceso de inmediato: el backend revisa esta lista en cada pedido que hace, así que no hace falta esperar a que la sesión venza. Podés reactivarlo cuando quieras.';
 
@@ -211,7 +216,10 @@ export function StaffTab({ token, currentEmail }: StaffTabProps) {
           {INVITE_NO_NOTIFICATION_TEXT}
         </p>
         <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
-          {RIDER_NOT_ASSIGNABLE_TEXT}
+          {GOOGLE_SAME_EMAIL_TEXT}
+        </p>
+        <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
+          {RIDER_NEEDS_RECORD_TEXT}
         </p>
         <p className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-secondary)]">
           {DEACTIVATE_CUTS_ACCESS_TEXT}

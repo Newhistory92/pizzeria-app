@@ -11,6 +11,8 @@ import { ZoneEditor } from '../../../components/config/zone-editor';
 import { StaffTab } from '../../../components/config/staff-tab';
 import { useZones } from '../../../lib/config/use-config';
 import type { AdminZone } from '../../../lib/config/types';
+import { SURFACE_RAISED } from '../../../lib/ui/surface';
+import { BUTTON_BASE } from '../../../components/stock/movement-form';
 
 type ConfigTab = 'local' | 'zonas' | 'personal';
 
@@ -54,7 +56,9 @@ const TAB_BUTTON_CLASS = (active: boolean) =>
  *   dos vuelve a pedirla por su cuenta. Clickear una fila de la lista
  *   (`onSelect`) resalta esa zona en el mapa (`highlightedZoneId`).
  *   Abrir el editor (`onEdit`/`onNew` de la lista) reemplaza lista+mapa por
- *   `ZoneEditor` (Task 14) — `onClose` vuelve a mostrarlos.
+ *   `ZoneEditor` (Task 14) — `onClose` vuelve a mostrarlos. Hasta que la
+ *   consulta trae datos no se muestra ninguno de los dos: una lista vacía
+ *   diría "no hay zonas" sin saberlo, e invitaría a crearlas de nuevo.
  * - **Personal**: `StaffTab` (Task 15), con el email de la sesión actual
  *   (`currentEmail`) para que nunca pueda desactivarse ni cambiar su propio
  *   rol.
@@ -74,7 +78,7 @@ function ConfiguracionScreen() {
   const [editorTarget, setEditorTarget] = useState<ZoneEditorTarget>(null);
 
   const zonesQuery = useZones(token);
-  const zones = zonesQuery.data ?? [];
+  const zones = zonesQuery.data;
 
   if (!session) {
     return null;
@@ -143,7 +147,31 @@ function ConfiguracionScreen() {
       )}
 
       {tab === 'zonas' &&
-        (editorTarget === null ? (
+        (zones === undefined ? (
+          <section className={`${SURFACE_RAISED} flex flex-col gap-3 rounded-[var(--radius-lg)] p-4`}>
+            <h2 className="text-[length:var(--font-size-md)] font-semibold text-[color:var(--color-text-primary)]">
+              Zonas de entrega
+            </h2>
+            {zonesQuery.isError ? (
+              <>
+                <p role="alert" className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-danger)]">
+                  No se pudieron cargar las zonas de entrega.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void zonesQuery.refetch()}
+                  className={`${BUTTON_BASE} self-start border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`}
+                >
+                  Reintentar
+                </button>
+              </>
+            ) : (
+              <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+                Cargando zonas…
+              </p>
+            )}
+          </section>
+        ) : editorTarget === null ? (
           <>
             <ZoneList
               token={token}

@@ -190,12 +190,17 @@ describe('StaffTab', () => {
     expect(screen.getByText(/no podés (desactivarte|tocar tu propio)/i)).toBeInTheDocument();
   });
 
-  it('dice que invitar no avisa a nadie y que un repartidor todavía no se puede asignar', async () => {
+  it('dice que invitar no avisa a nadie, que se entra con Google con ese email, y qué le falta a un repartidor para recibir pedidos', async () => {
     renderTab({ entries: [] });
     await screen.findByText(/todavía no hay nadie/i);
 
     expect(screen.getByText(/no (le )?avisa (nada |)a nadie/i)).toBeInTheDocument();
-    expect(screen.getByText(/repartidor.*(todavía no|no se puede asignar)/i)).toBeInTheDocument();
+    expect(screen.getByText(/entrar con google.*mismo email/i)).toBeInTheDocument();
+    const riderNotice = screen.getByText(/rol repartidor/i);
+    expect(riderNotice).toHaveTextContent(/habilita a iniciar sesión/i);
+    expect(riderNotice).toHaveTextContent(/hasta que tenga su ficha de repartidor/i);
+    // El dashboard SÍ asigna pedidos a repartidores (AssignRiderDialog).
+    expect(screen.queryByText(/todavía no asigna pedidos/i)).not.toBeInTheDocument();
     expect(screen.getByText(/corta el acceso de inmediato/i)).toBeInTheDocument();
   });
 });
