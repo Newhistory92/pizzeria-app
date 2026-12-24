@@ -1,7 +1,7 @@
 'use client';
 
 import { Loader } from '@googlemaps/js-api-loader';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AdminZone, LatLng } from '../../lib/config/types';
 import { wktToPath } from '../../lib/config/polygon';
 import { SURFACE_RAISED } from '../../lib/ui/surface';
@@ -277,6 +277,65 @@ export function ZoneMap({
     };
   }, [state, zones, highlightedZoneId]);
 
+  // Funciones de limpieza del polígono/listeners de dibujo — definidas acá
+  // (nivel de componente, no dentro del efecto de reconciliación de abajo)
+  // a propósito, para que tanto ESE efecto como el efecto de desmontaje
+  // dedicado (más abajo) puedan llamarlas sin duplicar su lógica. Sólo
+  // leen/escriben refs (nunca `state`/`draftPath` cerrados), así que da
+  // igual desde qué render se las invoque — siempre operan sobre el estado
+  // EN VIVO de los refs al momento de la llamada. `useCallback` con deps
+  // `[]` les da identidad ESTABLE entre renders — necesario para poder
+  // listarlas en el array de dependencias del efecto de abajo sin que eso
+  // lo haga correr de nuevo en cada render (una función declarada "a
+  // secas" en el cuerpo del componente es una referencia nueva cada vez).
+  const clearDraftListeners = useCallback(() => {
+    draftListenersRef.current.forEach((listener) => listener.remove());
+    draftListenersRef.current = [];
+  }, []);
+
+  const clearClickListener = useCallback(() => {
+    if (draftClickListenerRef.current) {
+      draftClickListenerRef.current.remove();
+      draftClickListenerRef.current = null;
+    }
+  }, []);
+
+  /**
+   * Destructivo de verdad: tira abajo el polígono borrador y sus listeners,
+   * y vacía `lastEmittedPathRef`.
+   *
+   * **Regresión Critical de la re-revisión de esta misma tarea — por qué
+   * esto NUNCA puede ser el cleanup "entre corridas" del efecto de
+   * reconciliación de abajo:** ese efecto (`[state, draftPath]`) se vuelve
+   * a correr en cada arrastre de vértice (el admin arrastra → `emitDraftPath`
+   * guarda `lastEmittedPathRef.current` y llama a `onDraftPathChange` → el
+   * padre hace `setPath(nuevo)` sin ningún guard de igualdad → nueva
+   * referencia de `draftPath` → el efecto se vuelve a correr). Si el
+   * cleanup de CADA corrida de ese efecto fuera esta función, React la
+   * llamaría ANTES del cuerpo nuevo — destruyendo el `Polygon` vivo y
+   * vaciando `lastEmittedPathRef.current` en cada arrastre — con lo que el
+   * guard anti-eco (`samePath(draftPath, lastEmittedPathRef.current)`, ver
+   * más abajo) siempre comparaba contra `null` y nunca coincidía, cayendo
+   * siempre al camino de "crear polígono nuevo desde cero" — que vuelve a
+   * emitir su path, que vuelve a disparar `onDraftPathChange`, en un ciclo
+   * destruir→recrear→reemitir sin corte en cada arrastre.
+   *
+   * Por eso esta función sólo se llama (a) de forma síncrona, dentro del
+   * efecto de abajo, cuando `draftPath` pasa a `null`/`undefined` (apagar
+   * el modo dibujo a propósito) y (b) desde el efecto de desmontaje
+   * dedicado — nunca como el valor de retorno (cleanup automático) del
+   * efecto que reconcilia `draftPath` en cada render.
+   */
+  const teardownDraft = useCallback(() => {
+    clearClickListener();
+    clearDraftListeners();
+    if (draftPolygonRef.current) {
+      draftPolygonRef.current.setMap(null);
+      draftPolygonRef.current = null;
+    }
+    lastEmittedPathRef.current = null;
+  }, [clearClickListener, clearDraftListeners]);
+
   // Modo dibujo/edición: `draftPath` controla si hay un polígono editable
   // en el mapa. `null`/`undefined` apaga el modo dibujo. Un array vacío deja
   // que el admin arme la zona desde cero clickeando puntos sobre el mapa
@@ -284,6 +343,12 @@ export function ZoneMap({
   // de la librería `drawing` está deprecado y no es usable); un array con
   // puntos (edición de una zona existente) arranca directo con un polígono
   // editable en esos puntos.
+  //
+  // Este efecto NUNCA devuelve `teardownDraft` (ni ninguna otra función)
+  // como su propio cleanup — ver el comentario grande de `teardownDraft`
+  // de arriba sobre por qué eso rompía el guard anti-eco en cada arrastre
+  // de vértice. La limpieza al desmontar de verdad vive en el efecto
+  // dedicado de más abajo (deps `[]`), separado a propósito de este.
   useEffect(() => {
     if (state !== 'ready') {
       return;
@@ -292,18 +357,6 @@ export function ZoneMap({
     const mapsLibrary = mapsLibraryRef.current;
     if (!map || !mapsLibrary) {
       return;
-    }
-
-    function clearDraftListeners() {
-      draftListenersRef.current.forEach((listener) => listener.remove());
-      draftListenersRef.current = [];
-    }
-
-    function clearClickListener() {
-      if (draftClickListenerRef.current) {
-        draftClickListenerRef.current.remove();
-        draftClickListenerRef.current = null;
-      }
     }
 
     function emitDraftPath(polygon: google.maps.Polygon) {
@@ -328,26 +381,12 @@ export function ZoneMap({
       emitDraftPath(polygon);
     }
 
-    function teardownDraft() {
-      clearClickListener();
-      clearDraftListeners();
-      if (draftPolygonRef.current) {
-        draftPolygonRef.current.setMap(null);
-        draftPolygonRef.current = null;
-      }
-      lastEmittedPathRef.current = null;
-    }
-
     if (draftPath === null || draftPath === undefined) {
+      // Apagar el modo dibujo a propósito es el ÚNICO caso, aparte del
+      // desmontaje real (efecto dedicado de abajo), en que corresponde
+      // destruir el polígono borrador síncronamente.
       teardownDraft();
-      // Se retorna igual (en vez de `return;` a secas) para que, si ESTA
-      // es la última corrida de este efecto antes de desmontar `ZoneMap`,
-      // React tenga un cleanup que llamar — `teardownDraft` ya se corrió
-      // una vez arriba de forma síncrona (apagar el modo dibujo tiene que
-      // verse YA, no recién en el próximo cleanup), pero es idempotente:
-      // una segunda llamada no hace nada porque los refs ya quedaron en
-      // `null`/vacíos.
-      return teardownDraft;
+      return;
     }
 
     // El `draftPath` que acabamos de emitir nosotros mismos (el admin
@@ -356,12 +395,7 @@ export function ZoneMap({
     // polígono con sus propios datos, eso reiniciaría el gesto y podría
     // disparar un loop de eventos.
     if (samePath(draftPath, lastEmittedPathRef.current)) {
-      // Nada nuevo se creó en esta corrida, pero el polígono/listeners de
-      // una corrida ANTERIOR pueden seguir vivos — sin devolver acá el
-      // mismo `teardownDraft` (que lee los refs en vivo, nunca un valor
-      // cerrado de cuando se definió), un desmontaje justo después de esta
-      // corrida se iría sin limpiar nada.
-      return teardownDraft;
+      return;
     }
 
     if (draftPath.length === 0) {
@@ -406,10 +440,7 @@ export function ZoneMap({
           },
         );
       }
-      // Cubre el desmontaje mientras se está construyendo una zona nueva a
-      // clicks: libera el listener de click del mapa y cualquier vértice
-      // ya puesto (`teardownDraft`, vía los mismos refs en vivo).
-      return teardownDraft;
+      return;
     }
 
     // Edición de una zona existente: ya hay puntos, se muestra directo un
@@ -429,15 +460,26 @@ export function ZoneMap({
       });
       attachDraftPolygon(polygon);
     }
+  }, [state, draftPath, clearClickListener, clearDraftListeners, teardownDraft]);
 
-    // Cubre el desmontaje mientras se edita el polígono de una zona
-    // existente: libera ese `Polygon` y sus listeners de `insert_at`/
-    // `remove_at`/`set_at` — sin esto, cerrar el editor (`ZoneEditor`,
-    // Task 14/16) dejaba el polígono de edición huérfano, enganchado a un
-    // `map` que a su vez tampoco se liberaba (ver el cleanup del primer
-    // efecto, arriba).
-    return teardownDraft;
-  }, [state, draftPath]);
+  // Efecto DEDICADO al desmontaje real de `ZoneMap` — `teardownDraft` es
+  // estable (`useCallback`, ver arriba), así que este efecto se comporta
+  // igual que con deps `[]`: nunca se vuelve a correr durante la vida del
+  // componente, y su cleanup dispara una única vez, cuando el componente
+  // se desmonta de verdad (p. ej. al cerrar el editor de una zona en
+  // `/configuracion`, Task 16, que desmonta y remonta la lista+mapa
+  // externos). Separado a propósito del efecto de reconciliación de
+  // `draftPath` de arriba — fusionarlos fue exactamente la regresión
+  // Critical de la re-revisión (ver el comentario grande de
+  // `teardownDraft`): ese otro efecto se vuelve a correr en cada arrastre
+  // de vértice, así que cualquier cleanup que destruya el polígono vivo
+  // tiene que vivir SÓLO acá, nunca como el cleanup propio de ese otro
+  // efecto.
+  useEffect(() => {
+    return () => {
+      teardownDraft();
+    };
+  }, [teardownDraft]);
 
   // El `<div ref={containerRef}>` es SIEMPRE el mismo nodo del DOM en todos
   // los estados — nunca se desmonta ni se reemplaza por otro — porque el

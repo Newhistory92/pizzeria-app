@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { AdminZone } from '../../lib/config/types';
+import type { AdminZone, LatLng } from '../../lib/config/types';
 
 // `@googlemaps/js-api-loader` es la única frontera con Google Maps — se
 // mockea acá entero, tanto el camino feliz (el `Loader` resuelve las
@@ -9,7 +10,21 @@ import type { AdminZone } from '../../lib/config/types';
 // `vi.mock` se eleva por encima de los `imports`: las variables que usa la
 // factory tienen que existir para entonces.
 const { LoaderMock, mockImportLibrary, MapMock, PolygonMock, LatLngBoundsMock } = vi.hoisted(() => {
-  const mapInstance = { setCenter: vi.fn(), setZoom: vi.fn(), fitBounds: vi.fn() };
+  // `addListener` (usado por el modo "armar zona nueva a clicks" de
+  // `zone-map.tsx`) está acá para que ese camino no explote con un
+  // `TypeError` cuando un test lo alcanza sin querer (p. ej. una regresión
+  // en el guard anti-eco de `draftPath` que caiga, sin que el test lo
+  // busque, en la rama de "sin puntos todavía" — ver el test de la
+  // regresión Critical más abajo) — ningún test de este archivo dispara un
+  // click de verdad todavía, así que el `remove` nunca se ejerce, pero su
+  // sola presencia evita que una regresión se enmascare como una excepción
+  // no controlada en vez de una aserción que falla con un mensaje claro.
+  const mapInstance = {
+    setCenter: vi.fn(),
+    setZoom: vi.fn(),
+    fitBounds: vi.fn(),
+    addListener: vi.fn(() => ({ remove: vi.fn() })),
+  };
   const polygonInstance = {
     setMap: vi.fn(),
     setPath: vi.fn(),
@@ -144,6 +159,61 @@ describe('ZoneMap', () => {
     unmount();
 
     expect(polygonInstance.setMap).toHaveBeenCalledWith(null);
+  });
+
+  // Regresión Critical de la re-revisión del fix de cleanup-al-desmontar de
+  // arriba: devolver `teardownDraft` como cleanup de CADA corrida del
+  // efecto que reconcilia `draftPath` (no sólo al desmontar) vaciaba
+  // `lastEmittedPathRef.current` en cada re-render — rompiendo el guard
+  // anti-eco (`samePath`) que evita reaccionar al propio `onDraftPathChange`
+  // que el componente mismo acaba de emitir. Esto reproduce el patrón real
+  // de `ZoneEditor.handleDraftPathChange` (`setPath(newPath)` sin ningún
+  // guard de igualdad): un `Harness` que guarda el `draftPath` en estado y
+  // se lo pasa de vuelta a `ZoneMap` tal cual lo recibe por
+  // `onDraftPathChange`. Si el guard se rompe, el segundo render (con el
+  // path recién emitido) no lo reconoce como un eco, destruye el polígono
+  // recién creado y arma uno nuevo desde cero — que a su vez reemite,
+  // encadenando un ciclo. El `Polygon` mockeado tiene que construirse UNA
+  // sola vez pese a los dos renders (el inicial y el disparado por el eco).
+  it('un eco de `onDraftPathChange` (mismo path que el componente ya emitió) no destruye el polígono vivo', async () => {
+    mockMapsLoadSuccess();
+    const initialPath: LatLng[] = [
+      { lat: 10, lng: 20 },
+      { lat: 11, lng: 21 },
+      { lat: 10, lng: 22 },
+    ];
+
+    // Reproduce fielmente el patrón real de
+    // `ZoneEditor.handleDraftPathChange` (`setPath(newPath)` sin ningún
+    // guard de igualdad): el `draftPath` que el padre le pasa a `ZoneMap`
+    // es exactamente el que `ZoneMap` le acaba de emitir por
+    // `onDraftPathChange`, en texto.
+    function Harness() {
+      const [path, setPath] = useState<LatLng[]>(initialPath);
+      return <ZoneMap apiKey="test-key" zones={[]} draftPath={path} onDraftPathChange={setPath} />;
+    }
+
+    render(<Harness />);
+
+    await waitFor(() => expect(MapMock).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(PolygonMock).toHaveBeenCalledTimes(1));
+
+    const polygonInstance = PolygonMock.mock.results[0].value as { setMap: ReturnType<typeof vi.fn> };
+
+    // Le da tiempo al re-render disparado por el `onDraftPathChange` del
+    // montaje inicial (el eco) a asentarse.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    // El polígono recién creado sigue siendo el MISMO: nunca se liberó
+    // (`setMap(null)`) como efecto colateral de reconciliar el eco. Esta es
+    // la aserción que de verdad distingue el fix de la regresión Critical:
+    // bajo la regresión (devolver `teardownDraft` como cleanup de cada
+    // corrida del efecto), este `setMap(null)` SÍ se dispara acá — destruye
+    // el polígono vivo apenas llega el eco, aunque el admin no haya tocado
+    // nada. También se confirma que ninguna construcción nueva reemplazó a
+    // la original.
+    expect(polygonInstance.setMap).not.toHaveBeenCalledWith(null);
+    expect(PolygonMock).toHaveBeenCalledTimes(1);
   });
 
   it('nunca muestra una caja de texto para pegar el polígono', () => {
