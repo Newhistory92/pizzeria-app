@@ -279,6 +279,12 @@ export interface AdminCrustDto {
   name: string;
 }
 
+export interface AdminCrustWithPricesDto {
+  id: string;
+  name: string;
+  prices: Array<{ sizeId: string; extraPriceCents: number }>;
+}
+
 export interface CreateIngredientInput {
   name: string;
   unit: string;
@@ -1742,6 +1748,43 @@ export class CatalogService {
   }
 
   // --- Crusts ----------------------------------------------------------
+
+  /**
+   * Todas las masas con su recargo por tamaño, para el admin. A diferencia de
+   * `loadCrusts` (público, sólo tamaños activos del producto), acá entran
+   * todas las masas: una sin filas en `crust_prices` sale con `prices: []`.
+   */
+  async listCrustsWithPrices(): Promise<AdminCrustWithPricesDto[]> {
+    const rows: Array<{
+      crust_id: string;
+      crust_name: string;
+      size_id: string | null;
+      extra_price_cents: number | null;
+    }> = await this.dataSource.query(
+      `select cr.id as crust_id, cr.name as crust_name,
+              cp.size_id, cp.extra_price_cents
+       from crusts cr
+       left join crust_prices cp on cp.crust_id = cr.id
+       left join sizes s on s.id = cp.size_id
+       order by cr.name asc, s.sort_order asc`,
+    );
+
+    const crustsById = new Map<string, AdminCrustWithPricesDto>();
+    for (const row of rows) {
+      let crust = crustsById.get(row.crust_id);
+      if (!crust) {
+        crust = { id: row.crust_id, name: row.crust_name, prices: [] };
+        crustsById.set(row.crust_id, crust);
+      }
+      if (row.size_id !== null && row.extra_price_cents !== null) {
+        crust.prices.push({
+          sizeId: row.size_id,
+          extraPriceCents: Number(row.extra_price_cents),
+        });
+      }
+    }
+    return Array.from(crustsById.values());
+  }
 
   async createCrust(input: CreateCrustInput): Promise<AdminCrustDto> {
     const [row] = await this.dataSource.query(

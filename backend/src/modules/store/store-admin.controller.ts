@@ -41,17 +41,25 @@ interface AdminBusinessHoursDto {
   closeTime: string;
 }
 
+/** Forma de una fila cruda de `business_hours` tal como la devuelve la SQL. */
+interface BusinessHoursRow {
+  id: string;
+  day_of_week: number;
+  open_time: string;
+  close_time: string;
+}
+
 /** Acepta "HH:MM" o "HH:MM:SS", igual que la columna `time` de Postgres. */
 const TIME_PATTERN = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 
 /**
  * Configuración del local y pausa de pedidos para admin.
  *
- * `POST /admin/orders/pause` y `POST /admin/orders/resume` son la única
- * excepción admin+staff de este controller (matriz de permisos del diseño:
- * la pausa es una decisión operativa de cocina cuando se saturó, no una
- * configuración de negocio). Todo lo demás —settings y horarios— es
- * admin-only vía `@Roles(UserRole.ADMIN)` a nivel de clase.
+ * `POST /admin/orders/pause` y `POST /admin/orders/resume` eran la única
+ * excepción admin+staff de este controller, pero la decisión del dueño del
+ * 2026-12-24 la eliminó: pausar/reanudar la toma de pedidos pasó a ser
+ * admin-only, igual que el resto de settings y horarios, vía
+ * `@Roles(UserRole.ADMIN)` a nivel de clase.
  */
 @Controller('admin')
 @UseGuards(RolesGuard)
@@ -109,6 +117,22 @@ export class StoreAdminController {
     })) as StoreSettings;
   }
 
+  /** Lee el set de horarios vigente, ordenado por día. */
+  @Get('business-hours')
+  async getBusinessHours(): Promise<AdminBusinessHoursDto[]> {
+    const rows: BusinessHoursRow[] = await this.dataSource.query(
+      `select id, day_of_week, open_time, close_time
+       from business_hours
+       order by day_of_week asc`,
+    );
+    return rows.map((row) => ({
+      id: row.id,
+      dayOfWeek: row.day_of_week,
+      openTime: row.open_time,
+      closeTime: row.close_time,
+    }));
+  }
+
   /**
    * Reemplaza el set completo de horarios (borra todas las filas de
    * `business_hours` e inserta las recibidas), en una transacción para que
@@ -156,7 +180,6 @@ export class StoreAdminController {
 
   @Post('orders/pause')
   @HttpCode(200)
-  @Roles(UserRole.ADMIN, UserRole.STAFF)
   async pause(): Promise<{ ok: true }> {
     await this.storeSettingsRepo.update(STORE_SETTINGS_ID, {
       acceptingOrders: false,
@@ -166,7 +189,6 @@ export class StoreAdminController {
 
   @Post('orders/resume')
   @HttpCode(200)
-  @Roles(UserRole.ADMIN, UserRole.STAFF)
   async resume(): Promise<{ ok: true }> {
     await this.storeSettingsRepo.update(STORE_SETTINGS_ID, {
       acceptingOrders: true,

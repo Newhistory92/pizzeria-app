@@ -99,10 +99,11 @@ describe('KitchenHeader', () => {
     expect(await screen.findByText('Abierto · Aceptando pedidos')).toBeInTheDocument();
   });
 
-  it('el botón de pausa/reanudar está disponible para staff y ausente para otros roles', async () => {
+  it('staff no ve el botón de pausar', async () => {
     mockStoreStatus({ open: true, acceptingOrders: true, minOrderAmountCents: 500000 });
     renderHeader('staff');
-    expect(await screen.findByRole('button', { name: 'Pausar' })).toBeInTheDocument();
+    expect(await screen.findByText('Abierto · Aceptando pedidos')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /pausar|reanudar/i })).not.toBeInTheDocument();
   });
 
   it('no ofrece pausar/reanudar a un rol sin permiso', async () => {

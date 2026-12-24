@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Get,
   NotFoundException,
@@ -21,8 +23,15 @@ interface CreateStaffEmailRequest {
 }
 
 interface UpdateStaffEmailRequest {
-  active: boolean;
+  active?: boolean;
+  role?: UserRole;
 }
+
+/** Roles de personal asignables desde el ABM; `customer` nunca se invita acá. */
+const STAFF_ROLES: UserRole[] = [UserRole.ADMIN, UserRole.STAFF, UserRole.RIDER];
+
+/** Forma básica `algo@algo.algo` — sin pretender RFC 5322 completo. */
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 /**
  * Administración de la lista blanca de personal. Todo endpoint acá exige
@@ -45,6 +54,17 @@ export class StaffAdminController {
     @Body() body: CreateStaffEmailRequest,
     @Req() request: AuthenticatedRequest,
   ): Promise<StaffAllowedEmail> {
+    this.assertEmail(body?.email);
+    this.assertStaffRole(body?.role);
+
+    const normalized = body.email.toLowerCase();
+    const existing = await this.staffWhitelist.findByEmail(normalized);
+    if (existing) {
+      throw new ConflictException(
+        `El email "${normalized}" ya está en la lista blanca de personal`,
+      );
+    }
+
     return this.staffWhitelist.create({
       email: body.email,
       role: body.role,
@@ -53,14 +73,43 @@ export class StaffAdminController {
   }
 
   @Patch(':email')
-  async setActive(
+  async update(
     @Param('email') email: string,
     @Body() body: UpdateStaffEmailRequest,
   ): Promise<StaffAllowedEmail> {
-    const updated = await this.staffWhitelist.setActive(email, body.active);
+    if (body?.active === undefined && body?.role === undefined) {
+      throw new BadRequestException(
+        'Hay que mandar al menos uno de: active, role',
+      );
+    }
+    if (body.active !== undefined && typeof body.active !== 'boolean') {
+      throw new BadRequestException('active debe ser boolean');
+    }
+    if (body.role !== undefined) {
+      this.assertStaffRole(body.role);
+    }
+
+    const updated = await this.staffWhitelist.update(email, {
+      active: body.active,
+      role: body.role,
+    });
     if (!updated) {
       throw new NotFoundException('Email no encontrado en la lista blanca');
     }
     return updated;
+  }
+
+  private assertEmail(value: unknown): asserts value is string {
+    if (typeof value !== 'string' || !EMAIL_PATTERN.test(value)) {
+      throw new BadRequestException('email inválido');
+    }
+  }
+
+  private assertStaffRole(value: unknown): asserts value is UserRole {
+    if (typeof value !== 'string' || !STAFF_ROLES.includes(value as UserRole)) {
+      throw new BadRequestException(
+        `role debe ser uno de: ${STAFF_ROLES.join(', ')}`,
+      );
+    }
   }
 }

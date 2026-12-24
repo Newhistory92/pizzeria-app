@@ -133,10 +133,23 @@ describe('Configuración del local para admin (e2e)', () => {
     );
   });
 
-  it('staff también puede pausar pedidos cuando la cocina se saturó', async () => {
+  it('staff ya no puede pausar ni reanudar', async () => {
     await request(server)
       .post('/admin/orders/pause')
       .set(auth(staffToken))
+      .expect(403);
+    await request(server)
+      .post('/admin/orders/resume')
+      .set(auth(staffToken))
+      .expect(403);
+
+    await request(server)
+      .post('/admin/orders/pause')
+      .set(auth(adminToken))
+      .expect(200);
+    await request(server)
+      .post('/admin/orders/resume')
+      .set(auth(adminToken))
       .expect(200);
   });
 
@@ -209,6 +222,75 @@ describe('Configuración del local para admin (e2e)', () => {
     await dataSource.query(`delete from business_hours where id = any($1)`, [
       insertedIds,
     ]);
+  });
+
+  it('GET /admin/business-hours devuelve el set vigente ordenado por día', async () => {
+    const putRes = await request(server)
+      .put('/admin/business-hours')
+      .set(auth(adminToken))
+      .send({
+        hours: [
+          { dayOfWeek: 3, openTime: '19:00', closeTime: '23:30' },
+          { dayOfWeek: 1, openTime: '12:00', closeTime: '15:00' },
+        ],
+      })
+      .expect(200);
+    const insertedIds: string[] = putRes.body.map(
+      (row: { id: string }) => row.id,
+    );
+
+    const getRes = await request(server)
+      .get('/admin/business-hours')
+      .set(auth(adminToken))
+      .expect(200);
+
+    expect(getRes.body).toHaveLength(2);
+    expect(getRes.body[0].dayOfWeek).toBe(1);
+    expect(getRes.body[1].dayOfWeek).toBe(3);
+    for (const row of getRes.body) {
+      expect(row.id).toEqual(expect.any(String));
+      expect(row.openTime).toEqual(expect.any(String));
+      expect(row.closeTime).toEqual(expect.any(String));
+    }
+
+    await dataSource.query(`delete from business_hours where id = any($1)`, [
+      insertedIds,
+    ]);
+  });
+
+  it('conserva una franja que cruza la medianoche', async () => {
+    const putRes = await request(server)
+      .put('/admin/business-hours')
+      .set(auth(adminToken))
+      .send({
+        hours: [{ dayOfWeek: 6, openTime: '20:00', closeTime: '01:00' }],
+      })
+      .expect(200);
+    const insertedIds: string[] = putRes.body.map(
+      (row: { id: string }) => row.id,
+    );
+
+    const getRes = await request(server)
+      .get('/admin/business-hours')
+      .set(auth(adminToken))
+      .expect(200);
+
+    expect(getRes.body).toHaveLength(1);
+    // La columna `time` de Postgres agrega segundos (`20:00:00`): se tolera
+    // ese sufijo en vez de exigir una igualdad exacta con lo enviado.
+    expect(getRes.body[0].openTime).toMatch(/^20:00(:00)?$/);
+    expect(getRes.body[0].closeTime).toMatch(/^01:00(:00)?$/);
+
+    await dataSource.query(`delete from business_hours where id = any($1)`, [
+      insertedIds,
+    ]);
+  });
+
+  it('GET /admin/business-hours rechaza a staff', async () => {
+    await request(server)
+      .get('/admin/business-hours')
+      .set(auth(staffToken))
+      .expect(403);
   });
 
   it('un cliente no puede pausar pedidos', async () => {

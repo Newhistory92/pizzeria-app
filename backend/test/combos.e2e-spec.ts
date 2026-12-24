@@ -275,6 +275,7 @@ describe('Combos (e2e)', () => {
         items: [],
         fixedPriceByCombo: [],
         lineCountByCombo: [],
+        nameByCombo: [],
       });
     });
   });
