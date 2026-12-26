@@ -9,12 +9,15 @@ import { AppModule } from '../src/app.module';
 import { dataSource } from '../src/database/data-source';
 
 /**
- * `GET /catalog/products/:id` (Task 5 del plan de receta de producto): el
- * cliente sólo ve los ingredientes con `visible_to_customer = true`, cada
- * uno una sola vez (sin importar cuántas filas por tamaño tenga en la
- * receta), con `sizeId` siempre `null` y `removable` en `true` sólo si lo
- * es en todas sus filas subyacentes. Ruta pública, sin JWT — mismo patrón
- * de harness que `catalog-public.e2e-spec.ts`.
+ * `GET /catalog/products/:id` (Task 5 del plan de receta de producto, y
+ * Task 4 de la rebanada de la app móvil): el cliente sólo ve los
+ * ingredientes con `visible_to_customer = true`, cada uno una sola vez
+ * como entrada de nivel superior (sin importar cuántas filas por tamaño
+ * tenga en la receta), pero con una entrada en `perSize` por cada tamaño
+ * activo donde aplica — `removable` ya no se combina por AND, viaja el
+ * valor real de cada tamaño (ver `catalog-ingredients-per-size.e2e-spec.ts`
+ * para la cobertura completa de `perSize`). Ruta pública, sin JWT — mismo
+ * patrón de harness que `catalog-public.e2e-spec.ts`.
  */
 describe('Ingredientes visibles del endpoint público (e2e)', () => {
   let app: NestFastifyApplication;
@@ -173,7 +176,7 @@ describe('Ingredientes visibles del endpoint público (e2e)', () => {
     expect(names).not.toContain(`Masa ${suffix}`);
   });
 
-  it('devuelve un ingrediente una sola vez aunque tenga una fila por tamaño', async () => {
+  it('devuelve un ingrediente una sola vez como entrada de nivel superior, con una entrada en perSize por cada tamaño', async () => {
     const suffix = Math.random().toString(36).slice(2, 10);
     const muzzarellaId = await seedIngredient(`Muzzarella ${suffix}`, 'kg');
     const { productId, sizeIds } = await seedProductWithSizes(
@@ -190,10 +193,11 @@ describe('Ingredientes visibles del endpoint público (e2e)', () => {
       (i: any) => i.name === `Muzzarella ${suffix}`,
     );
     expect(muzzarella).toHaveLength(1);
-    expect(muzzarella[0].sizeId).toBeNull();
+    const perSizeIds = muzzarella[0].perSize.map((p: any) => p.sizeId).sort();
+    expect(perSizeIds).toEqual([chicaId, grandeId].sort());
   });
 
-  it('removable es true sólo si lo es en todas las filas del ingrediente', async () => {
+  it('removable viaja el valor real de cada tamaño, sin combinar por AND', async () => {
     const suffix = Math.random().toString(36).slice(2, 10);
     const cebollaId = await seedIngredient(`Cebolla ${suffix}`, 'kg');
     const { productId, sizeIds } = await seedProductWithSizes(
@@ -213,6 +217,10 @@ describe('Ingredientes visibles del endpoint público (e2e)', () => {
     const cebolla = response.body.ingredients.find(
       (i: any) => i.name === `Cebolla ${suffix}`,
     );
-    expect(cebolla.removable).toBe(false);
+    const removableBySizeId = new Map(
+      cebolla.perSize.map((p: any) => [p.sizeId, p.removable]),
+    );
+    expect(removableBySizeId.get(chicaId)).toBe(true);
+    expect(removableBySizeId.get(grandeId)).toBe(false);
   });
 });
