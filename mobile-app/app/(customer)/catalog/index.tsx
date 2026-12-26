@@ -206,8 +206,9 @@ export default function CatalogScreen() {
       </ScrollView>
 
       <View style={styles.footer}>
-        {suggestion ? <CrossSellSheet product={suggestion.product} onAddPress={handleAcceptSuggestion} /> : null}
-        <CartBar showConfirmation />
+        <CartBar showConfirmation>
+          {suggestion ? <CrossSellSheet product={suggestion.product} onAddPress={handleAcceptSuggestion} /> : null}
+        </CartBar>
       </View>
     </SafeAreaView>
   );
@@ -228,7 +229,6 @@ const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
-    gap: spacing.sm,
   },
   title: {
     marginBottom: spacing.xs,

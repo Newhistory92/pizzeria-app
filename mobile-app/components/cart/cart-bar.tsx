@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Pressable, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
@@ -11,15 +11,18 @@ const CONFIRMATION_MS = 5000;
 export type CartBarProps = {
   /** Muestra "Agregaste X" al sumar algo: sólo en las pantallas a las que se vuelve después de agregar. */
   showConfirmation?: boolean;
+  /** Va entre la confirmación y la barra (hoy, la venta cruzada). */
+  children?: ReactNode;
 };
 
 /**
  * Acceso al carrito con la cantidad de productos, al pie de la pantalla.
  *
  * La confirmación existe para que nadie toque "agregar" dos veces por no
- * haber visto respuesta. Se va sola a los segundos; la cantidad queda.
+ * haber visto respuesta. Se va sola a los segundos; la cantidad queda. Es lo
+ * de más arriba a propósito: al irse no corre ningún botón bajo el dedo.
  */
-export function CartBar({ showConfirmation = false }: CartBarProps) {
+export function CartBar({ showConfirmation = false, children }: CartBarProps) {
   const router = useRouter();
   const { cart, lastAdded, clearLastAdded } = useCart();
   const count = countCartUnits(cart);
@@ -41,6 +44,7 @@ export function CartBar({ showConfirmation = false }: CartBarProps) {
           Agregaste {lastAdded.name} al carrito.
         </AppText>
       ) : null}
+      {children}
       <Pressable
         testID="cart-bar"
         accessibilityRole="button"
