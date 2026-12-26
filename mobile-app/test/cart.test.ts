@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { act, renderHook, waitFor } from '@testing-library/react-native';
 
 import {
+  CartProvider,
   emptyCart,
   reconcileCart,
   useCart,
@@ -132,7 +133,7 @@ beforeEach(async () => {
 
 describe('Cart — forma e invariantes', () => {
   it('agregar un ítem lo deja en items con la misma forma que acepta POST /orders', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     const item = buildWholeItem();
@@ -148,7 +149,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('agregar el mismo combo dos veces deja su id dos veces en comboIds', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -160,7 +161,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('quitar un combo saca sólo una ocurrencia, no todas', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -175,7 +176,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('ningún campo del carrito guardado contiene un precio', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -198,7 +199,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('cambiar la cantidad de un ítem lo refleja en ese índice', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -212,7 +213,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('quitar un ítem lo saca de items', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -226,7 +227,7 @@ describe('Cart — forma e invariantes', () => {
   });
 
   it('vaciar deja el carrito en su estado inicial', async () => {
-    const { result } = await renderHook(() => useCart());
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -244,7 +245,7 @@ describe('Cart — forma e invariantes', () => {
 
 describe('Cart — persistencia y rehidratación', () => {
   it('sobrevive a rehidratar desde el almacenamiento', async () => {
-    const first = await renderHook(() => useCart());
+    const first = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(first.result.current.isHydrated).toBe(true));
 
     await act(() => {
@@ -262,12 +263,37 @@ describe('Cart — persistencia y rehidratación', () => {
     await first.unmount();
 
     // Simula reabrir la app: un hook nuevo, desde cero.
-    const second = await renderHook(() => useCart());
+    const second = await renderHook(() => useCart(), { wrapper: CartProvider });
     await waitFor(() => expect(second.result.current.isHydrated).toBe(true));
 
     expect(second.result.current.cart.items).toEqual([buildWholeItem()]);
     expect(second.result.current.cart.comboIds).toEqual([COMBO_FAMILIAR]);
     expect(second.result.current.cart.zoneId).toBe('zone-1');
+  });
+
+  it('un alta hecha antes de terminar de hidratar se suma a lo guardado, no lo pisa', async () => {
+    await AsyncStorage.setItem(
+      'pizzeria-app/cart',
+      JSON.stringify({ items: [buildWholeItem()], comboIds: [], zoneId: 'zone-1' }),
+    );
+    let release: () => void = () => {};
+    const getItem = AsyncStorage.getItem as jest.Mock;
+    const original = getItem.getMockImplementation();
+    getItem.mockImplementationOnce(async (key: string) => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return original?.(key);
+    });
+
+    const { result } = await renderHook(() => useCart(), { wrapper: CartProvider });
+    expect(result.current.isHydrated).toBe(false);
+    await act(() => result.current.addItem(buildWholeItem(PRODUCT_NAPOLITANA)));
+    await act(async () => release());
+
+    await waitFor(() => expect(result.current.isHydrated).toBe(true));
+    expect(result.current.cart.items).toEqual([buildWholeItem(), buildWholeItem(PRODUCT_NAPOLITANA)]);
+    expect(result.current.cart.zoneId).toBe('zone-1');
   });
 });
 

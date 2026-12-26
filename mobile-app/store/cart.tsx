@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import type { EstimateHalf, EstimateItem } from '@/lib/pricing/item';
@@ -187,12 +187,31 @@ export interface UseCartResult {
 }
 
 /**
- * Hook de estado del carrito. Persiste en almacenamiento local
- * (`AsyncStorage`) y se rehidrata al abrir: el primer render siempre arranca
- * con `emptyCart()` e `isHydrated: false` mientras se lee el almacenamiento,
- * para no pisar lo guardado con el carrito vacío antes de terminar de leer.
+ * Junta lo guardado con lo que el cliente haya tocado antes de que terminara
+ * de leerse el almacenamiento: un alta hecha en esa ventana se suma, no se
+ * pierde, y una zona recién elegida gana sobre la guardada.
  */
-export function useCart(): UseCartResult {
+function mergeHydratedCart(restored: Cart, current: Cart): Cart {
+  return {
+    items: [...restored.items, ...current.items],
+    comboIds: [...restored.comboIds, ...current.comboIds],
+    zoneId: current.zoneId ?? restored.zoneId,
+  };
+}
+
+const CartContext = createContext<UseCartResult | null>(null);
+
+/**
+ * Estado del carrito, uno solo para toda la app. Se monta una única vez en
+ * `app/_layout.tsx`: el `Stack` deja montadas las pantallas de abajo, así que
+ * un estado por pantalla dejaba copias viejas que después pisaban lo guardado.
+ *
+ * Persiste en almacenamiento local (`AsyncStorage`) y se rehidrata al abrir:
+ * el primer render siempre arranca con `emptyCart()` e `isHydrated: false`
+ * mientras se lee el almacenamiento, para no pisar lo guardado con el carrito
+ * vacío antes de terminar de leer.
+ */
+export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<Cart>(emptyCart());
   const [isHydrated, setIsHydrated] = useState(false);
 
@@ -213,7 +232,8 @@ export function useCart(): UseCartResult {
 
       if (!cancelled) {
         if (restored) {
-          setCart(restored);
+          const restoredCart = restored;
+          setCart((current) => mergeHydratedCart(restoredCart, current));
         }
         setIsHydrated(true);
       }
@@ -284,16 +304,30 @@ export function useCart(): UseCartResult {
     [cart],
   );
 
-  return {
-    cart,
-    isHydrated,
-    addItem,
-    removeItem,
-    setItemQuantity,
-    addCombo,
-    removeCombo,
-    setZoneId,
-    clear,
-    reconcile,
-  };
+  const value = useMemo(
+    () => ({
+      cart,
+      isHydrated,
+      addItem,
+      removeItem,
+      setItemQuantity,
+      addCombo,
+      removeCombo,
+      setZoneId,
+      clear,
+      reconcile,
+    }),
+    [cart, isHydrated, addItem, removeItem, setItemQuantity, addCombo, removeCombo, setZoneId, clear, reconcile],
+  );
+
+  return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
+}
+
+/** El carrito compartido de la app. Falla fuera de `CartProvider` en vez de inventar uno propio. */
+export function useCart(): UseCartResult {
+  const value = useContext(CartContext);
+  if (!value) {
+    throw new Error('useCart() necesita un <CartProvider> por encima');
+  }
+  return value;
 }

@@ -21,6 +21,8 @@ jest.mock('expo-router', () => ({
 // en vez de un doble que repetiría a mano su lógica.
 // eslint-disable-next-line import/first
 import CartScreen from '@/app/(customer)/cart';
+// eslint-disable-next-line import/first
+import { CartProvider } from '@/store/cart';
 
 const CART_STORAGE_KEY = 'pizzeria-app/cart';
 
@@ -260,7 +262,7 @@ describe('CartScreen', () => {
   it('carrito vacío: estado vacío, sin desglose', async () => {
     await seedCart(buildCart([]));
 
-    const { findByTestId, queryByTestId } = await render(<CartScreen />);
+    const { findByTestId, queryByTestId } = await render(<CartScreen />, { wrapper: CartProvider });
 
     await findByTestId('cart-empty-state');
     expect(queryByTestId('cart-breakdown')).not.toBeOnTheScreen();
@@ -269,7 +271,7 @@ describe('CartScreen', () => {
   it('el desglose muestra subtotal, envío y total, y el total está rotulado como estimado', async () => {
     await seedCart(buildCart([pizzaItem()]));
 
-    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />);
+    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />, { wrapper: CartProvider });
 
     await findByTestId('cart-breakdown');
 
@@ -285,7 +287,7 @@ describe('CartScreen', () => {
   it('cambiar la cantidad de una línea actualiza el total', async () => {
     await seedCart(buildCart([pizzaItem()]));
 
-    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />);
+    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />, { wrapper: CartProvider });
 
     await findByTestId('cart-breakdown');
     expect(getByText(formatPriceARS(975_000))).toBeOnTheScreen();
@@ -301,7 +303,7 @@ describe('CartScreen', () => {
     mockPromotions([PROMO_10_OFF]);
     await seedCart(buildCart([pizzaItem()]));
 
-    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />);
+    const { findByTestId, getByTestId, getByText } = await render(<CartScreen />, { wrapper: CartProvider });
 
     await findByTestId('cart-breakdown');
 
@@ -317,7 +319,7 @@ describe('CartScreen', () => {
     mockPromotions([PROMO_FREE_DELIVERY]);
     await seedCart(buildCart([pizzaItem()]));
 
-    const { findByTestId, getByTestId, queryByTestId } = await render(<CartScreen />);
+    const { findByTestId, getByTestId, queryByTestId } = await render(<CartScreen />, { wrapper: CartProvider });
 
     await findByTestId('cart-breakdown');
 
@@ -338,7 +340,7 @@ describe('CartScreen', () => {
     mockProductNotFound(PIZZA.id);
     await seedCart(buildCart([pizzaItem()]));
 
-    const { findByTestId, queryByTestId } = await render(<CartScreen />);
+    const { findByTestId, queryByTestId } = await render(<CartScreen />, { wrapper: CartProvider });
 
     const notice = await findByTestId('cart-removed-notice-0');
     expect(notice).toHaveTextContent(/ya no está disponible/i);
