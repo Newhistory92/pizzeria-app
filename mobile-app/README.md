@@ -1,46 +1,97 @@
-# Welcome to your Expo app 👋
+# mobile-app — vitrina de la pizzería
 
-This is an [Expo](https://expo.dev) project created with [`create-expo-app`](https://www.npmjs.com/package/create-expo-app).
+App móvil del cliente (Expo + Expo Router), rebanada "fundaciones y vitrina":
+inicio, selección de zona de entrega, catálogo, personalización de producto y
+carrito, todo pre-login. El diseño completo está en
+`docs/superpowers/specs/2026-12-26-mobile-app-vitrina-design.md`.
 
-## Get started
+## Abrir la app en un teléfono real con Expo Go
 
-1. Install dependencies
+Para que el teléfono llegue al backend por la red local (no por `localhost`,
+que sólo existe dentro de la propia máquina donde corre cada proceso), tenés
+que decirle a los dos lados — backend y app — la IP de tu máquina en la red
+local, no `localhost`.
 
-   ```bash
-   npm install
-   ```
+### 1. Encontrá la IP de tu máquina en la red local
 
-2. Start the app
+El teléfono y la computadora tienen que estar en la **misma red Wi-Fi**.
 
-   ```bash
-   npx expo start
-   ```
+- Windows: `ipconfig` → buscá "Dirección IPv4" de tu adaptador de red
+  (ej. `192.168.1.50`).
+- macOS/Linux: `ifconfig` o `ip addr` → la IP de `en0`/`wlan0`.
 
-In the output, you'll find options to open the app in a
+Vamos a llamar a esa IP `TU_IP` de acá en adelante (ej. `192.168.1.50`).
 
-- [development build](https://docs.expo.dev/develop/development-builds/introduction/)
-- [Android emulator](https://docs.expo.dev/workflow/android-studio-emulator/)
-- [iOS simulator](https://docs.expo.dev/workflow/ios-simulator/)
-- [Expo Go](https://expo.dev/go), a limited sandbox for trying out app development with Expo
+### 2. Backend: `PUBLIC_BASE_URL` apuntando a esa IP
 
-You can start developing by editing the files inside the **app** directory. This project uses [file-based routing](https://docs.expo.dev/router/introduction).
+En `backend/.env`, `PUBLIC_BASE_URL` **no puede quedar en `localhost`**. Las
+URLs de las fotos de producto (`imageThumbUrl`, `imageUrl`) se arman con esta
+variable **en el momento de subir la foto**, no en cada pedido — quedan
+guardadas en la base tal cual. Si subís una foto con `PUBLIC_BASE_URL=http://localhost:4000`,
+esa URL queda grabada con `localhost` adentro para siempre (hasta que alguien
+vuelva a subir la foto), y el teléfono — que no tiene su propio `localhost`
+apuntando a tu compu — nunca va a poder cargarla.
 
-### Other setup steps
+```
+# backend/.env
+PUBLIC_BASE_URL=http://TU_IP:4000
+```
 
-- To set up ESLint for linting, run `npx expo lint`, or follow our guide on ["Using ESLint and Prettier"](https://docs.expo.dev/guides/using-eslint/)
-- If you'd like to set up unit testing, follow our guide on ["Unit Testing with Jest"](https://docs.expo.dev/develop/unit-testing/)
-- Learn more about the TypeScript setup in this template in our guide on ["Using TypeScript"](https://docs.expo.dev/guides/typescript/)
+Si ya habías subido fotos con `PUBLIC_BASE_URL` en `localhost`, hace falta
+volver a subirlas (o re-correr el seed de desarrollo) después de corregir la
+variable para que las URLs guardadas queden con la IP correcta.
 
-## Learn more
+Reiniciá el backend (`npm run start:dev`) después de cambiar `.env`.
 
-To learn more about developing your project with Expo, look at the following resources:
+### 3. App: `EXPO_PUBLIC_API_BASE_URL` apuntando a la misma IP
 
-- [Expo documentation](https://docs.expo.dev/): Learn fundamentals, or go into advanced topics with our [guides](https://docs.expo.dev/guides).
-- [Learn Expo tutorial](https://docs.expo.dev/tutorial/introduction/): Follow a step-by-step tutorial where you'll create a project that runs on Android, iOS, and the web.
+Expo sólo expone al bundle las variables de entorno que empiezan con
+`EXPO_PUBLIC_`. Corré el dev server con esa variable apuntando al backend por
+la misma IP de red local (mismo puerto que uses para el backend, acá `4000`):
 
-## Join the community
+```
+# PowerShell
+$env:EXPO_PUBLIC_API_BASE_URL = "http://TU_IP:4000"
+npx expo start
 
-Join our community of developers creating universal apps.
+# bash
+EXPO_PUBLIC_API_BASE_URL=http://TU_IP:4000 npx expo start
+```
 
-- [Expo on GitHub](https://github.com/expo/expo): View our open source platform and contribute.
-- [Discord community](https://chat.expo.dev): Chat with Expo users and ask questions.
+Si no se define, el cliente usa `http://localhost:3000` por defecto (ver
+`lib/api/client.ts`) — sirve para desarrollo en el simulador/navegador de la
+misma máquina, pero no para Expo Go en un teléfono real.
+
+### 4. Escanear el QR con Expo Go
+
+Con el dev server corriendo, abrí la app **Expo Go** en el teléfono (mismo
+Wi-Fi que la compu) y escaneá el QR que imprime la terminal. Si el teléfono no
+puede resolver la IP (redes Wi-Fi con aislamiento de clientes, VPN activa,
+etc.), probá el modo túnel: `npx expo start --tunnel`.
+
+### Checklist rápido antes de abrir en el teléfono
+
+- [ ] Backend y teléfono en la misma red Wi-Fi (o túnel activo).
+- [ ] `backend/.env` → `PUBLIC_BASE_URL=http://TU_IP:PUERTO`, backend
+      reiniciado después del cambio.
+- [ ] Fotos subidas (o seed corrida) **después** de fijar `PUBLIC_BASE_URL` a
+      la IP de red, no a `localhost`.
+- [ ] Dev server de Expo levantado con `EXPO_PUBLIC_API_BASE_URL=http://TU_IP:PUERTO`.
+- [ ] Postgres (con PostGIS) corriendo y accesible desde el backend.
+
+## Desarrollo en esta máquina (sin teléfono)
+
+- `npm run web` — versión web (`react-native-web`) en el navegador; sirve para
+  ver pantallas rápido con `localhost` sin tocar nada de lo de arriba.
+- `npm run ios` / `npm run android` — simulador/emulador nativo, si hay uno
+  disponible en la máquina.
+- `npm test` — suite de Jest + Testing Library + MSW.
+- `npx tsc --noEmit` — typecheck.
+
+## Capturas
+
+`docs/screenshots/` tiene una captura de cada una de las cinco pantallas de
+esta rebanada (inicio, selección de zona, catálogo, personalización, carrito),
+tomadas sobre el render web de Expo (`react-native-web`) con el backend real y
+la semilla de desarrollo cargada — ver el reporte de la Task 17 para el porqué
+de esa elección en vez de un simulador nativo.

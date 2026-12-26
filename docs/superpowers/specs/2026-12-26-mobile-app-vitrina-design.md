@@ -553,6 +553,128 @@ Lo que el dueño vea después y quiera cambiar entra como ajuste, no deja la
 rebanada abierta. Así la rebanada 2 puede arrancar aunque él mire la app una
 semana más tarde.
 
+### 9.1. Resultados de la verificación final (Task 17)
+
+Corrido el 2026-12-26 sobre el worktree `mobile-app-vitrina`, con Postgres +
+PostGIS real en Docker (`backend-postgres-1`, `127.0.0.1:55432`) y la semilla
+de desarrollo (`npm run seed:dev`) aplicada.
+
+**1. Las dos suites pasan.**
+
+- `mobile-app/`: **13 suites, 119 tests, todos verdes.** (`npm test`)
+- `backend/` (`npx jest --maxWorkers=1`): **64 de 65 suites verdes, 654 de 656
+  tests verdes.** Falla `test/stock-consumption.e2e-spec.ts`, 2 tests
+  (`el consumo congela el costo del insumo al aceptar el pedido` y
+  `cambiar el costo del insumo no mueve el costo ya congelado`), con
+  `unit_cost_cents` esperado `1200` y recibido `0`. Verificado que:
+  - Ese archivo **pasa 100% (21/21) corrido solo**, en una segunda corrida
+    aislada — es una falla de orden entre suites (estado compartido en la base
+    de test), no un error de aritmética ni de la lógica de congelado de costo.
+  - Es **reproducible de forma determinística** corriendo la suite completa dos
+    veces seguidas (mismo resultado las dos veces), así que no es un flake
+    aleatorio — es order-dependent.
+  - El módulo de stock/inventario (`stock-consumption`, el congelado de costo al
+    aceptar el pedido) es **ajeno a esta rebanada**: sus commits
+    (`6179505`, `95e4fa6`, `7b06584`, `3ade78d`, `88aa114`) ya estaban en
+    `main` antes de que arrancara el trabajo de `mobile-app-vitrina`
+    (`git log main..HEAD -- backend/` no los incluye). Los únicos cambios de
+    backend de esta rebanada son de lectura pública (`GET /zones`,
+    `/promotions/active`, `/store/status`, ingredientes por tamaño) y no tocan
+    inventario ni costos.
+  - Conclusión: pre-existente en `main`, no introducido por esta rebanada. Se
+    deja documentado como deuda a reportar aparte (no es tarea de esta
+    rebanada arreglar order-dependence en el módulo de stock), no como
+    bloqueante del cierre de `mobile-app-vitrina`.
+
+**2. El motor de precios del cliente coincide con los casos del backend.**
+No se re-derivó desde cero: las Tasks 8 y 9 (motor de precio por línea y por
+pedido de `mobile-app/lib/pricing/`) ya lo verificaron exhaustivamente durante
+su revisión, línea por línea contra `backend/src/modules/pricing/pricing.service.ts`
+y `backend/src/modules/promotions/discount-evaluator.service.ts` reales —
+mitades asimétricas, extras repetidos en ambas mitades, masa con recargo
+distinto por tamaño, las cuatro reglas de descuento (`free_delivery`,
+`percent` con tope, `fixed` con tope, combos fuera de la base) — con rounds de
+fix cuando hubo desvíos. Ambas tareas quedaron cerradas sin desvíos
+pendientes. Como verificación adicional de esta Task 17: `npx tsc --noEmit`
+en `mobile-app/` termina con **exit 0** (sin errores), y la corrida manual del
+flujo completo (zona → catálogo → personalización → carrito) sobre datos
+reales de la semilla reprodujo la aritmética esperada (Fugazzeta Individual
+$4.700 + masa rellena de muzzarella $1.200 = $5.900 de línea, + envío de
+Capital-Centro $1.600 = $7.500 de total estimado), consistente con la fórmula
+de §7.3.
+
+**3. Capturas de las cinco pantallas, con la semilla cargada.**
+Este sandbox **no tiene simulador/emulador nativo de iOS/Android** (confirmado
+también por los implementadores de Tasks 11-16). Se usó en su lugar el soporte
+web de Expo ya configurado en el proyecto (`react-native-web`, `npm run web` →
+`expo start --web`), con el backend real (`backend/src/main.ts` vía
+`npm run start:dev`, puerto 4100 para no chocar con otro proceso backend ya
+corriendo en 4000 en esta máquina) y la semilla cargada atrás. Es una decisión
+tomada para esta verificación: el render web de `react-native-web` es la
+aproximación más fiel disponible en este entorno a un simulador real, pero
+sigue siendo un navegador, no un dispositivo móvil nativo — no valida gestos
+táctiles, comportamiento específico de iOS/Android, ni el bundle que corre
+dentro de Expo Go. Capturas guardadas en `mobile-app/docs/screenshots/`:
+
+- `01-inicio.jpg` — pantalla de inicio con el estado de apertura
+  ("Abierto hasta las 23:30") y la zona ya confirmada (Capital - Centro,
+  20-35 min, $1.600).
+- `02-zona.jpg` — selección de zona, con las dos zonas de la semilla
+  (Capital - Centro $1.600, Rivadavia $1.900).
+- `03-catalogo.jpg` — catálogo completo por categoría (Pizzas, Bebidas, …)
+  con los productos de la semilla y sus precios "desde".
+- `04-personalizacion.jpg` — personalización de "Fugazzeta clásica": tamaño,
+  masa, mitad y mitad, ingredientes removibles, extras y precio estimado en
+  vivo.
+- `05-carrito.jpg` — carrito con la línea agregada, subtotal, envío y total
+  estimado, reconciliados.
+
+**Hallazgo no obvio durante esta verificación:** `npm run seed:dev` corrida
+*antes* de la suite de backend queda en una base vacía al terminar — varias
+suites `.e2e-spec.ts` limpian las tablas compartidas (categorías, productos,
+zonas, horarios) en su propio `afterEach`/`afterAll`, así que correr la suite
+completa después de sembrar deja la base como estaba antes de sembrar. El
+orden correcto para esta verificación (y para cualquier recorrido manual
+posterior) es: primero las suites, **después** `npm run seed:dev`, recién
+ahí levantar el backend para mirar la app. El brief de esta tarea lista los
+pasos en el otro orden; quedó corregido acá para quien repita este
+procedimiento.
+
+**4. Instructivo de Expo Go.** Escrito en `mobile-app/README.md`: qué poner en
+`PUBLIC_BASE_URL` (backend) y `EXPO_PUBLIC_API_BASE_URL` (app) para que el
+teléfono llegue por red local, con la advertencia de que las URLs de fotos se
+arman a partir de `PUBLIC_BASE_URL` en el momento de subir la imagen (no en
+cada pedido), así que una foto subida con `PUBLIC_BASE_URL=localhost` queda
+con esa URL grabada y no carga desde el teléfono hasta volver a subirla.
+
+**Contraste WCAG AA (paleta de `mobile-app/lib/theme/tokens.ts`).** Recalculado
+con la fórmula de luminancia relativa de WCAG 2.x (no sólo citado el archivo):
+
+| Texto sobre fondo | Contraste calculado | AA (≥4.5:1) |
+|---|---|---|
+| terracota (#A01005) sobre crema (#F4DCAE) | 6.10:1 | sí |
+| oliva (#2F4B0E) sobre crema (#F4DCAE) | 7.36:1 | sí |
+| crema (#F4DCAE) sobre terracota (#A01005) | 6.10:1 | sí |
+| crema (#F4DCAE) sobre oliva (#2F4B0E) | 7.36:1 | sí |
+| oliva (#2F4B0E) sobre ámbar (#F99F24) | 4.69:1 | sí |
+| oliva (#2F4B0E) sobre dorado tostado (#EEBF79) | 5.79:1 | sí |
+
+Coincide (con diferencia de redondeo de centésimas) con lo documentado en
+`tokens.ts`. Se recorrieron los usos reales de color en `mobile-app/app/` y
+`mobile-app/components/` (no sólo los tokens) con
+`grep -rn "colors\.\|textOnBackground\."`: los seis pares de arriba cubren
+todo `color:`/`backgroundColor:` de texto usado en la app — ningún componente
+introduce un par nuevo fuera de esta tabla.
+
+Se verificó explícitamente, con grep sobre `mobile-app/app/` y
+`mobile-app/components/`, que **`colors.ambar` y `colors.doradoTostado` nunca
+aparecen como `color:` (texto)** — sólo como `backgroundColor:`/`borderColor:`
+(tarjetas de promo, placeholder de foto sin imagen, pista del interruptor de
+mitad y mitad, bordes de selección): 11 usos de `colors.doradoTostado` y 1 de
+`colors.ambar` en total, todos de fondo/borde, ninguno de texto. Donde hay
+texto sobre esos fondos (`textOnBackground.onAmbar`, `textOnBackground.onDoradoTostado`),
+es siempre `oliva`, que es el par ya verificado arriba (4.69:1 y 5.79:1).
+
 ## 10. Lo que esta rebanada deja pendiente, a propósito
 
 Para que la rebanada 2 arranque sabiendo qué hereda:
