@@ -1,3 +1,4 @@
+import { optionsForSize } from '@/lib/catalog/availability';
 import type {
   ProductCustomizationDto,
   ProductCustomizationModifierGroupDto,
@@ -39,9 +40,7 @@ export function optionStates(
   sizeId: string,
 ): OptionState[] {
   const addedOptionIds = half.addedOptionIds ?? [];
-  const availableOptions = group.options.filter((option) =>
-    option.prices.some((price) => price.sizeId === sizeId),
-  );
+  const availableOptions = optionsForSize(group, sizeId);
   const selectedCountInGroup = availableOptions.filter((option) =>
     addedOptionIds.includes(option.id),
   ).length;
@@ -85,7 +84,28 @@ export function optionStates(
 }
 
 /**
- * Ingredientes removibles del producto para UN tamaño, con el `removable` de
+ * La misma mitad, sin lo que no existe en `sizeId`: ingredientes quitados que
+ * ahí no están o no se pueden quitar, y extras sin precio para ese tamaño. Se
+ * aplica al cambiar de tamaño, para que nada quede cobrado sin poder verse.
+ */
+export function halfForSize(half: CartHalf, product: ProductCustomizationDto, sizeId: string): CartHalf {
+  const removableIds = new Set(
+    ingredientsForSize(product, sizeId)
+      .filter((ingredient) => ingredient.removable)
+      .map((ingredient) => ingredient.id),
+  );
+  const optionIds = new Set(
+    product.modifierGroups.flatMap((group) => optionsForSize(group, sizeId).map((option) => option.id)),
+  );
+  return {
+    ...half,
+    removedIngredientIds: half.removedIngredientIds.filter((id) => removableIds.has(id)),
+    addedOptionIds: half.addedOptionIds.filter((id) => optionIds.has(id)),
+  };
+}
+
+/**
+ * Ingredientes del producto para UN tamaño, con el `removable` de
  * ese tamaño — no el del producto en general. Un ingrediente que no tiene
  * entrada en `perSize` para este tamaño queda afuera: no existe para ese
  * tamaño (Review Focus 2 de este plan).

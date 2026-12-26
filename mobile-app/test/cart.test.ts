@@ -46,7 +46,16 @@ function buildProducts(): ProductCustomizationDto[] {
         ],
       },
     ],
-    ingredients: [],
+    ingredients: [
+      {
+        id: 'ingredient-x',
+        name: 'Cebolla',
+        perSize: [
+          { sizeId: SIZE_INDIVIDUAL, removable: true },
+          { sizeId: SIZE_FAMILIAR, removable: true },
+        ],
+      },
+    ],
     modifierGroups: [
       {
         id: 'group-extras',
@@ -399,6 +408,46 @@ describe('reconcileCart', () => {
 
     expect(result.items).toEqual([]);
     expect(removed).toEqual([{ label: OPTION_EXTRA_MUZZA, reason: 'extra' }]);
+  });
+
+  it('saca el ítem de un producto que ya no figura en el catálogo, aunque su detalle haya respondido', () => {
+    const products = buildProducts();
+    const catalog = buildCatalog(products.filter((p) => p.id !== PRODUCT_MUZZARELLA));
+    const cart: Cart = { items: [buildWholeItem()], comboIds: [], zoneId: null };
+
+    const { cart: result, removed } = reconcileCart(cart, catalog, products);
+
+    expect(result.items).toEqual([]);
+    expect(removed).toEqual([{ label: PRODUCT_MUZZARELLA, reason: 'producto' }]);
+  });
+
+  it('saca el ítem si un ingrediente quitado ya no se puede quitar (el servidor lo rechazaría)', () => {
+    const products = buildProducts().map((p) => ({ ...p, ingredients: [] }));
+    const cart: Cart = { items: [buildHalfAndHalfItem()], comboIds: [], zoneId: null };
+
+    const { removed } = reconcileCart(cart, buildCatalog(products), products);
+
+    expect(removed).toEqual([{ label: 'ingredient-x', reason: 'ingrediente' }]);
+  });
+
+  it('saca una mitad y mitad si uno de los productos dejó de admitir mitades', () => {
+    const products = buildProducts();
+    products[1] = { ...products[1], allowsHalves: false };
+    const cart: Cart = { items: [buildHalfAndHalfItem()], comboIds: [], zoneId: null };
+
+    const { removed } = reconcileCart(cart, buildCatalog(products), products);
+
+    expect(removed).toEqual([{ label: PRODUCT_NAPOLITANA, reason: 'mitades' }]);
+  });
+
+  it('saca el ítem si un grupo pasó a ser obligatorio y no tiene nada elegido', () => {
+    const products = buildProducts();
+    products[0] = { ...products[0], modifierGroups: [{ ...products[0].modifierGroups[0], minSelect: 1 }] };
+    const cart: Cart = { items: [buildWholeItem()], comboIds: [], zoneId: null };
+
+    const { removed } = reconcileCart(cart, buildCatalog(products), products);
+
+    expect(removed).toEqual([{ label: 'group-extras', reason: 'opciones' }]);
   });
 
   it('saca un combo que ya no está activo en el catálogo y lo reporta', () => {

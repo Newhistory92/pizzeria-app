@@ -1,36 +1,40 @@
+import { crustsForSize, optionsForSize } from '@/lib/catalog/availability';
+import { ingredientsForSize } from '@/lib/catalog/validation';
+import type { CartItem } from '@/store/cart';
 import type { ProductCustomizationDto } from '@/types/api';
 
 /**
- * Task 13 del plan de `mobile-app-vitrina`.
+ * `false` cuando el producto se puede agregar "de un toque": un solo tamaño y
+ * nada que elegir en ese tamaño. Mira lo disponible PARA ese tamaño
+ * (`lib/catalog/availability.ts`), no lo que el producto declara: un grupo
+ * global de extras sin precio para "Única" no convierte a una gaseosa en
+ * algo personalizable, sólo abriría una pantalla vacía.
  *
- * `false` cuando el producto se puede agregar "de un toque" desde la
- * tarjeta, sin pasar por la pantalla de detalle/personalización: un solo
- * tamaño, una sola masa, ningún grupo de extras y ningún ingrediente
- * removible en ningún tamaño.
- *
- * Dato clave del catálogo real (seed del backend): TODO producto tiene
- * siempre al menos una masa, incluso los que no son pizza — hay una masa
- * especial "Sin masa" (`extraPriceCents: 0`) con un tamaño único "Única",
- * usada por bebidas y postres. Por eso una gaseosa tiene `sizes.length === 1`
- * Y `crusts.length === 1` (esa única masa "Sin masa"), nunca
- * `crusts.length === 0` — este chequeo nunca trata la ausencia de masa como
- * la señal de "sin personalización", sino la presencia de exactamente una.
+ * Todo producto tiene al menos una masa, incluso los que no son pizza: la
+ * semilla usa "Sin masa" con el tamaño "Única". Sin ninguna masa disponible
+ * el producto no se puede vender así, y la pantalla de detalle es la que lo
+ * explica, por eso también devuelve `true`.
  */
 export function needsCustomization(product: ProductCustomizationDto): boolean {
   if (product.sizes.length !== 1) {
     return true;
   }
-  if (product.crusts.length !== 1) {
-    return true;
-  }
-  if (product.modifierGroups.length !== 0) {
-    return true;
-  }
-  const hasRemovableIngredient = product.ingredients.some((ingredient) =>
-    ingredient.perSize.some((perSize) => perSize.removable),
+  const sizeId = product.sizes[0].id;
+
+  return (
+    crustsForSize(product.crusts, sizeId).length !== 1 ||
+    product.modifierGroups.some((group) => group.minSelect > 0 || optionsForSize(group, sizeId).length > 0) ||
+    ingredientsForSize(product, sizeId).some((ingredient) => ingredient.removable)
   );
-  if (hasRemovableIngredient) {
-    return true;
-  }
-  return false;
+}
+
+/** El ítem de un producto que no necesita personalización: su único tamaño y su única masa. */
+export function oneTapItem(product: ProductCustomizationDto): CartItem {
+  const sizeId = product.sizes[0].id;
+  return {
+    sizeId,
+    crustId: crustsForSize(product.crusts, sizeId)[0].id,
+    quantity: 1,
+    halves: [{ productId: product.id, removedIngredientIds: [], addedOptionIds: [] }],
+  };
 }

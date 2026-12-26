@@ -1,10 +1,12 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fireEvent, render, waitFor } from '@testing-library/react-native';
 import { http, HttpResponse } from 'msw';
+import { Pressable } from 'react-native';
 
 import { API_BASE_URL } from '@/lib/api/client';
 import { formatPriceARS } from '@/components/ui/price';
 import { describeLine } from '@/lib/cart/describe';
+import { oneTapItem } from '@/lib/catalog/needs-customization';
 import type { Cart, CartItem } from '@/store/cart';
 import type { ActivePromotionDto, ProductCustomizationDto, PublicCatalogDto, PublicZoneDto } from '@/types/api';
 
@@ -22,7 +24,7 @@ jest.mock('expo-router', () => ({
 // eslint-disable-next-line import/first
 import CartScreen from '@/app/(customer)/cart';
 // eslint-disable-next-line import/first
-import { CartProvider } from '@/store/cart';
+import { CartProvider, useCart } from '@/store/cart';
 
 const CART_STORAGE_KEY = 'pizzeria-app/cart';
 
@@ -229,7 +231,9 @@ describe('describeLine', () => {
       halves: [{ productId: PIZZA.id, removedIngredientIds: [INGREDIENT_CEBOLLA], addedOptionIds: [OPTION_MUZZARELLA] }],
     });
 
-    expect(describeLine(item, [PIZZA])).toBe('Familiar · Tradicional · sin cebolla · muzzarella extra');
+    expect(describeLine(item, [PIZZA])).toBe(
+      'Muzzarella · Familiar · Tradicional · sin cebolla · muzzarella extra',
+    );
   });
 
   it('una gaseosa (un solo tamaño, una sola masa, sin extras) se describe solo con su nombre', () => {
@@ -254,7 +258,49 @@ describe('describeLine', () => {
       ],
     };
 
-    expect(describeLine(item, [PIZZA, NAPOLITANA])).toBe('Familiar · Tradicional · Muzzarella / Napolitana');
+    expect(describeLine(item, [PIZZA, NAPOLITANA])).toBe('Muzzarella / Napolitana · Familiar · Tradicional');
+  });
+
+  it('en una mitad y mitad, cada cambio dice de qué mitad es', () => {
+    const item: CartItem = {
+      sizeId: SIZE_FAMILIAR,
+      crustId: CRUST_TRADICIONAL,
+      quantity: 1,
+      halves: [
+        { productId: PIZZA.id, removedIngredientIds: [INGREDIENT_CEBOLLA], addedOptionIds: [] },
+        { productId: NAPOLITANA.id, removedIngredientIds: [], addedOptionIds: [] },
+      ],
+    };
+
+    expect(describeLine(item, [PIZZA, NAPOLITANA])).toBe(
+      'Muzzarella / Napolitana · Familiar · Tradicional · sin cebolla (Muzzarella)',
+    );
+  });
+
+  it('una opción que ya se llama "… extra" (como en la semilla) no repite la palabra', () => {
+    const [group] = PIZZA.modifierGroups;
+    const product = {
+      ...PIZZA,
+      modifierGroups: [{ ...group, options: [{ ...group.options[0], name: 'Muzzarella extra' }] }],
+    };
+    const item = pizzaItem({
+      halves: [{ productId: PIZZA.id, removedIngredientIds: [], addedOptionIds: [OPTION_MUZZARELLA] }],
+    });
+
+    expect(describeLine(item, [product])).toBe('Muzzarella · Familiar · Tradicional · muzzarella extra');
+  });
+
+  it('omite la masa si para ese tamaño hay una sola, igual que el selector', () => {
+    const product = {
+      ...PIZZA,
+      crusts: PIZZA.crusts.map((crust) =>
+        crust.id === CRUST_FINA
+          ? { ...crust, prices: crust.prices.filter((price) => price.sizeId !== SIZE_FAMILIAR) }
+          : crust,
+      ),
+    };
+
+    expect(describeLine(pizzaItem(), [product])).toBe('Muzzarella · Familiar');
   });
 });
 
@@ -348,5 +394,67 @@ describe('CartScreen', () => {
     // El ítem inválido se sacó: el carrito queda vacío.
     await waitFor(() => expect(queryByTestId('cart-empty-state')).toBeOnTheScreen());
     expect(queryByTestId('cart-item-0')).not.toBeOnTheScreen();
+  });
+
+  it.each([
+    ['un 500', () => HttpResponse.json({ statusCode: 500, message: 'Error interno' }, { status: 500 })],
+    ['un corte de red', () => HttpResponse.error()],
+  ])('%s al pedir un producto ofrece reintentar y no toca el carrito guardado', async (_label, respond) => {
+    server.use(http.get(url(`/catalog/products/${PIZZA.id}`), respond));
+    const cart = buildCart([pizzaItem()]);
+    await seedCart(cart);
+
+    const { findByTestId, queryByTestId } = await render(<CartScreen />, { wrapper: CartProvider });
+
+    const retry = await findByTestId('cart-retry-button');
+    expect(queryByTestId('cart-removed-notice-0')).not.toBeOnTheScreen();
+    expect(JSON.parse((await AsyncStorage.getItem(CART_STORAGE_KEY))!)).toEqual(cart);
+
+    mockProduct(PIZZA.id, PIZZA);
+    await fireEvent.press(retry);
+    expect(await findByTestId('cart-item-0')).toBeOnTheScreen();
+  });
+
+  it('un producto que responde 200 pero ya no está en el catálogo sale del carrito con aviso', async () => {
+    mockCatalog({ categories: [], combos: [] });
+    await seedCart(buildCart([pizzaItem()]));
+
+    const { findByTestId } = await render(<CartScreen />, { wrapper: CartProvider });
+
+    expect(await findByTestId('cart-removed-notice-0')).toHaveTextContent(/ya no está disponible/i);
+    await findByTestId('cart-empty-state');
+  });
+
+  it('abierta debajo de otra pantalla, incorpora un producto agregado después sin romperse', async () => {
+    const catalog = buildCatalog();
+    catalog.categories[0].products.push({
+      id: SODA.id,
+      name: SODA.name,
+      description: null,
+      imageThumbUrl: null,
+      allowsHalves: false,
+      fromPriceCents: 150_000,
+    });
+    mockCatalog(catalog);
+    mockProduct(SODA.id, SODA);
+    await seedCart(buildCart([pizzaItem()]));
+
+    function AddSoda() {
+      const { addItem } = useCart();
+      return <Pressable testID="add-soda" onPress={() => addItem(oneTapItem(SODA))} />;
+    }
+    const { findByTestId, getByTestId } = await render(
+      <>
+        <CartScreen />
+        <AddSoda />
+      </>,
+      { wrapper: CartProvider },
+    );
+    await findByTestId('cart-item-0');
+
+    await fireEvent.press(getByTestId('add-soda'));
+
+    expect(await findByTestId('cart-item-1-description')).toHaveTextContent(SODA.name);
+    expect(getByTestId('cart-item-0')).toBeOnTheScreen();
   });
 });

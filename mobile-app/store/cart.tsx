@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { findItemProblem, type ItemProblemReason } from '@/lib/cart/validate';
 import type { EstimateHalf, EstimateItem } from '@/lib/pricing/item';
 import type { ProductCustomizationDto, PublicCatalogDto } from '@/types/api';
 
@@ -41,95 +42,13 @@ export interface RemovedEntry {
    * lo único que sigue siendo válido para identificarlo en el aviso.
    */
   label: string;
-  reason: 'producto' | 'tamaño' | 'masa' | 'extra' | 'combo';
+  reason: ItemProblemReason | 'combo';
 }
 
 const STORAGE_KEY = 'pizzeria-app/cart';
 
 export function emptyCart(): Cart {
   return { items: [], comboIds: [], zoneId: null };
-}
-
-function findProductById(
-  products: ProductCustomizationDto[],
-  productId: string,
-): ProductCustomizationDto | undefined {
-  return products.find((product) => product.id === productId);
-}
-
-/**
- * Igual que `hasCrustPriceForSize`: no alcanza con que la opción exista — si
- * el catálogo cambió y ya no tiene precio para el tamaño elegido en este
- * ítem, `getHalfAddedOptionsTotalCents` (Task 8) también tiraría al
- * recalcular el precio, así que cuenta como inválida acá también.
- */
-function hasOptionWithPriceForSize(product: ProductCustomizationDto, optionId: string, sizeId: string): boolean {
-  for (const group of product.modifierGroups) {
-    const option = group.options.find((o) => o.id === optionId);
-    if (option) {
-      return option.prices.some((price) => price.sizeId === sizeId);
-    }
-  }
-  return false;
-}
-
-function hasCrustPriceForSize(product: ProductCustomizationDto, crustId: string, sizeId: string): boolean {
-  const crust = product.crusts.find((c) => c.id === crustId);
-  return crust?.prices.some((price) => price.sizeId === sizeId) ?? false;
-}
-
-/**
- * Primer problema encontrado al validar un ítem contra el catálogo vigente,
- * o `null` si el ítem sigue siendo válido. El orden de los chequeos espeja
- * al de `estimateUnitPriceCents` (Task 8):
- *
- * - producto: cada mitad necesita su producto en `products`.
- * - tamaño: TODAS las mitades necesitan el tamaño elegido (igual que
- *   `getHalfBasePriceCents`, que se llama para cada mitad).
- * - masa: alcanza con que UNA mitad tenga precio para esa masa+tamaño,
- *   igual que `getCrustExtraCents`, que recorre las mitades y se queda con
- *   la primera que tiene precio.
- * - extra: cada opción agregada de cada mitad necesita existir en el
- *   producto de esa mitad, con precio para el tamaño del ítem.
- *
- * No valida `removedIngredientIds`: quitar un ingrediente que ya no existe
- * no tiene ningún efecto (ni de precio ni de otro tipo) — simplemente no hay
- * nada que sacar — así que no es un motivo para invalidar la línea. Por eso
- * tampoco hay un reason 'ingrediente' en `RemovedEntry`.
- */
-function findInvalidReason(item: CartItem, products: ProductCustomizationDto[]): RemovedEntry | null {
-  const halfProducts: ProductCustomizationDto[] = [];
-
-  for (const half of item.halves) {
-    const product = findProductById(products, half.productId);
-    if (!product) {
-      return { label: half.productId, reason: 'producto' };
-    }
-    halfProducts.push(product);
-  }
-
-  for (const product of halfProducts) {
-    if (!product.sizes.some((size) => size.id === item.sizeId)) {
-      return { label: item.sizeId, reason: 'tamaño' };
-    }
-  }
-
-  const hasValidCrust = halfProducts.some((product) => hasCrustPriceForSize(product, item.crustId, item.sizeId));
-  if (!hasValidCrust) {
-    return { label: item.crustId, reason: 'masa' };
-  }
-
-  for (let i = 0; i < item.halves.length; i += 1) {
-    const half = item.halves[i];
-    const product = halfProducts[i];
-    for (const optionId of half.addedOptionIds ?? []) {
-      if (!hasOptionWithPriceForSize(product, optionId, item.sizeId)) {
-        return { label: optionId, reason: 'extra' };
-      }
-    }
-  }
-
-  return null;
 }
 
 /**
@@ -139,6 +58,13 @@ function findInvalidReason(item: CartItem, products: ProductCustomizationDto[]):
  * Esta función saca del carrito cualquier línea inválida y devuelve qué se
  * sacó, en vez de dejar que el motor de precio (Tasks 8-9) explote con un
  * `throw` al tratar de recalcular el carrito.
+ *
+ * Un producto tiene que figurar además en `catalog.categories`: que su
+ * detalle haya respondido no prueba que siga a la venta.
+ *
+ * Un ingrediente quitado que ya no se puede quitar también saca la línea, en
+ * vez de descartar en silencio el pedido de sacarlo: el servidor la
+ * rechazaría, y el cliente pudo haberlo pedido por una alergia.
  *
  * Un carrito íntegro vuelve sin cambios y con `removed: []`.
  */
@@ -158,10 +84,12 @@ export function reconcileCart(
     return false;
   });
 
+  const listedIds = new Set(catalog.categories.flatMap((category) => category.products.map((product) => product.id)));
+  const listedProducts = products.filter((product) => listedIds.has(product.id));
   const items = cart.items.filter((item) => {
-    const invalid = findInvalidReason(item, products);
-    if (invalid) {
-      removed.push(invalid);
+    const problem = findItemProblem(item, listedProducts);
+    if (problem) {
+      removed.push({ label: problem.id, reason: problem.reason });
       return false;
     }
     return true;

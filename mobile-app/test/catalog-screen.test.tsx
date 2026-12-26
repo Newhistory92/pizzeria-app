@@ -141,6 +141,12 @@ beforeEach(() => {
   mockAddItem.mockClear();
 });
 
+const SECOND_CRUST: ProductCustomizationDto['crusts'][number] = {
+  id: 'crust-otra',
+  name: 'Otra',
+  prices: [{ sizeId: 'size-unica', sizeName: 'Única', extraPriceCents: 0 }],
+};
+
 describe('needsCustomization', () => {
   it('es false para un producto sin personalización (una gaseosa)', () => {
     expect(needsCustomization(SODA_DETAIL)).toBe(false);
@@ -163,9 +169,15 @@ describe('needsCustomization', () => {
     expect(
       needsCustomization({
         ...SODA_DETAIL,
-        crusts: [...SODA_DETAIL.crusts, { id: 'crust-otra', name: 'Otra', prices: [] }],
+        crusts: [...SODA_DETAIL.crusts, SECOND_CRUST],
       }),
     ).toBe(true);
+  });
+
+  it('una masa sin precio para el único tamaño no cuenta: no se puede elegir', () => {
+    expect(
+      needsCustomization({ ...SODA_DETAIL, crusts: [...SODA_DETAIL.crusts, { ...SECOND_CRUST, prices: [] }] }),
+    ).toBe(false);
   });
 
   it('es true si algún ingrediente es removible en algún tamaño, aunque sea uno solo', () => {
@@ -177,13 +189,27 @@ describe('needsCustomization', () => {
     ).toBe(true);
   });
 
-  it('es true si hay algún grupo de modificadores, aunque esté vacío de opciones', () => {
-    expect(
-      needsCustomization({
-        ...SODA_DETAIL,
-        modifierGroups: [{ id: 'group-hielo', name: 'Hielo', minSelect: 0, maxSelect: 1, options: [] }],
-      }),
-    ).toBe(true);
+  it('un grupo de extras cuenta sólo si tiene alguna opción con precio para el único tamaño', () => {
+    const withGroupPricedFor = (sizeId: string, minSelect = 0): ProductCustomizationDto => ({
+      ...SODA_DETAIL,
+      modifierGroups: [
+        {
+          id: 'group-global',
+          name: 'Extras',
+          minSelect,
+          maxSelect: 1,
+          options: [
+            { id: 'option-1', name: 'Hielo', prices: [{ sizeId, sizeName: sizeId, priceCents: 0 }], rules: [] },
+          ],
+        },
+      ],
+    });
+
+    expect(needsCustomization(withGroupPricedFor('size-unica'))).toBe(true);
+    // Un grupo global pensado para pizzas no abre una pantalla vacía para una gaseosa.
+    expect(needsCustomization(withGroupPricedFor('size-familiar'))).toBe(false);
+    // Salvo que sea obligatorio: el servidor lo rechazaría, y el detalle lo explica.
+    expect(needsCustomization(withGroupPricedFor('size-familiar', 1))).toBe(true);
   });
 });
 

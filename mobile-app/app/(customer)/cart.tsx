@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -6,13 +6,14 @@ import { useRouter } from 'expo-router';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { ApiError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import { describeLine } from '@/lib/cart/describe';
 import { estimateLineTotalCents } from '@/lib/pricing/item';
 import { estimateOrder } from '@/lib/pricing/order';
 import { colors, radii, spacing } from '@/lib/theme/tokens';
-import { useCart } from '@/store/cart';
-import type { CartItem, RemovedEntry } from '@/store/cart';
+import { reconcileCart, useCart } from '@/store/cart';
+import type { Cart, CartItem, RemovedEntry } from '@/store/cart';
 import type {
   ActivePromotionDto,
   ProductCustomizationDto,
@@ -20,6 +21,35 @@ import type {
   PublicComboDto,
   PublicZoneDto,
 } from '@/types/api';
+
+interface CartData {
+  catalog: PublicCatalogDto;
+  products: ProductCustomizationDto[];
+  /** Los productos por los que se preguntó: de los demás no se sabe nada todavía. */
+  requestedIds: Set<string>;
+  promotions: ActivePromotionDto[];
+  zones: PublicZoneDto[];
+}
+
+function productIdsIn(cart: Cart): string[] {
+  return Array.from(new Set(cart.items.flatMap((item) => item.halves.map((half) => half.productId))));
+}
+
+/**
+ * Detalle de un producto, o `null` si el servidor dice que no existe (404).
+ * Cualquier otro error se propaga: un 500 o un corte de red no prueban que el
+ * producto se haya dado de baja, y no pueden costarle líneas al carrito.
+ */
+async function loadProductOrNull(id: string): Promise<ProductCustomizationDto | null> {
+  try {
+    return await api.product(id);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
 
 /**
  * Task 15 del plan de `mobile-app-vitrina`: pantalla de carrito.
@@ -32,6 +62,10 @@ import type {
  * mensaje genérico por motivo — el carrito nunca guarda nombres, sólo ids, así
  * que no hay nombre legible que mostrar (ver `store/cart.ts`).
  *
+ * El carrito es compartido y esta pantalla puede quedar montada debajo de
+ * otras: si se agrega algo que los datos cargados acá no conocen, vuelve a
+ * cargarlos antes de calcular nada.
+ *
  * El desglose de precio (subtotal/envío/descuento/total) sale siempre de
  * `estimateOrder` (Task 9) — nunca se calcula nada de precio a mano acá. El
  * total queda rotulado como "estimado": la app nunca promete el precio final
@@ -41,10 +75,7 @@ export default function CartScreen() {
   const router = useRouter();
   const { cart, isHydrated, removeItem, setItemQuantity, addCombo, removeCombo, reconcile } = useCart();
 
-  const [catalog, setCatalog] = useState<PublicCatalogDto | null>(null);
-  const [customizations, setCustomizations] = useState<ProductCustomizationDto[] | null>(null);
-  const [promotions, setPromotions] = useState<ActivePromotionDto[]>([]);
-  const [zones, setZones] = useState<PublicZoneDto[]>([]);
+  const [data, setData] = useState<CartData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -56,11 +87,6 @@ export default function CartScreen() {
   // un instante, con un `productId` que ya no está en `customizations`.
   const [isReconciled, setIsReconciled] = useState(false);
 
-  // Reconciliar es un efecto de "entrar a la pantalla", una sola vez por
-  // carga de datos — no en cada cambio del carrito (cambiar una cantidad no
-  // tiene que volver a pedir nada ni volver a reconciliar).
-  const hasReconciledRef = useRef(false);
-
   useEffect(() => {
     if (!isHydrated) {
       return;
@@ -69,36 +95,25 @@ export default function CartScreen() {
     setIsLoading(true);
     setError(null);
     setIsReconciled(false);
-    hasReconciledRef.current = false;
 
-    const productIds = Array.from(
-      new Set(cart.items.flatMap((item) => item.halves.map((half) => half.productId))),
-    );
+    const productIds = productIdsIn(cart);
 
-    Promise.all([api.catalog(), api.activePromotions(), api.zones()])
-      .then(async ([catalogResult, promotionsResult, zonesResult]) => {
-        if (cancelled) {
-          return;
+    Promise.all([
+      api.catalog(),
+      api.activePromotions(),
+      api.zones(),
+      Promise.all(productIds.map(loadProductOrNull)),
+    ])
+      .then(([catalog, promotions, zones, details]) => {
+        if (!cancelled) {
+          setData({
+            catalog,
+            promotions,
+            zones,
+            products: details.filter((detail) => detail !== null),
+            requestedIds: new Set(productIds),
+          });
         }
-
-        // Un producto que ya no existe en el catálogo 404ea acá — eso no es
-        // un error de pantalla, es exactamente lo que `reconcile` necesita
-        // detectar y sacar del carrito. `Promise.allSettled` para que un
-        // producto dado de baja no tire abajo la carga del resto.
-        const productResults = await Promise.allSettled(productIds.map((id) => api.product(id)));
-        if (cancelled) {
-          return;
-        }
-        const products = productResults
-          .filter(
-            (result): result is PromiseFulfilledResult<ProductCustomizationDto> => result.status === 'fulfilled',
-          )
-          .map((result) => result.value);
-
-        setCatalog(catalogResult);
-        setPromotions(promotionsResult);
-        setZones(zonesResult);
-        setCustomizations(products);
       })
       .catch(() => {
         if (!cancelled) {
@@ -117,33 +132,56 @@ export default function CartScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps -- fetch de "entrar a la pantalla": sólo depende de la hidratación y de un reintento manual, no de cada cambio del carrito.
   }, [isHydrated, reloadToken]);
 
-  useEffect(() => {
-    if (!catalog || !customizations || hasReconciledRef.current) {
-      return;
-    }
-    hasReconciledRef.current = true;
-    const removed = reconcile(catalog, customizations);
-    setRemovedNotices(removed.length > 0 ? buildRemovedNotices(removed) : []);
-    setIsReconciled(true);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `reconcile` cambia de identidad con cada cambio de carrito; sólo nos interesa correrlo una vez que termina de cargar `catalog`/`customizations`.
-  }, [catalog, customizations]);
-
   const reload = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
 
-  const products = customizations ?? [];
-  const combos = catalog?.combos ?? [];
+  // Una sola vez por carga de datos, no en cada cambio del carrito: cambiar
+  // una cantidad no tiene que volver a pedir ni a reconciliar nada.
+  useEffect(() => {
+    if (!data) {
+      return;
+    }
+    if (productIdsIn(cart).some((id) => !data.requestedIds.has(id))) {
+      // Se agregó algo mientras se cargaba: no se sabe si existe, así que no
+      // se lo puede sacar por "no disponible".
+      reload();
+      return;
+    }
+    const removed = reconcile(data.catalog, data.products);
+    // Una recarga posterior no borra un aviso que el cliente quizá no leyó.
+    setRemovedNotices((previous) => Array.from(new Set([...previous, ...buildRemovedNotices(removed)])));
+    setIsReconciled(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `cart` y `reconcile` cambian con cada edición del carrito; sólo interesa correrlo cuando termina una carga.
+  }, [data]);
+
+  // Ya reconciliado, cualquier línea que estos datos no puedan calcular es
+  // algo agregado después desde otra pantalla.
+  const isStale = useMemo(
+    () => data !== null && isReconciled && reconcileCart(cart, data.catalog, data.products).removed.length > 0,
+    [cart, data, isReconciled],
+  );
+  useEffect(() => {
+    if (isStale) {
+      reload();
+    }
+  }, [isStale, reload]);
+  const isReady = isReconciled && !isStale;
+
+  const products = data?.products ?? [];
+  const combos = data?.catalog.combos ?? [];
+  const promotions = data?.promotions ?? [];
+  const zones = data?.zones ?? [];
   const zone = zones.find((z) => z.id === cart.zoneId) ?? null;
   const deliveryFeeCents = zone?.deliveryFeeCents ?? 0;
 
   const isEmpty = cart.items.length === 0 && cart.comboIds.length === 0;
 
-  // Antes de `isReconciled` el carrito todavía puede tener una línea
+  // Antes de `isReady` el carrito todavía puede tener una línea
   // inválida contra `products` (Review Focus 4) — ni este cálculo ni las
   // filas de ítems/combos se muestran hasta entonces, así que acá no hace
   // falta un try/catch para un `productId` transitoriamente ausente.
-  const estimate = isReconciled
+  const estimate = isReady
     ? estimateOrder({
         items: cart.items,
         comboIds: cart.comboIds,
@@ -175,7 +213,7 @@ export default function CartScreen() {
     comboCounts.set(comboId, (comboCounts.get(comboId) ?? 0) + 1);
   }
 
-  const showContent = !isLoading && !error && isReconciled;
+  const showContent = !isLoading && !error && isReady;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -413,6 +451,11 @@ const REMOVAL_MESSAGES: Record<RemovedEntry['reason'], string> = {
   tamaño: 'Un tamaño que habías elegido ya no está disponible y sacamos esa línea del carrito.',
   masa: 'Una de las masas que habías elegido ya no está disponible y sacamos esa línea del carrito.',
   extra: 'Un extra que habías agregado ya no está disponible y sacamos esa línea del carrito.',
+  mitades: 'Una pizza mitad y mitad de tu pedido ya no se puede pedir así y la sacamos del carrito.',
+  ingrediente:
+    'Un ingrediente que habías pedido sacar ya no se puede quitar y sacamos esa línea del carrito. Volvé a armarla desde el menú.',
+  opciones:
+    'Cambiaron las opciones de un producto de tu pedido y lo sacamos del carrito. Volvé a armarlo desde el menú.',
   combo: 'Un combo de tu carrito ya no está disponible y lo sacamos.',
 };
 
