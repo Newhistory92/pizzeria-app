@@ -41,6 +41,22 @@ const toDeliveryZone = (row: DeliveryZoneRow): DeliveryZone => {
 export class ZoneResolverService {
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
+  /**
+   * Lista las zonas activas, ordenadas por nombre. Lectura pública (sin JWT):
+   * la usa `ZonesController` para que la app pueda mostrar las zonas de
+   * entrega disponibles antes de que el cliente inicie sesión. No expone el
+   * polígono (eso queda sólo para el ABM de admin).
+   */
+  async listActiveZones(): Promise<DeliveryZone[]> {
+    const rows: DeliveryZoneRow[] = await this.dataSource.query(
+      `select id, name, delivery_fee_cents, eta_min_minutes, eta_max_minutes, active
+       from delivery_zones
+       where active = true
+       order by name asc`,
+    );
+    return rows.map(toDeliveryZone);
+  }
+
   async resolveZoneForPoint(
     lat: number,
     lng: number,
