@@ -1,12 +1,17 @@
 import { Injectable } from '@nestjs/common';
-import { InjectRepository } from '@nestjs/typeorm';
+import { InjectDataSource } from '@nestjs/typeorm';
 import { DateTime } from 'luxon';
-import { Repository } from 'typeorm';
-import { BusinessHours } from './entities/business-hours.entity';
-import { StoreSettings } from './entities/store-settings.entity';
+import { DataSource } from 'typeorm';
 
 /** `store_settings` es un singleton (ver entidad): siempre id = 1. */
 export const STORE_SETTINGS_ID = 1;
+
+/** Fila cruda de `business_hours` (columnas snake_case, como las devuelve Postgres). */
+interface BusinessHoursRow {
+  day_of_week: number;
+  open_time: string;
+  close_time: string;
+}
 
 /** Convierte una columna `time` de Postgres ("HH:MM" o "HH:MM:SS") a segundos desde medianoche. */
 function timeToSeconds(time: string): number {
@@ -49,18 +54,53 @@ export interface StoreWindowStatus {
  */
 @Injectable()
 export class StoreHoursService {
-  constructor(
-    @InjectRepository(StoreSettings)
-    private readonly storeSettingsRepo: Repository<StoreSettings>,
-    @InjectRepository(BusinessHours)
-    private readonly businessHoursRepo: Repository<BusinessHours>,
-  ) {}
+  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
+  /** Delegación fina a `resolveStatusAt`: ver ese método para la resolución real. */
   async isOpenAt(when: Date): Promise<boolean> {
-    const settings = await this.storeSettingsRepo.findOneBy({
-      id: STORE_SETTINGS_ID,
-    });
-    const timezone = settings?.timezone ?? 'UTC';
+    return (await this.resolveStatusAt(when)).open;
+  }
+
+  /**
+   * Resuelve el estado completo de la franja en un instante dado: si está
+   * abierto o cerrado, y el borde de la franja (hora de cierre de la franja
+   * vigente si está abierto, hora de la próxima apertura si está cerrado).
+   * Única resolución de cruce de medianoche/zona horaria de la clase —
+   * `isOpenAt` sólo se queda con el campo `open`.
+   *
+   * Lee `business_hours`/`store_settings` con SQL parametrizado crudo
+   * (`dataSource.query`), nunca con repositorios de TypeORM, por la
+   * convención del proyecto para lectura de lógica de negocio. `business_hours`
+   * tiene a lo sumo 7 filas (`UNIQUE (day_of_week)`), así que se trae la
+   * tabla entera en una sola query y se resuelve todo en memoria, incluida
+   * la búsqueda de la próxima apertura (sin un `await` por día dentro de un
+   * loop).
+   */
+  async resolveStatusAt(when: Date): Promise<StoreWindowStatus> {
+    const [settingsRows, hoursRows]: [
+      { timezone: string }[],
+      BusinessHoursRow[],
+    ] = await Promise.all([
+      this.dataSource.query(
+        `select timezone from store_settings where id = $1`,
+        [STORE_SETTINGS_ID],
+      ),
+      this.dataSource.query(
+        `select day_of_week, open_time, close_time from business_hours`,
+      ),
+    ]);
+
+    const timezone = settingsRows[0]?.timezone ?? 'UTC';
+    const hoursByDay = new Map<
+      number,
+      { openTime: string; closeTime: string }
+    >();
+    for (const row of hoursRows) {
+      hoursByDay.set(row.day_of_week, {
+        openTime: row.open_time,
+        closeTime: row.close_time,
+      });
+    }
 
     const local = DateTime.fromJSDate(when, { zone: timezone });
     // Convención de Postgres extract(dow): 0 = domingo ... 6 = sábado.
@@ -70,59 +110,8 @@ export class StoreHoursService {
     const yesterdayDow = (todayDow + 6) % 7;
     const nowSeconds = local.hour * 3600 + local.minute * 60 + local.second;
 
-    const [todayRow, yesterdayRow] = await Promise.all([
-      this.businessHoursRepo.findOneBy({ dayOfWeek: todayDow }),
-      this.businessHoursRepo.findOneBy({ dayOfWeek: yesterdayDow }),
-    ]);
-
-    if (todayRow) {
-      const open = timeToSeconds(todayRow.openTime);
-      const close = timeToSeconds(todayRow.closeTime);
-      const crossesMidnight = close <= open;
-      if (crossesMidnight) {
-        if (nowSeconds >= open) {
-          return true;
-        }
-      } else if (nowSeconds >= open && nowSeconds < close) {
-        return true;
-      }
-    }
-
-    if (yesterdayRow) {
-      const open = timeToSeconds(yesterdayRow.openTime);
-      const close = timeToSeconds(yesterdayRow.closeTime);
-      const crossesMidnight = close <= open;
-      if (crossesMidnight && nowSeconds < close) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  /**
-   * Igual que `isOpenAt`, pero además devuelve el borde de la franja: la
-   * hora de cierre de la franja vigente si está abierto, o la hora de la
-   * próxima apertura si está cerrado. Reusa la misma resolución de
-   * medianoche/zona horaria que `isOpenAt` (ver el comentario de la clase);
-   * `isOpenAt` queda intacto para no tocar los mocks de `overrideProvider`
-   * que ya dependen de su firma (ver `orders-create.e2e-spec.ts`).
-   */
-  async resolveStatusAt(when: Date): Promise<StoreWindowStatus> {
-    const settings = await this.storeSettingsRepo.findOneBy({
-      id: STORE_SETTINGS_ID,
-    });
-    const timezone = settings?.timezone ?? 'UTC';
-
-    const local = DateTime.fromJSDate(when, { zone: timezone });
-    const todayDow = local.weekday % 7;
-    const yesterdayDow = (todayDow + 6) % 7;
-    const nowSeconds = local.hour * 3600 + local.minute * 60 + local.second;
-
-    const [todayRow, yesterdayRow] = await Promise.all([
-      this.businessHoursRepo.findOneBy({ dayOfWeek: todayDow }),
-      this.businessHoursRepo.findOneBy({ dayOfWeek: yesterdayDow }),
-    ]);
+    const todayRow = hoursByDay.get(todayDow);
+    const yesterdayRow = hoursByDay.get(yesterdayDow);
 
     if (todayRow) {
       const open = timeToSeconds(todayRow.openTime);
@@ -150,14 +139,15 @@ export class StoreHoursService {
     // apertura pendiente (no cruzó medianoche desde ayer, y la hora de
     // apertura de hoy todavía no llegó), esa es la próxima. Si no, se busca
     // día por día hacia adelante (hasta dar la vuelta completa a la
-    // semana); el primer día con fila cargada gana, sea cual sea su hora
-    // de apertura (como es un día futuro, cualquier hora todavía no pasó).
+    // semana, ya resuelta en memoria con `hoursByDay`); el primer día con
+    // fila cargada gana, sea cual sea su hora de apertura (como es un día
+    // futuro, cualquier hora todavía no pasó).
     if (todayRow && nowSeconds < timeToSeconds(todayRow.openTime)) {
       return { open: false, closesAt: null, opensAt: toHHMM(todayRow.openTime) };
     }
     for (let offset = 1; offset <= 6; offset++) {
       const dow = (todayDow + offset) % 7;
-      const row = await this.businessHoursRepo.findOneBy({ dayOfWeek: dow });
+      const row = hoursByDay.get(dow);
       if (row) {
         return { open: false, closesAt: null, opensAt: toHHMM(row.openTime) };
       }
