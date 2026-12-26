@@ -3,12 +3,14 @@ import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { CartBar } from '@/components/cart/cart-bar';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
 import { usePromotions } from '@/hooks/use-promotions';
 import { useStoreStatus } from '@/hooks/use-store-status';
 import { useZones } from '@/hooks/use-zones';
+import { BRAND_NAME } from '@/lib/theme/brand';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
@@ -51,7 +53,7 @@ export default function HomeScreen() {
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content}>
         <AppText variant="display" style={styles.title}>
-          Pizzería
+          {BRAND_NAME}
         </AppText>
 
         {status ? <StoreStatusBanner status={status} /> : null}
@@ -75,6 +77,9 @@ export default function HomeScreen() {
 
         <AppButton label="Ver el menú" variant="primary" testID="home-menu-button" onPress={goToMenu} />
       </ScrollView>
+      <View style={styles.footer}>
+        <CartBar />
+      </View>
     </SafeAreaView>
   );
 }
@@ -88,7 +93,7 @@ function StoreStatusBanner({ status }: { status: StoreStatusResponse }) {
         </AppText>
       ) : (
         <AppText variant="body" testID="home-store-status-schedule">
-          Cerrado. Abre a las {status.opensAt}
+          {status.opensAt ? `Cerrado. Abre a las ${status.opensAt}` : 'Cerrado por ahora.'}
         </AppText>
       )}
       {!status.acceptingOrders ? (
@@ -158,6 +163,10 @@ const styles = StyleSheet.create({
   content: {
     padding: spacing.lg,
     gap: spacing.md,
+  },
+  footer: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
   },
   title: {
     marginBottom: spacing.xs,

@@ -1,5 +1,11 @@
+import { needsCustomization } from '@/lib/catalog/needs-customization';
 import type { Cart } from '@/store/cart';
-import type { PublicCatalogCategoryDto, PublicCatalogDto, PublicCatalogProductDto } from '@/types/api';
+import type {
+  ProductCustomizationDto,
+  PublicCatalogCategoryDto,
+  PublicCatalogDto,
+  PublicCatalogProductDto,
+} from '@/types/api';
 
 /**
  * Task 16 del plan de `mobile-app-vitrina`: venta cruzada.
@@ -30,8 +36,8 @@ import type { PublicCatalogCategoryDto, PublicCatalogDto, PublicCatalogProductDt
  *
  * Esto es una aproximación razonable, no una garantía absoluta: si un
  * catálogo real violara la convención (una "Bebida" con tamaños), esta
- * función igual la sugeriría. Aceptamos ese riesgo acá porque el dato para
- * descartarlo con certeza no está disponible en esta firma.
+ * función igual la sugeriría. Quien necesita certeza usa
+ * `findOneTapSuggestion` (abajo), que confirma contra el detalle real.
  */
 const SIMPLE_CATEGORY_NAMES = new Set(['Bebidas', 'Postres']);
 
@@ -55,7 +61,11 @@ function collectCartCategoryIds(categories: PublicCatalogCategoryDto[], cartProd
   return ids;
 }
 
-export function suggestFor(cart: Cart, catalog: PublicCatalogDto): PublicCatalogProductDto | null {
+export function suggestFor(
+  cart: Cart,
+  catalog: PublicCatalogDto,
+  excludedProductIds: ReadonlySet<string> = new Set(),
+): PublicCatalogProductDto | null {
   const cartProductIds = collectCartProductIds(cart);
   if (cartProductIds.size === 0) {
     // Carrito vacío: no hay ningún producto a partir del cual sugerir algo
@@ -70,11 +80,45 @@ export function suggestFor(cart: Cart, catalog: PublicCatalogDto): PublicCatalog
   const candidateCategories = simpleCategories.length > 0 ? simpleCategories : otherCategories;
 
   for (const category of candidateCategories) {
-    const candidate = category.products.find((product) => !cartProductIds.has(product.id));
+    const candidate = category.products.find(
+      (product) => !cartProductIds.has(product.id) && !excludedProductIds.has(product.id),
+    );
     if (candidate) {
       return candidate;
     }
   }
 
+  return null;
+}
+
+/** Cada intento cuesta un pedido de red: pasados éstos, mejor no sugerir nada. */
+const MAX_SUGGESTION_LOOKUPS = 3;
+
+/**
+ * La sugerencia de `suggestFor`, confirmada: pide el detalle del candidato y
+ * lo descarta si `needsCustomization`, porque la hoja lo agrega de un toque.
+ * Es un extra: si algo falla, no hay sugerencia y nada más se entera.
+ */
+export async function findOneTapSuggestion(
+  cart: Cart,
+  catalog: PublicCatalogDto,
+  loadProduct: (id: string) => Promise<ProductCustomizationDto>,
+): Promise<{ product: PublicCatalogProductDto; detail: ProductCustomizationDto } | null> {
+  const rejected = new Set<string>();
+  while (rejected.size < MAX_SUGGESTION_LOOKUPS) {
+    const product = suggestFor(cart, catalog, rejected);
+    if (!product) {
+      return null;
+    }
+    try {
+      const detail = await loadProduct(product.id);
+      if (!needsCustomization(detail)) {
+        return { product, detail };
+      }
+    } catch {
+      return null;
+    }
+    rejected.add(product.id);
+  }
   return null;
 }

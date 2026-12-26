@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
 import { findItemProblem, type ItemProblemReason } from '@/lib/cart/validate';
@@ -98,14 +98,29 @@ export function reconcileCart(
   return { cart: { items, comboIds, zoneId: cart.zoneId }, removed };
 }
 
+/** Unidades en el carrito: la cantidad de cada línea más cada combo. */
+export function countCartUnits(cart: Cart): number {
+  return cart.items.reduce((sum, item) => sum + item.quantity, 0) + cart.comboIds.length;
+}
+
+/** Lo último que se agregó desde el menú, para confirmarlo en pantalla. No se persiste. */
+export interface LastAdded {
+  /** Crece con cada alta: distingue agregar dos veces lo mismo. */
+  seq: number;
+  name: string;
+}
+
 export interface UseCartResult {
   cart: Cart;
+  lastAdded: LastAdded | null;
+  clearLastAdded: () => void;
   /** `false` hasta que termina de leer el almacenamiento local al abrir. */
   isHydrated: boolean;
-  addItem: (item: CartItem) => void;
+  /** Con `name` (el producto, como lo ve el cliente) además queda en `lastAdded`. */
+  addItem: (item: CartItem, name?: string) => void;
   removeItem: (index: number) => void;
   setItemQuantity: (index: number, quantity: number) => void;
-  addCombo: (comboId: string) => void;
+  addCombo: (comboId: string, name?: string) => void;
   /** Saca una sola ocurrencia de ese id (una unidad del combo), no todas. */
   removeCombo: (comboId: string) => void;
   setZoneId: (zoneId: string | null) => void;
@@ -142,6 +157,16 @@ const CartContext = createContext<UseCartResult | null>(null);
 export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<Cart>(emptyCart());
   const [isHydrated, setIsHydrated] = useState(false);
+  const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
+  const lastSeq = useRef(0);
+
+  const announce = useCallback((name: string | undefined) => {
+    if (name !== undefined) {
+      lastSeq.current += 1;
+      setLastAdded({ seq: lastSeq.current, name });
+    }
+  }, []);
+  const clearLastAdded = useCallback(() => setLastAdded(null), []);
 
   useEffect(() => {
     let cancelled = false;
@@ -184,9 +209,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
     });
   }, [cart, isHydrated]);
 
-  const addItem = useCallback((item: CartItem) => {
-    setCart((prev) => ({ ...prev, items: [...prev.items, item] }));
-  }, []);
+  const addItem = useCallback(
+    (item: CartItem, name?: string) => {
+      setCart((prev) => ({ ...prev, items: [...prev.items, item] }));
+      announce(name);
+    },
+    [announce],
+  );
 
   const removeItem = useCallback((index: number) => {
     setCart((prev) => ({ ...prev, items: prev.items.filter((_, i) => i !== index) }));
@@ -199,9 +228,13 @@ export function CartProvider({ children }: { children: ReactNode }) {
     }));
   }, []);
 
-  const addCombo = useCallback((comboId: string) => {
-    setCart((prev) => ({ ...prev, comboIds: [...prev.comboIds, comboId] }));
-  }, []);
+  const addCombo = useCallback(
+    (comboId: string, name?: string) => {
+      setCart((prev) => ({ ...prev, comboIds: [...prev.comboIds, comboId] }));
+      announce(name);
+    },
+    [announce],
+  );
 
   const removeCombo = useCallback((comboId: string) => {
     setCart((prev) => {
@@ -235,6 +268,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const value = useMemo(
     () => ({
       cart,
+      lastAdded,
+      clearLastAdded,
       isHydrated,
       addItem,
       removeItem,
@@ -245,7 +280,20 @@ export function CartProvider({ children }: { children: ReactNode }) {
       clear,
       reconcile,
     }),
-    [cart, isHydrated, addItem, removeItem, setItemQuantity, addCombo, removeCombo, setZoneId, clear, reconcile],
+    [
+      cart,
+      lastAdded,
+      clearLastAdded,
+      isHydrated,
+      addItem,
+      removeItem,
+      setItemQuantity,
+      addCombo,
+      removeCombo,
+      setZoneId,
+      clear,
+      reconcile,
+    ],
   );
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;

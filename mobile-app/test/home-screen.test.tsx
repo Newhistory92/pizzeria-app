@@ -14,6 +14,7 @@ jest.mock('expo-router', () => ({
 
 const mockUseCart = jest.fn();
 jest.mock('@/store/cart', () => ({
+  ...jest.requireActual('@/store/cart'),
   useCart: () => mockUseCart(),
 }));
 
@@ -119,6 +120,32 @@ describe('HomeScreen', () => {
 
     await findByText(/18:00/);
     expect(queryByText(/abierto hasta las/i)).not.toBeOnTheScreen();
+  });
+
+  it('cerrado sin próxima apertura (sin horarios cargados): no dice "null"', async () => {
+    mockStoreStatus({ ...CLOSED_BY_SCHEDULE_STATUS, opensAt: null });
+
+    const { findByTestId } = await render(<HomeScreen />);
+
+    expect(await findByTestId('home-store-status-schedule')).toHaveTextContent('Cerrado por ahora.');
+  });
+
+  it('muestra cuántos productos hay en el carrito y lleva a él', async () => {
+    mockStoreStatus(OPEN_STATUS);
+    mockUseCart.mockReturnValue({
+      cart: {
+        items: [{ sizeId: 's', crustId: 'c', quantity: 2, halves: [] }],
+        comboIds: ['combo'],
+        zoneId: null,
+      },
+      isHydrated: true,
+    });
+
+    const { getByTestId } = await render(<HomeScreen />);
+
+    expect(getByTestId('cart-bar-count')).toHaveTextContent('3 productos');
+    await fireEvent.press(getByTestId('cart-bar'));
+    expect(mockPush).toHaveBeenCalledWith('/(customer)/cart');
   });
 
   it('pausado (acceptingOrders: false): mensaje distinto al de cerrado por horario', async () => {

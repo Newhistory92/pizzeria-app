@@ -1,17 +1,20 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { CartBar } from '@/components/cart/cart-bar';
+import { CrossSellSheet } from '@/components/cart/cross-sell-sheet';
 import { ComboCard } from '@/components/catalog/combo-card';
 import { ProductCard } from '@/components/catalog/product-card';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { api } from '@/lib/api/endpoints';
-import { needsCustomization } from '@/lib/catalog/needs-customization';
-import { colors, spacing } from '@/lib/theme/tokens';
+import { needsCustomization, oneTapItem } from '@/lib/catalog/needs-customization';
+import { findOneTapSuggestion } from '@/lib/catalog/suggestion';
+import { colors, maxContentWidth, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
-import type { PublicCatalogDto } from '@/types/api';
+import type { ProductCustomizationDto, PublicCatalogDto, PublicCatalogProductDto } from '@/types/api';
 
 /**
  * Task 13 del plan de `mobile-app-vitrina`: pantalla de catálogo —
@@ -27,10 +30,13 @@ import type { PublicCatalogDto } from '@/types/api';
  *     directo al carrito, sin pasar por ninguna pantalla de detalle.
  *   - `true` (p. ej. una pizza) → navega a `/(customer)/product/{id}/customize`
  *     (Task 14) para que el cliente elija tamaño, masa, extras, etc.
+ *
+ * Es también la pantalla a la que se vuelve después de personalizar, así que
+ * acá se confirma todo lo agregado y se ofrece la venta cruzada (§7.5).
  */
 export default function CatalogScreen() {
   const router = useRouter();
-  const { addItem } = useCart();
+  const { cart, lastAdded, addItem, addCombo } = useCart();
 
   const [catalog, setCatalog] = useState<PublicCatalogDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -43,6 +49,41 @@ export default function CatalogScreen() {
   // repetidos.
   const [pendingProductId, setPendingProductId] = useState<string | null>(null);
   const [productError, setProductError] = useState<string | null>(null);
+
+  const [suggestion, setSuggestion] = useState<{
+    product: PublicCatalogProductDto;
+    detail: ProductCustomizationDto;
+  } | null>(null);
+  // Lo agregado antes de abrir esta pantalla no dispara una sugerencia.
+  const handledSeq = useRef(lastAdded?.seq ?? 0);
+  // Aceptar una sugerencia también es un alta, pero no encadena otra.
+  const isAcceptingSuggestion = useRef(false);
+
+  // Una sugerencia por alta, venga de esta pantalla o de la personalización.
+  useEffect(() => {
+    if (!catalog || !lastAdded || lastAdded.seq === handledSeq.current) {
+      return;
+    }
+    const { seq } = lastAdded;
+    handledSeq.current = seq;
+    setSuggestion(null);
+    if (isAcceptingSuggestion.current) {
+      isAcceptingSuggestion.current = false;
+      return;
+    }
+    findOneTapSuggestion(cart, catalog, api.product).then((found) => {
+      if (handledSeq.current === seq) {
+        setSuggestion(found);
+      }
+    });
+  }, [cart, catalog, lastAdded]);
+
+  const handleAcceptSuggestion = () => {
+    if (suggestion) {
+      isAcceptingSuggestion.current = true;
+      addItem(oneTapItem(suggestion.detail), suggestion.product.name);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -93,14 +134,7 @@ export default function CatalogScreen() {
         return;
       }
 
-      // Sin personalización: un solo tamaño y una sola masa — son los únicos
-      // que el producto tiene, así que no hace falta elegir nada.
-      addItem({
-        sizeId: detail.sizes[0].id,
-        crustId: detail.crusts[0].id,
-        quantity: 1,
-        halves: [{ productId: detail.id, removedIngredientIds: [], addedOptionIds: [] }],
-      });
+      addItem(oneTapItem(detail), detail.name);
     } catch {
       setProductError('No se pudo abrir ese producto. Probá de nuevo.');
     } finally {
@@ -162,7 +196,7 @@ export default function CatalogScreen() {
                 <AppText variant="title">Combos</AppText>
                 <View style={styles.cardList}>
                   {catalog.combos.map((combo) => (
-                    <ComboCard key={combo.id} combo={combo} />
+                    <ComboCard key={combo.id} combo={combo} onAdd={({ id, name }) => addCombo(id, name)} />
                   ))}
                 </View>
               </View>
@@ -170,6 +204,11 @@ export default function CatalogScreen() {
           </>
         ) : null}
       </ScrollView>
+
+      <View style={styles.footer}>
+        {suggestion ? <CrossSellSheet product={suggestion.product} onAddPress={handleAcceptSuggestion} /> : null}
+        <CartBar showConfirmation />
+      </View>
     </SafeAreaView>
   );
 }
@@ -180,8 +219,16 @@ const styles = StyleSheet.create({
     backgroundColor: colors.crema,
   },
   content: {
+    width: '100%',
+    maxWidth: maxContentWidth,
+    alignSelf: 'center',
     padding: spacing.lg,
     gap: spacing.lg,
+  },
+  footer: {
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    gap: spacing.sm,
   },
   title: {
     marginBottom: spacing.xs,
@@ -201,6 +248,6 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   cardList: {
-    gap: spacing.sm,
+    gap: spacing.lg,
   },
 });

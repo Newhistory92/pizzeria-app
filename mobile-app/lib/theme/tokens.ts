@@ -10,6 +10,12 @@ export const colors = {
   doradoTostado: '#EEBF79',
 } as const;
 
+/**
+ * Oliva aclarada para texto de algo deshabilitado sobre crema (5.14:1). Es un
+ * color sólido a propósito: bajar la opacidad del oliva a 0.5 daba 2.37:1.
+ */
+export const disabledTextOnCrema = '#4D6126';
+
 export type ColorName = keyof typeof colors;
 
 /**
@@ -42,6 +48,9 @@ export const spacing = {
   lg: 24,
   xl: 32,
 } as const;
+
+/** En tablet y web el contenido no se estira: las fotos van a todo el ancho. */
+export const maxContentWidth = 560;
 
 export const radii = {
   sm: 8,

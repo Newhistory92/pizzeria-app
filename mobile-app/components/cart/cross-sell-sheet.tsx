@@ -52,7 +52,7 @@ export interface CrossSellSheetProps {
 /**
  * Hoja de venta cruzada. Deliberadamente NO es un `Modal` ni tiene un fondo
  * que tape el resto de la pantalla: es una tarjeta más, para que quien la
- * monte (el carrito, o el catálogo en una tarea futura) pueda superponerla
+ * monte (hoy, el pie del catálogo) pueda superponerla
  * sin bloquear el resto de la interacción — "no bloquea" del brief. Cerrarla
  * es responsabilidad de este componente (`onDismiss`), que además recuerda,
  * a nivel de módulo, que ESTE producto ya fue descartado: si quien la monta

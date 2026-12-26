@@ -1,5 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 
+import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
 import { colors, radii, spacing } from '@/lib/theme/tokens';
@@ -7,6 +8,7 @@ import type { PublicComboDto } from '@/types/api';
 
 export type ComboCardProps = {
   combo: PublicComboDto;
+  onAdd: (combo: PublicComboDto) => void;
 };
 
 /**
@@ -15,7 +17,7 @@ export type ComboCardProps = {
  * `productName`/`sizeName`/`crustName` — no ids, así que no hace falta
  * resolver nada contra el catálogo para mostrarlo).
  */
-export function ComboCard({ combo }: ComboCardProps) {
+export function ComboCard({ combo, onAdd }: ComboCardProps) {
   return (
     <View testID={`catalog-combo-${combo.id}`} style={styles.card}>
       <View style={styles.header}>
@@ -31,6 +33,13 @@ export function ComboCard({ combo }: ComboCardProps) {
           </AppText>
         ))}
       </View>
+      <AppButton
+        label="Agregar combo"
+        accessibilityLabel={`Agregar ${combo.name}`}
+        testID={`catalog-combo-${combo.id}-add`}
+        onPress={() => onAdd(combo)}
+        style={styles.addButton}
+      />
     </View>
   );
 }
@@ -52,5 +61,8 @@ const styles = StyleSheet.create({
   },
   items: {
     gap: 2,
+  },
+  addButton: {
+    marginTop: spacing.xs,
   },
 });

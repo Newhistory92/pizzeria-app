@@ -13,8 +13,16 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockAddItem = jest.fn();
+const mockAddCombo = jest.fn();
 jest.mock('@/store/cart', () => ({
-  useCart: () => ({ addItem: mockAddItem }),
+  ...jest.requireActual('@/store/cart'),
+  useCart: () => ({
+    cart: { items: [], comboIds: [], zoneId: null },
+    lastAdded: null,
+    clearLastAdded: jest.fn(),
+    addItem: mockAddItem,
+    addCombo: mockAddCombo,
+  }),
 }));
 
 // Importado después de los jest.mock de arriba — la pantalla depende de
@@ -139,6 +147,7 @@ function mockProductDetail(id: string, detail: ProductCustomizationDto) {
 beforeEach(() => {
   mockPush.mockClear();
   mockAddItem.mockClear();
+  mockAddCombo.mockClear();
 });
 
 const SECOND_CRUST: ProductCustomizationDto['crusts'][number] = {
@@ -249,6 +258,15 @@ describe('CatalogScreen', () => {
     await findByText(/2x Gaseosa Línea \(Única, Sin masa\)/);
   });
 
+  it('un combo se agrega al carrito desde su tarjeta', async () => {
+    mockCatalog();
+
+    const { findByTestId } = await render(<CatalogScreen />);
+    await fireEvent.press(await findByTestId('catalog-combo-combo-familiar-add'));
+
+    expect(mockAddCombo).toHaveBeenCalledWith('combo-familiar', 'Combo familiar');
+  });
+
   it('producto sin foto: se renderiza el placeholder de marca con el mismo recorte y tamaño que uno con foto', async () => {
     mockCatalog();
 
@@ -281,12 +299,15 @@ describe('CatalogScreen', () => {
     await fireEvent.press(getByTestId(`catalog-product-${SODA.id}`));
 
     await waitFor(() =>
-      expect(mockAddItem).toHaveBeenCalledWith({
-        sizeId: 'size-unica',
-        crustId: 'crust-sin-masa',
-        quantity: 1,
-        halves: [{ productId: SODA.id, removedIngredientIds: [], addedOptionIds: [] }],
-      }),
+      expect(mockAddItem).toHaveBeenCalledWith(
+        {
+          sizeId: 'size-unica',
+          crustId: 'crust-sin-masa',
+          quantity: 1,
+          halves: [{ productId: SODA.id, removedIngredientIds: [], addedOptionIds: [] }],
+        },
+        SODA.name,
+      ),
     );
     expect(mockPush).not.toHaveBeenCalled();
   });

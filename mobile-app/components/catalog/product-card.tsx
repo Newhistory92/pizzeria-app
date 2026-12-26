@@ -18,23 +18,29 @@ export type ProductCardProps = {
    */
   onPress: (productId: string) => void;
   disabled?: boolean;
+  testID?: string;
 };
 
 /**
  * Tarjeta de producto del catálogo — Task 13 del plan de
- * `mobile-app-vitrina`. Muestra nombre, descripción y `fromPriceCents` con
+ * `mobile-app-vitrina`. Foto grande arriba; debajo, nombre, descripción y `fromPriceCents` con
  * el prefijo "desde" (vía `Price`, nunca hardcodeado como número).
  */
-export function ProductCard({ product, onPress, disabled = false }: ProductCardProps) {
+export function ProductCard({
+  product,
+  onPress,
+  disabled = false,
+  testID = `catalog-product-${product.id}`,
+}: ProductCardProps) {
   return (
     <Pressable
-      testID={`catalog-product-${product.id}`}
+      testID={testID}
       accessibilityRole="button"
       onPress={() => onPress(product.id)}
       disabled={disabled}
       style={styles.card}
     >
-      <Photo uri={product.imageThumbUrl} testID={`catalog-product-${product.id}-photo`} />
+      <Photo uri={product.imageThumbUrl} testID={`${testID}-photo`} />
       <View style={styles.info}>
         <AppText variant="title" numberOfLines={1}>
           {product.name}
@@ -55,16 +61,12 @@ export function ProductCard({ product, onPress, disabled = false }: ProductCardP
 
 const styles = StyleSheet.create({
   card: {
-    flexDirection: 'row',
     gap: spacing.sm,
     borderRadius: radii.md,
     backgroundColor: colors.crema,
-    padding: spacing.sm,
   },
   info: {
-    flex: 1,
     gap: spacing.xs,
-    justifyContent: 'center',
   },
   description: {
     color: colors.oliva,
