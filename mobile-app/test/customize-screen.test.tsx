@@ -202,6 +202,54 @@ describe('CustomizeScreen', () => {
     expect(queryByTestId('customize-crust-picker')).toBeNull();
   });
 
+  it('un grupo de extras con una sola opción disponible para el tamaño elegido no se dibuja (y aparece si el tamaño cambia y hay más de una disponible)', async () => {
+    // Jamón tiene precio en los dos tamaños; Rúcula sólo en Familiar — así
+    // que para Individual (el tamaño inicial) el grupo queda con una sola
+    // opción disponible (`optionStates` la filtra) y no se dibuja. Al pasar
+    // a Familiar, las dos tienen precio ahí y el grupo aparece.
+    const productWithGroupLimitedToOneSize: ProductCustomizationDto = {
+      ...PIZZA,
+      modifierGroups: [
+        {
+          id: 'group-extras',
+          name: 'Extras',
+          minSelect: 0,
+          maxSelect: 3,
+          options: [
+            {
+              id: OPTION_JAMON,
+              name: 'Jamón',
+              prices: [
+                { sizeId: SIZE_INDIVIDUAL, sizeName: 'Individual', priceCents: 90_000 },
+                { sizeId: SIZE_FAMILIAR, sizeName: 'Familiar', priceCents: 160_000 },
+              ],
+              rules: [],
+            },
+            {
+              id: OPTION_RUCULA,
+              name: 'Rúcula',
+              prices: [{ sizeId: SIZE_FAMILIAR, sizeName: 'Familiar', priceCents: 120_000 }],
+              rules: [],
+            },
+          ],
+        },
+      ],
+    };
+    mockProduct(PIZZA.id, productWithGroupLimitedToOneSize);
+
+    const { findByTestId, queryByTestId, getByTestId } = await render(<CustomizeScreen />);
+
+    // Arranca en Individual: una sola opción disponible (Jamón) -> el grupo
+    // no se dibuja.
+    await findByTestId('customize-size-picker');
+    expect(queryByTestId('customize-group-group-extras')).toBeNull();
+
+    // Pasamos a Familiar: las dos opciones tienen precio ahí -> el grupo
+    // aparece.
+    await fireEvent.press(getByTestId(`size-option-${SIZE_FAMILIAR}`));
+    await waitFor(() => expect(queryByTestId('customize-group-group-extras')).toBeOnTheScreen());
+  });
+
   it('al cambiar de tamaño, un ingrediente quitado que no existe en el tamaño nuevo deja de estar quitado y desaparece de la lista', async () => {
     mockProduct(PIZZA.id, PIZZA);
 
