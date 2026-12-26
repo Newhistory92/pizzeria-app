@@ -10,7 +10,7 @@ import { server } from './server';
 const mockBack = jest.fn();
 const mockUseLocalSearchParams = jest.fn();
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ back: mockBack }),
+  useRouter: () => ({ back: mockBack, canGoBack: () => true }),
   useLocalSearchParams: () => mockUseLocalSearchParams(),
 }));
 
@@ -40,8 +40,8 @@ const OPTION_RUCULA = 'option-rucula';
 /**
  * Pizza con dos tamaños, dos masas, un ingrediente removible en ambos
  * tamaños, uno que sólo existe en Familiar (para probar Review Focus 2), y
- * un grupo de extras con dos opciones (para que el grupo se dibuje — un
- * grupo con una sola opción disponible no se dibuja).
+ * un grupo de extras con dos opciones. La masa sin recargo (Fina) viene
+ * segunda, para que la preselección no pueda acertar por orden.
  */
 const PIZZA: ProductCustomizationDto = {
   id: 'product-pizza',
@@ -114,6 +114,16 @@ const PIZZA: ProductCustomizationDto = {
         },
       ],
     },
+  ],
+};
+
+const NAPOLITANA: ProductCustomizationDto = {
+  ...PIZZA,
+  id: 'product-napolitana',
+  name: 'Napolitana',
+  sizes: [
+    { id: SIZE_INDIVIDUAL, name: 'Individual', priceCents: 550_000 },
+    { id: SIZE_FAMILIAR, name: 'Familiar', priceCents: 950_000 },
   ],
 };
 
@@ -202,52 +212,125 @@ describe('CustomizeScreen', () => {
     expect(queryByTestId('customize-crust-picker')).toBeNull();
   });
 
-  it('un grupo de extras con una sola opción disponible para el tamaño elegido no se dibuja (y aparece si el tamaño cambia y hay más de una disponible)', async () => {
-    // Jamón tiene precio en los dos tamaños; Rúcula sólo en Familiar — así
-    // que para Individual (el tamaño inicial) el grupo queda con una sola
-    // opción disponible (`optionStates` la filtra) y no se dibuja. Al pasar
-    // a Familiar, las dos tienen precio ahí y el grupo aparece.
-    const productWithGroupLimitedToOneSize: ProductCustomizationDto = {
+  it('un grupo de extras con una sola opción se dibuja (es una casilla); sin ninguna para ese tamaño, no', async () => {
+    const [group] = PIZZA.modifierGroups;
+    const rucula = group.options.find((option) => option.id === OPTION_RUCULA)!;
+    mockProduct(PIZZA.id, {
       ...PIZZA,
       modifierGroups: [
-        {
-          id: 'group-extras',
-          name: 'Extras',
-          minSelect: 0,
-          maxSelect: 3,
-          options: [
-            {
-              id: OPTION_JAMON,
-              name: 'Jamón',
-              prices: [
-                { sizeId: SIZE_INDIVIDUAL, sizeName: 'Individual', priceCents: 90_000 },
-                { sizeId: SIZE_FAMILIAR, sizeName: 'Familiar', priceCents: 160_000 },
-              ],
-              rules: [],
-            },
-            {
-              id: OPTION_RUCULA,
-              name: 'Rúcula',
-              prices: [{ sizeId: SIZE_FAMILIAR, sizeName: 'Familiar', priceCents: 120_000 }],
-              rules: [],
-            },
-          ],
-        },
+        { ...group, options: [{ ...rucula, prices: rucula.prices.filter((p) => p.sizeId === SIZE_FAMILIAR) }] },
       ],
-    };
-    mockProduct(PIZZA.id, productWithGroupLimitedToOneSize);
+    });
 
     const { findByTestId, queryByTestId, getByTestId } = await render(<CustomizeScreen />);
 
-    // Arranca en Individual: una sola opción disponible (Jamón) -> el grupo
-    // no se dibuja.
     await findByTestId('customize-size-picker');
     expect(queryByTestId('customize-group-group-extras')).toBeNull();
 
-    // Pasamos a Familiar: las dos opciones tienen precio ahí -> el grupo
-    // aparece.
     await fireEvent.press(getByTestId(`size-option-${SIZE_FAMILIAR}`));
-    await waitFor(() => expect(queryByTestId('customize-group-group-extras')).toBeOnTheScreen());
+    expect(getByTestId(`half-0-option-${OPTION_RUCULA}`)).toBeOnTheScreen();
+  });
+
+  it('al cambiar de tamaño, un extra sin precio ahí se oculta y deja de cobrarse; el que queda se puede quitar', async () => {
+    const [group] = PIZZA.modifierGroups;
+    mockProduct(PIZZA.id, {
+      ...PIZZA,
+      modifierGroups: [
+        {
+          ...group,
+          options: group.options.map((option) =>
+            option.id === OPTION_RUCULA
+              ? { ...option, prices: option.prices.filter((p) => p.sizeId === SIZE_INDIVIDUAL) }
+              : option,
+          ),
+        },
+      ],
+    });
+
+    const { findByTestId, queryByTestId, getByTestId } = await render(<CustomizeScreen />);
+    await fireEvent.press(await findByTestId(`half-0-option-${OPTION_JAMON}`));
+    await fireEvent.press(getByTestId(`half-0-option-${OPTION_RUCULA}`));
+    // 500_000 + 90_000 + 70_000.
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$6.600');
+
+    await fireEvent.press(getByTestId(`size-option-${SIZE_FAMILIAR}`));
+    expect(queryByTestId(`half-0-option-${OPTION_RUCULA}`)).toBeNull();
+    // 900_000 + 160_000: sólo el jamón, que sigue a la vista.
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$10.600');
+
+    await fireEvent.press(getByTestId(`half-0-option-${OPTION_JAMON}`));
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$9.000');
+  });
+
+  it('una masa sin precio para el tamaño nuevo se cambia por la más barata que sí tiene', async () => {
+    mockProduct(PIZZA.id, {
+      ...PIZZA,
+      crusts: PIZZA.crusts.map((crust) =>
+        crust.id === CRUST_FINA
+          ? { ...crust, prices: crust.prices.filter((p) => p.sizeId === SIZE_INDIVIDUAL) }
+          : crust,
+      ),
+    });
+
+    const { findByTestId, getByTestId } = await render(<CustomizeScreen />);
+    await fireEvent.press(await findByTestId(`size-option-${SIZE_FAMILIAR}`));
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$9.250');
+
+    await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+    expect(mockAddItem).toHaveBeenCalledWith(
+      expect.objectContaining({ sizeId: SIZE_FAMILIAR, crustId: CRUST_TRADICIONAL }),
+      PIZZA.name,
+    );
+  });
+
+  it('sin ninguna masa para el tamaño elegido, lo explica y no deja agregar', async () => {
+    mockProduct(PIZZA.id, {
+      ...PIZZA,
+      crusts: PIZZA.crusts.map((crust) => ({
+        ...crust,
+        prices: crust.prices.filter((p) => p.sizeId === SIZE_INDIVIDUAL),
+      })),
+    });
+
+    const { findByTestId, getByTestId, queryByTestId } = await render(<CustomizeScreen />);
+    await findByTestId('customize-size-picker');
+    expect(queryByTestId('customize-problem')).toBeNull();
+
+    await fireEvent.press(getByTestId(`size-option-${SIZE_FAMILIAR}`));
+    expect(getByTestId('customize-problem')).toHaveTextContent(/no hay masa disponible/i);
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('—');
+    await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+    expect(mockAddItem).not.toHaveBeenCalled();
+  });
+
+  it('un grupo obligatorio sin nada elegido no deja agregar; al elegir, sí', async () => {
+    mockProduct(PIZZA.id, { ...PIZZA, modifierGroups: [{ ...PIZZA.modifierGroups[0], minSelect: 1 }] });
+
+    const { findByTestId, getByTestId, queryByTestId } = await render(<CustomizeScreen />);
+
+    expect(await findByTestId('customize-problem')).toHaveTextContent('Elegí al menos 1 de "Extras".');
+    await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+    expect(mockAddItem).not.toHaveBeenCalled();
+
+    await fireEvent.press(getByTestId(`half-0-option-${OPTION_JAMON}`));
+    expect(queryByTestId('customize-problem')).toBeNull();
+    await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+    expect(mockAddItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('muestra la foto grande arriba, o el placeholder de marca con el mismo marco', async () => {
+    mockProduct(PIZZA.id, { ...PIZZA, imageUrl: 'https://cdn.example.com/muzzarella.jpg' });
+    const withPhoto = await render(<CustomizeScreen />);
+    expect((await withPhoto.findByTestId('customize-photo-image')).props.source).toEqual({
+      uri: 'https://cdn.example.com/muzzarella.jpg',
+    });
+    const frame = withPhoto.getByTestId('customize-photo').props.style;
+    await withPhoto.unmount();
+
+    mockProduct(PIZZA.id, PIZZA);
+    const withoutPhoto = await render(<CustomizeScreen />);
+    expect(await withoutPhoto.findByTestId('customize-photo-placeholder')).toHaveTextContent('Pizzería');
+    expect(withoutPhoto.getByTestId('customize-photo').props.style).toEqual(frame);
   });
 
   it('al cambiar de tamaño, un ingrediente quitado que no existe en el tamaño nuevo deja de estar quitado y desaparece de la lista', async () => {
@@ -280,6 +363,7 @@ describe('CustomizeScreen', () => {
           }),
         ],
       }),
+      PIZZA.name,
     );
   });
 
@@ -310,6 +394,7 @@ describe('CustomizeScreen', () => {
       expect.objectContaining({
         halves: [expect.objectContaining({ removedIngredientIds: [] })],
       }),
+      PIZZA.name,
     );
   });
 
@@ -322,32 +407,87 @@ describe('CustomizeScreen', () => {
     expect(queryByTestId('halves-toggle')).toBeNull();
   });
 
-  it('activar mitad y mitad arma dos mitades que comparten tamaño y masa, con extras independientes', async () => {
-    mockProduct(PIZZA.id, PIZZA);
+  describe('mitad y mitad', () => {
+    const catalogProduct = (product: ProductCustomizationDto) => ({
+      id: product.id,
+      name: product.name,
+      description: null,
+      imageThumbUrl: null,
+      allowsHalves: product.allowsHalves,
+      fromPriceCents: product.sizes[0].priceCents,
+    });
 
-    const { findByTestId, getByTestId } = await render(<CustomizeScreen />);
+    async function openFlavorPicker(products: ProductCustomizationDto[] = [PIZZA, NAPOLITANA, SODA]) {
+      mockProduct(PIZZA.id, PIZZA);
+      mockProduct(NAPOLITANA.id, NAPOLITANA);
+      server.use(
+        http.get(url('/catalog'), () =>
+          HttpResponse.json({
+            categories: [{ id: 'category', name: 'Todo', products: products.map(catalogProduct) }],
+            combos: [],
+          }),
+        ),
+      );
+      const view = await render(<CustomizeScreen />);
+      await fireEvent.press(await view.findByTestId('halves-toggle'));
+      await fireEvent.press(view.getByTestId('customize-choose-flavor-button'));
+      return view;
+    }
 
-    await findByTestId('halves-toggle');
-    await fireEvent.press(getByTestId('halves-toggle'));
+    it('sin elegir el segundo sabor no se puede agregar', async () => {
+      mockProduct(PIZZA.id, PIZZA);
+      const { findByTestId, getByTestId } = await render(<CustomizeScreen />);
 
-    await waitFor(() => expect(getByTestId('customize-half-0')).toBeOnTheScreen());
-    expect(getByTestId('customize-half-1')).toBeOnTheScreen();
+      await fireEvent.press(await findByTestId('halves-toggle'));
+      expect(getByTestId('customize-problem')).toHaveTextContent('Elegí el sabor de la segunda mitad.');
+      await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+      expect(mockAddItem).not.toHaveBeenCalled();
+    });
 
-    // Agregamos jamón sólo en la mitad 1.
-    await fireEvent.press(getByTestId(`half-0-option-${OPTION_JAMON}`));
+    it('ofrece sólo otros productos que admiten mitades', async () => {
+      const { findByTestId, queryByTestId } = await openFlavorPicker();
 
-    await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+      await findByTestId(`flavor-option-${NAPOLITANA.id}`);
+      expect(queryByTestId(`flavor-option-${PIZZA.id}`)).toBeNull();
+      expect(queryByTestId(`flavor-option-${SODA.id}`)).toBeNull();
+    });
 
-    expect(mockAddItem).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sizeId: SIZE_INDIVIDUAL,
-        crustId: CRUST_TRADICIONAL,
-        halves: [
-          expect.objectContaining({ productId: PIZZA.id, addedOptionIds: [OPTION_JAMON] }),
-          expect.objectContaining({ productId: PIZZA.id, addedOptionIds: [] }),
-        ],
-      }),
-    );
+    it('arma dos sabores que comparten tamaño y masa, con extras por mitad, al precio de la más cara', async () => {
+      const { findByTestId, getByTestId } = await openFlavorPicker();
+      await fireEvent.press(await findByTestId(`flavor-option-${NAPOLITANA.id}`));
+      await findByTestId('customize-half-1');
+
+      // La napolitana es la cara: 550_000 + masa fina 0.
+      expect(getByTestId('customize-estimated-price')).toHaveTextContent('$5.500');
+
+      await fireEvent.press(getByTestId(`half-0-option-${OPTION_JAMON}`));
+      expect(getByTestId('customize-estimated-price')).toHaveTextContent('$6.400');
+
+      await fireEvent.press(getByTestId('customize-add-to-cart-button'));
+      expect(mockAddItem).toHaveBeenCalledWith(
+        {
+          sizeId: SIZE_INDIVIDUAL,
+          crustId: CRUST_FINA,
+          quantity: 1,
+          halves: [
+            { productId: PIZZA.id, removedIngredientIds: [], addedOptionIds: [OPTION_JAMON] },
+            { productId: NAPOLITANA.id, removedIngredientIds: [], addedOptionIds: [] },
+          ],
+        },
+        'Muzzarella / Napolitana',
+      );
+    });
+
+    it('un sabor que no viene en el tamaño elegido se explica y no se usa', async () => {
+      const { findByTestId, getByTestId, queryByTestId } = await openFlavorPicker();
+      mockProduct(NAPOLITANA.id, { ...NAPOLITANA, sizes: [NAPOLITANA.sizes[1]] });
+
+      await fireEvent.press(await findByTestId(`flavor-option-${NAPOLITANA.id}`));
+
+      expect(await findByTestId('flavor-picker-error')).toHaveTextContent(/no viene en tamaño Individual/);
+      await fireEvent.press(getByTestId('flavor-picker-close'));
+      expect(queryByTestId('customize-half-1')).toBeNull();
+    });
   });
 
   it('el precio estimado se actualiza al cambiar tamaño, masa y extras', async () => {
@@ -356,12 +496,13 @@ describe('CustomizeScreen', () => {
     const { findByTestId, getByTestId } = await render(<CustomizeScreen />);
 
     await findByTestId('customize-estimated-price');
-    // Individual + Tradicional (sin extras): 500_000 + 10_000 = 510_000.
-    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$5.100');
+    // Arranca con la masa más barata, no con la primera: 500_000 + Fina (0).
+    expect(getByTestId('customize-estimated-price')).toHaveTextContent('$5.000');
 
-    // Cambiamos a masa Fina (sin recargo): 500_000 + 0 = 500_000.
+    // Tradicional suma su recargo: 500_000 + 10_000. Y volvemos a Fina.
+    await fireEvent.press(getByTestId(`crust-option-${CRUST_TRADICIONAL}`));
+    await waitFor(() => expect(getByTestId('customize-estimated-price')).toHaveTextContent('$5.100'));
     await fireEvent.press(getByTestId(`crust-option-${CRUST_FINA}`));
-    await waitFor(() => expect(getByTestId('customize-estimated-price')).toHaveTextContent('$5.000'));
 
     // Agregamos Jamón ($900 en Individual): 500_000 + 90_000 = 590_000.
     await fireEvent.press(getByTestId(`half-0-option-${OPTION_JAMON}`));
@@ -385,18 +526,21 @@ describe('CustomizeScreen', () => {
 
     await fireEvent.press(getByTestId('customize-add-to-cart-button'));
 
-    expect(mockAddItem).toHaveBeenCalledWith({
-      sizeId: SIZE_INDIVIDUAL,
-      crustId: CRUST_TRADICIONAL,
-      quantity: 1,
-      halves: [
-        {
-          productId: PIZZA.id,
-          removedIngredientIds: [INGREDIENT_MUZZA],
-          addedOptionIds: [OPTION_RUCULA],
-        },
-      ],
-    });
+    expect(mockAddItem).toHaveBeenCalledWith(
+      {
+        sizeId: SIZE_INDIVIDUAL,
+        crustId: CRUST_FINA,
+        quantity: 1,
+        halves: [
+          {
+            productId: PIZZA.id,
+            removedIngredientIds: [INGREDIENT_MUZZA],
+            addedOptionIds: [OPTION_RUCULA],
+          },
+        ],
+      },
+      PIZZA.name,
+    );
     expect(mockBack).toHaveBeenCalled();
   });
 });

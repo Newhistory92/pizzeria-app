@@ -2,6 +2,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { isSelectorDrawn } from '@/lib/catalog/availability';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { ProductCustomizationSizeDto } from '@/types/api';
 
@@ -15,10 +16,10 @@ export type SizePickerProps = {
  * Selector de tamaño — Task 14 del plan de `mobile-app-vitrina`.
  *
  * Un producto con un solo tamaño no tiene nada para elegir acá: no se
- * dibuja (misma regla que `CrustPicker` y `ModifierGroup`).
+ * dibuja (`isSelectorDrawn`, la misma regla que `CrustPicker`).
  */
 export function SizePicker({ sizes, selectedId, onSelect }: SizePickerProps) {
-  if (sizes.length <= 1) {
+  if (!isSelectorDrawn(sizes)) {
     return null;
   }
 

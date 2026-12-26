@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import { Photo } from '@/components/catalog/photo';
 import { CrustPicker } from '@/components/customize/crust-picker';
+import { FlavorPicker } from '@/components/customize/flavor-picker';
 import { HalvesToggle } from '@/components/customize/halves-toggle';
 import { IngredientList } from '@/components/customize/ingredient-list';
 import { ModifierGroup } from '@/components/customize/modifier-group';
@@ -12,12 +14,22 @@ import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
 import { api } from '@/lib/api/endpoints';
-import { ingredientsForSize } from '@/lib/catalog/validation';
+import { findItemProblem } from '@/lib/cart/validate';
+import { cheapestCrustForSize, crustsForSize, sharedSizes } from '@/lib/catalog/availability';
+import { halfForSize, ingredientsForSize } from '@/lib/catalog/validation';
 import { estimateUnitPriceCents } from '@/lib/pricing/item';
-import { colors, spacing } from '@/lib/theme/tokens';
+import { colors, maxContentWidth, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { CartHalf, CartItem } from '@/store/cart';
 import type { ProductCustomizationDto } from '@/types/api';
+
+function emptyHalf(productId: string): CartHalf {
+  return { productId, removedIngredientIds: [], addedOptionIds: [] };
+}
+
+function toggleId(ids: string[], id: string): string[] {
+  return ids.includes(id) ? ids.filter((other) => other !== id) : [...ids, id];
+}
 
 /**
  * Task 14 del plan de `mobile-app-vitrina`: detalle y personalización de un
@@ -33,7 +45,10 @@ export default function CustomizeScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { addItem } = useCart();
 
+  // El producto de esta pantalla (siempre la primera mitad) y, si se eligió
+  // mitad y mitad, el sabor de la segunda.
   const [product, setProduct] = useState<ProductCustomizationDto | null>(null);
+  const [secondProduct, setSecondProduct] = useState<ProductCustomizationDto | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -41,7 +56,14 @@ export default function CustomizeScreen() {
   const [sizeId, setSizeId] = useState<string | null>(null);
   const [crustId, setCrustId] = useState<string | null>(null);
   const [isHalves, setIsHalves] = useState(false);
+  /** Una entrada por mitad ya elegida, en el mismo orden que `products`. */
   const [halves, setHalves] = useState<CartHalf[]>([]);
+
+  const [isPickingFlavor, setIsPickingFlavor] = useState(false);
+  const [pendingFlavorId, setPendingFlavorId] = useState<string | null>(null);
+  const [flavorError, setFlavorError] = useState<string | null>(null);
+  // Cerrar el selector con un sabor a medio cargar lo cancela.
+  const flavorRequest = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -54,13 +76,19 @@ export default function CustomizeScreen() {
         if (cancelled) {
           return;
         }
+        if (detail.sizes.length === 0) {
+          setError('Este producto no está disponible por ahora.');
+          return;
+        }
+        // Arranca con el primer tamaño y la masa más barata para ese tamaño:
+        // un recargo es algo que el cliente elige, no con lo que se encuentra.
+        const initialSizeId = detail.sizes[0].id;
         setProduct(detail);
-        // Primera carga: arranca con el primer tamaño/masa y una sola
-        // mitad (sin ingredientes quitados ni extras agregados).
-        setSizeId(detail.sizes[0].id);
-        setCrustId(detail.crusts[0].id);
+        setSecondProduct(null);
+        setSizeId(initialSizeId);
+        setCrustId(cheapestCrustForSize(detail.crusts, initialSizeId)?.id ?? null);
         setIsHalves(false);
-        setHalves([{ productId: detail.id, removedIngredientIds: [], addedOptionIds: [] }]);
+        setHalves([emptyHalf(detail.id)]);
       })
       .catch(() => {
         if (!cancelled) {
@@ -82,141 +110,137 @@ export default function CustomizeScreen() {
     setReloadToken((token) => token + 1);
   }, []);
 
-  /**
-   * Al cambiar de tamaño (Review Focus 2 de este plan): un ingrediente ya
-   * quitado que no existe en el tamaño nuevo deja de tener sentido como
-   * "quitado" — se saca de `removedIngredientIds`, no sólo de la lista
-   * visual (`ingredientsForSize` ya filtra esa lista, pero el estado del
-   * carrito en memoria también tiene que limpiarse).
-   *
-   * La misma limpieza aplica a los extras agregados: una opción sin precio
-   * para el tamaño nuevo haría que `estimateUnitPriceCents` (Task 8)
-   * explote al recalcular el precio estimado, así que también se saca.
-   */
-  const handleSelectSize = useCallback(
-    (newSizeId: string) => {
-      if (!product) {
-        return;
-      }
-      const validIngredientIds = new Set(ingredientsForSize(product, newSizeId).map((i) => i.id));
-      const hasOptionPriceForNewSize = (optionId: string): boolean => {
-        for (const group of product.modifierGroups) {
-          const option = group.options.find((o) => o.id === optionId);
-          if (option) {
-            return option.prices.some((price) => price.sizeId === newSizeId);
-          }
-        }
-        return false;
-      };
-
-      setHalves((prev) =>
-        prev.map((half) => ({
-          ...half,
-          removedIngredientIds: half.removedIngredientIds.filter((ingredientId) =>
-            validIngredientIds.has(ingredientId),
-          ),
-          addedOptionIds: half.addedOptionIds.filter((optionId) => hasOptionPriceForNewSize(optionId)),
-        })),
-      );
-      setSizeId(newSizeId);
-    },
-    [product],
+  const products = useMemo(
+    () => [product, secondProduct].filter((candidate) => candidate !== null),
+    [product, secondProduct],
   );
 
-  const handleSelectCrust = useCallback((newCrustId: string) => {
-    setCrustId(newCrustId);
-  }, []);
-
   /**
-   * Mitad y mitad: las dos mitades comparten `sizeId`/`crustId` (son del
-   * ítem, no de la mitad), pero cada una tiene su propio
-   * `removedIngredientIds`/`addedOptionIds` independiente. Al activar, la
-   * segunda mitad arranca como una copia independiente de la primera (no la
-   * misma referencia, para que tocar una no mueva a la otra). Al
-   * desactivar, se vuelve a una sola mitad con el estado de la primera.
+   * Cambiar de tamaño descarta lo que ahí no existe: ingredientes quitados,
+   * extras y masa (`halfForSize`, `cheapestCrustForSize`). Si no, quedaría
+   * cobrado algo que ya no se ve ni se puede quitar.
    */
-  const handleToggleHalves = useCallback((value: boolean) => {
+  const handleSelectSize = (newSizeId: string) => {
     if (!product) {
       return;
     }
+    setHalves(halves.map((half, index) => halfForSize(half, products[index], newSizeId)));
+    if (!crustsForSize(product.crusts, newSizeId).some((crust) => crust.id === crustId)) {
+      setCrustId(cheapestCrustForSize(product.crusts, newSizeId)?.id ?? null);
+    }
+    setSizeId(newSizeId);
+  };
+
+  /**
+   * Mitad y mitad son dos sabores distintos: al activarlo falta elegir el
+   * segundo, y hasta entonces no se puede agregar. Tamaño y masa son del
+   * ítem, compartidos; ingredientes y extras, de cada mitad.
+   */
+  const handleToggleHalves = (value: boolean) => {
     setIsHalves(value);
-    setHalves((prev) => {
-      const first = prev[0] ?? { productId: product.id, removedIngredientIds: [], addedOptionIds: [] };
-      if (value) {
-        return [
-          { ...first, removedIngredientIds: [...first.removedIngredientIds], addedOptionIds: [...first.addedOptionIds] },
-          { ...first, removedIngredientIds: [...first.removedIngredientIds], addedOptionIds: [...first.addedOptionIds] },
-        ];
-      }
-      return [first];
-    });
-  }, [product]);
+    setSecondProduct(null);
+    setHalves(halves.slice(0, 1));
+  };
 
-  const handleToggleIngredient = useCallback((halfIndex: number, ingredientId: string) => {
-    setHalves((prev) =>
-      prev.map((half, index) => {
-        if (index !== halfIndex) {
-          return half;
-        }
-        const isRemoved = half.removedIngredientIds.includes(ingredientId);
-        return {
-          ...half,
-          removedIngredientIds: isRemoved
-            ? half.removedIngredientIds.filter((id) => id !== ingredientId)
-            : [...half.removedIngredientIds, ingredientId],
-        };
-      }),
-    );
-  }, []);
+  const closeFlavorPicker = () => {
+    flavorRequest.current += 1;
+    setIsPickingFlavor(false);
+    setPendingFlavorId(null);
+    setFlavorError(null);
+  };
 
-  const handleToggleOption = useCallback((halfIndex: number, optionId: string) => {
-    setHalves((prev) =>
-      prev.map((half, index) => {
-        if (index !== halfIndex) {
-          return half;
-        }
-        const isAdded = half.addedOptionIds.includes(optionId);
-        return {
-          ...half,
-          addedOptionIds: isAdded
-            ? half.addedOptionIds.filter((id) => id !== optionId)
-            : [...half.addedOptionIds, optionId],
-        };
-      }),
-    );
-  }, []);
-
-  const unitPriceCents = useMemo(() => {
-    if (!product || !sizeId || !crustId || halves.length === 0) {
-      return 0;
-    }
-    try {
-      return estimateUnitPriceCents({ sizeId, crustId, quantity: 1, halves }, [product]);
-    } catch {
-      // Estado transitorio (p. ej. a mitad de limpiar extras al cambiar de
-      // tamaño) — no rompemos la pantalla por un precio momentáneamente no
-      // calculable.
-      return 0;
-    }
-  }, [product, sizeId, crustId, halves]);
-
-  const handleAddToCart = useCallback(() => {
-    if (!product || !sizeId || !crustId || halves.length === 0) {
+  const handleSelectFlavor = async (flavorId: string) => {
+    if (!product || !sizeId) {
       return;
     }
-    const item: CartItem = {
-      sizeId,
-      crustId,
-      quantity: 1,
-      halves: halves.map((half) => ({
-        productId: half.productId,
-        removedIngredientIds: half.removedIngredientIds,
-        addedOptionIds: half.addedOptionIds,
-      })),
-    };
-    addItem(item);
-    router.back();
-  }, [product, sizeId, crustId, halves, addItem, router]);
+    flavorRequest.current += 1;
+    const request = flavorRequest.current;
+    setPendingFlavorId(flavorId);
+    setFlavorError(null);
+
+    let detail: ProductCustomizationDto | null = null;
+    try {
+      detail = await api.product(flavorId);
+    } catch {
+      // Se informa abajo.
+    }
+    if (request !== flavorRequest.current) {
+      return;
+    }
+    setPendingFlavorId(null);
+
+    if (!detail) {
+      setFlavorError('No se pudo cargar ese sabor. Probá de nuevo.');
+    } else if (!detail.allowsHalves) {
+      setFlavorError(`${detail.name} no se puede pedir por mitades.`);
+    } else if (!detail.sizes.some((size) => size.id === sizeId)) {
+      const sizeName = product.sizes.find((size) => size.id === sizeId)?.name ?? 'elegido';
+      setFlavorError(`${detail.name} no viene en tamaño ${sizeName}. Elegí otro sabor o cambiá el tamaño.`);
+    } else {
+      setSecondProduct(detail);
+      setHalves([halves[0], emptyHalf(detail.id)]);
+      setIsPickingFlavor(false);
+    }
+  };
+
+  const handleToggleIngredient = (halfIndex: number, ingredientId: string) => {
+    setHalves((prev) =>
+      prev.map((half, index) =>
+        index === halfIndex
+          ? { ...half, removedIngredientIds: toggleId(half.removedIngredientIds, ingredientId) }
+          : half,
+      ),
+    );
+  };
+
+  const handleToggleOption = (halfIndex: number, optionId: string) => {
+    setHalves((prev) =>
+      prev.map((half, index) =>
+        index === halfIndex ? { ...half, addedOptionIds: toggleId(half.addedOptionIds, optionId) } : half,
+      ),
+    );
+  };
+
+  const item: CartItem | null = useMemo(
+    () => (sizeId && halves.length > 0 ? { sizeId, crustId: crustId ?? '', quantity: 1, halves } : null),
+    [sizeId, crustId, halves],
+  );
+
+  /** Lo que falta o sobra para que el servidor acepte el ítem; `null` si se puede agregar. */
+  const problem = useMemo(() => {
+    if (!item) {
+      return null;
+    }
+    if (isHalves && item.halves.length < 2) {
+      return 'Elegí el sabor de la segunda mitad.';
+    }
+    return findItemProblem(item, products)?.message ?? null;
+  }, [item, isHalves, products]);
+
+  const unitPriceCents = useMemo(() => {
+    if (!item) {
+      return null;
+    }
+    try {
+      return estimateUnitPriceCents(item, products);
+    } catch {
+      // Sin masa para este tamaño no hay precio que mostrar; `problem` lo explica.
+      return null;
+    }
+  }, [item, products]);
+
+  const handleAddToCart = () => {
+    if (!item || problem) {
+      return;
+    }
+    addItem(item, products.map(({ name }) => name).join(' / '));
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      // Se entró directo a esta pantalla (un enlace, o recargar en web).
+      router.replace('/(customer)/catalog');
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -239,21 +263,23 @@ export default function CustomizeScreen() {
           </View>
         ) : null}
 
-        {!isLoading && !error && product && sizeId && crustId ? (
+        {!isLoading && !error && product && sizeId ? (
           <>
+            <Photo uri={product.imageUrl ?? product.imageThumbUrl} size="hero" testID="customize-photo" />
             <AppText variant="display" style={styles.title}>
               {product.name}
             </AppText>
             {product.description ? <AppText variant="body">{product.description}</AppText> : null}
 
-            <SizePicker sizes={product.sizes} selectedId={sizeId} onSelect={handleSelectSize} />
-            <CrustPicker crusts={product.crusts} sizeId={sizeId} selectedId={crustId} onSelect={handleSelectCrust} />
+            <SizePicker sizes={sharedSizes(products)} selectedId={sizeId} onSelect={handleSelectSize} />
+            <CrustPicker crusts={product.crusts} sizeId={sizeId} selectedId={crustId} onSelect={setCrustId} />
             <HalvesToggle allowsHalves={product.allowsHalves} value={isHalves} onChange={handleToggleHalves} />
 
             {isHalves ? (
               <>
+                <AppText variant="label">Se cobra el precio de la mitad más cara, no la suma.</AppText>
                 <HalfSection
-                  label="Mitad 1"
+                  label={`Mitad 1: ${product.name}`}
                   product={product}
                   sizeId={sizeId}
                   half={halves[0]}
@@ -261,15 +287,25 @@ export default function CustomizeScreen() {
                   onToggleOption={(optionId) => handleToggleOption(0, optionId)}
                   testIDPrefix="half-0"
                 />
-                <HalfSection
-                  label="Mitad 2"
-                  product={product}
-                  sizeId={sizeId}
-                  half={halves[1]}
-                  onToggleIngredient={(ingredientId) => handleToggleIngredient(1, ingredientId)}
-                  onToggleOption={(optionId) => handleToggleOption(1, optionId)}
-                  testIDPrefix="half-1"
-                />
+                <View style={styles.flavor}>
+                  <AppText variant="title">{secondProduct ? `Mitad 2: ${secondProduct.name}` : 'Mitad 2'}</AppText>
+                  <AppButton
+                    label={secondProduct ? 'Cambiar sabor' : 'Elegir sabor'}
+                    testID="customize-choose-flavor-button"
+                    onPress={() => setIsPickingFlavor(true)}
+                  />
+                </View>
+                {secondProduct && halves[1] ? (
+                  <HalfSection
+                    label={null}
+                    product={secondProduct}
+                    sizeId={sizeId}
+                    half={halves[1]}
+                    onToggleIngredient={(ingredientId) => handleToggleIngredient(1, ingredientId)}
+                    onToggleOption={(optionId) => handleToggleOption(1, optionId)}
+                    testIDPrefix="half-1"
+                  />
+                ) : null}
               </>
             ) : (
               <HalfSection
@@ -290,15 +326,42 @@ export default function CustomizeScreen() {
         <View style={styles.footer}>
           <View style={styles.priceRow}>
             <AppText variant="label">Precio estimado</AppText>
-            <Price cents={unitPriceCents} testID="customize-estimated-price" />
+            {unitPriceCents === null ? (
+              <AppText variant="body" testID="customize-estimated-price">
+                —
+              </AppText>
+            ) : (
+              <Price cents={unitPriceCents} testID="customize-estimated-price" />
+            )}
           </View>
+          {problem ? (
+            <AppText
+              variant="label"
+              style={styles.problem}
+              accessibilityLiveRegion="polite"
+              testID="customize-problem"
+            >
+              {problem}
+            </AppText>
+          ) : null}
           <AppButton
             label="Agregar al carrito"
             variant="primary"
             testID="customize-add-to-cart-button"
             onPress={handleAddToCart}
+            disabled={problem !== null}
           />
         </View>
+      ) : null}
+
+      {isPickingFlavor && product ? (
+        <FlavorPicker
+          excludedProductId={product.id}
+          pendingProductId={pendingFlavorId}
+          error={flavorError}
+          onSelect={handleSelectFlavor}
+          onClose={closeFlavorPicker}
+        />
       ) : null}
     </SafeAreaView>
   );
@@ -321,10 +384,6 @@ function HalfSection({
   onToggleOption: (optionId: string) => void;
   testIDPrefix: string;
 }) {
-  if (!half) {
-    return null;
-  }
-
   const ingredients = ingredientsForSize(product, sizeId);
 
   return (
@@ -360,6 +419,9 @@ const styles = StyleSheet.create({
     backgroundColor: colors.crema,
   },
   content: {
+    width: '100%',
+    maxWidth: maxContentWidth,
+    alignSelf: 'center',
     padding: spacing.lg,
     gap: spacing.lg,
   },
@@ -376,6 +438,12 @@ const styles = StyleSheet.create({
   },
   halfSection: {
     gap: spacing.md,
+  },
+  flavor: {
+    gap: spacing.sm,
+  },
+  problem: {
+    color: colors.terracota,
   },
   halfLabel: {
     marginTop: spacing.sm,

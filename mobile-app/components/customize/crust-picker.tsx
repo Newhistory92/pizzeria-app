@@ -2,13 +2,14 @@ import { Pressable, StyleSheet, View } from 'react-native';
 
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { crustsForSize, isSelectorDrawn } from '@/lib/catalog/availability';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { ProductCustomizationCrustDto } from '@/types/api';
 
 export type CrustPickerProps = {
   crusts: ProductCustomizationCrustDto[];
   sizeId: string;
-  selectedId: string;
+  selectedId: string | null;
   onSelect: (crustId: string) => void;
 };
 
@@ -19,9 +20,9 @@ export type CrustPickerProps = {
  * para elegir y no se dibuja.
  */
 export function CrustPicker({ crusts, sizeId, selectedId, onSelect }: CrustPickerProps) {
-  const availableCrusts = crusts.filter((crust) => crust.prices.some((price) => price.sizeId === sizeId));
+  const availableCrusts = crustsForSize(crusts, sizeId);
 
-  if (availableCrusts.length <= 1) {
+  if (!isSelectorDrawn(availableCrusts)) {
     return null;
   }
 

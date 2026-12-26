@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { act, fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
-import { router } from 'expo-router';
+import { fireEvent, renderRouter, screen, waitFor } from 'expo-router/testing-library';
 import { http, HttpResponse } from 'msw';
 
 import { API_BASE_URL } from '@/lib/api/client';
+import { resetDismissedSuggestionsForTests } from '@/components/cart/cross-sell-sheet';
 import type { ProductCustomizationDto, PublicCatalogDto } from '@/types/api';
 
 import { server } from './server';
@@ -75,10 +75,18 @@ const CATALOG: PublicCatalogDto = {
       },
     ],
   })),
-  combos: [],
+  combos: [
+    {
+      id: 'combo',
+      name: 'Combo Familiar',
+      priceCents: 980_000,
+      items: [{ productName: 'Muzzarella', sizeName: 'Familiar', crustName: 'Tradicional', quantity: 1 }],
+    },
+  ],
 };
 
 beforeEach(async () => {
+  resetDismissedSuggestionsForTests();
   await AsyncStorage.clear();
   server.use(
     http.get(url('/catalog'), () => HttpResponse.json(CATALOG)),
@@ -141,8 +149,53 @@ describe('recorrido del cliente', () => {
       ]);
     });
 
-    await act(async () => router.push('/(customer)/cart'));
+    await press('cart-bar');
     expect(await screen.findByTestId('cart-item-0')).toBeOnTheScreen();
     expect(screen.getByTestId('cart-item-1')).toBeOnTheScreen();
+  });
+
+  it('agregar una pizza lo confirma y sugiere una bebida; aceptarla la suma de un toque y no encadena otra', async () => {
+    await openApp();
+    await press('home-menu-button');
+    expect(await screen.findByTestId('cart-bar-count')).toHaveTextContent('Vacío');
+
+    await press('catalog-product-pizza');
+    await press('customize-add-to-cart-button');
+
+    expect(await screen.findByTestId('cart-bar-confirmation')).toHaveTextContent('Agregaste Muzzarella al carrito.');
+    expect(screen.getByTestId('cart-bar-count')).toHaveTextContent('1 producto');
+
+    await press('cross-sell-sheet-add');
+    await waitFor(() => expect(screen.getByTestId('cart-bar-count')).toHaveTextContent('2 productos'));
+    expect(screen.getByTestId('cart-bar-confirmation')).toHaveTextContent('Agregaste Coca-Cola 500ml al carrito.');
+    expect(screen.queryByTestId('cross-sell-sheet')).not.toBeOnTheScreen();
+
+    await press('cart-bar');
+    expect(await screen.findByTestId('cart-item-1-description')).toHaveTextContent('Coca-Cola 500ml');
+  });
+
+  it('una "bebida" que en realidad necesita personalización no se sugiere', async () => {
+    server.use(
+      http.get(url('/catalog/products/soda'), () =>
+        HttpResponse.json({ ...SODA, sizes: [...SODA.sizes, { id: 'litro', name: 'Litro', priceCents: 250_000 }] }),
+      ),
+    );
+    await openApp();
+    await press('home-menu-button');
+    await press('catalog-product-pizza');
+    await press('customize-add-to-cart-button');
+
+    await screen.findByTestId('cart-bar-confirmation');
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(screen.queryByTestId('cross-sell-sheet')).not.toBeOnTheScreen();
+  });
+
+  it('un combo se agrega desde su tarjeta y aparece en el carrito', async () => {
+    await openApp();
+    await press('home-menu-button');
+    await press('catalog-combo-combo-add');
+    await press('cart-bar');
+
+    expect(await screen.findByTestId('cart-combo-combo-description')).toHaveTextContent('1x Combo Familiar');
   });
 });

@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, View } from 'react-native';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
 import { optionStates } from '@/lib/catalog/validation';
-import { colors, radii, spacing } from '@/lib/theme/tokens';
+import { colors, disabledTextOnCrema, radii, spacing } from '@/lib/theme/tokens';
 import type { CartHalf } from '@/store/cart';
 import type { ProductCustomizationModifierGroupDto } from '@/types/api';
 
@@ -20,14 +20,14 @@ export type ModifierGroupProps = {
  * `lib/catalog/validation.ts`) para saber qué opciones están deshabilitadas
  * y por qué, por esta mitad y este tamaño.
  *
- * `optionStates` ya filtra las opciones sin precio para este tamaño — si
- * sólo queda una (o ninguna), no hay nada para elegir acá y no se dibuja
- * (misma regla que `SizePicker`/`CrustPicker`).
+ * `optionStates` ya filtra las opciones sin precio para este tamaño. Con una
+ * sola el grupo se dibuja igual: es una casilla, y se elige entre llevarla o
+ * no. Sólo desaparece cuando no queda ninguna.
  */
 export function ModifierGroup({ group, half, sizeId, onToggleOption, testIDPrefix = 'modifier-option' }: ModifierGroupProps) {
   const states = optionStates(group, half, sizeId);
 
-  if (states.length <= 1) {
+  if (states.length === 0) {
     return null;
   }
 
@@ -36,6 +36,9 @@ export function ModifierGroup({ group, half, sizeId, onToggleOption, testIDPrefi
   return (
     <View style={styles.section} testID={`customize-group-${group.id}`}>
       <AppText variant="title">{group.name}</AppText>
+      {group.minSelect > 0 ? (
+        <AppText variant="label">Obligatorio: elegí al menos {group.minSelect}.</AppText>
+      ) : null}
       <View style={styles.list}>
         {states.map((state) => {
           const option = optionsById.get(state.optionId);
@@ -53,18 +56,26 @@ export function ModifierGroup({ group, half, sizeId, onToggleOption, testIDPrefi
               accessibilityState={{ checked: isSelected, disabled: state.disabled }}
               disabled={state.disabled}
               onPress={() => onToggleOption(option.id)}
-              style={[styles.row, state.disabled ? styles.rowDisabled : null]}
+              style={styles.row}
             >
-              <View style={[styles.checkbox, isSelected ? styles.checkboxChecked : null]} />
+              <View 
+                style={[
+                  styles.checkbox,
+                  isSelected ? styles.checkboxChecked : null,
+                  state.disabled ? styles.checkboxDisabled : null,
+                ]}
+              />
               <View style={styles.info}>
-                <AppText variant="body">{option.name}</AppText>
+                <AppText variant="body" style={state.disabled ? styles.textDisabled : undefined}>
+                  {option.name}
+                </AppText>
                 {state.disabled && state.reason ? (
                   <AppText variant="label" style={styles.reasonText} testID={`${testIDPrefix}-${option.id}-reason`}>
                     {state.reason}
                   </AppText>
                 ) : null}
               </View>
-              <Price cents={priceCents} />
+              <Price cents={priceCents} style={state.disabled ? styles.textDisabled : undefined} />
             </Pressable>
           );
         })}
@@ -87,8 +98,8 @@ const styles = StyleSheet.create({
     borderRadius: radii.sm,
     paddingVertical: spacing.xs,
   },
-  rowDisabled: {
-    opacity: 0.5,
+  textDisabled: {
+    color: disabledTextOnCrema,
   },
   info: {
     flex: 1,
@@ -103,6 +114,10 @@ const styles = StyleSheet.create({
   },
   checkboxChecked: {
     backgroundColor: colors.oliva,
+  },
+  checkboxDisabled: {
+    borderStyle: 'dashed',
+    borderColor: disabledTextOnCrema,
   },
   reasonText: {
     color: colors.terracota,
