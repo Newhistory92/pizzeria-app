@@ -274,7 +274,7 @@ describe('CatalogScreen', () => {
     await findByText(PIZZA.name);
     await fireEvent.press(getByTestId(`catalog-product-${PIZZA.id}`));
 
-    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/(customer)/catalog/${PIZZA.id}`));
+    await waitFor(() => expect(mockPush).toHaveBeenCalledWith(`/(customer)/product/${PIZZA.id}/customize`));
     expect(mockAddItem).not.toHaveBeenCalled();
   });
 

@@ -25,8 +25,8 @@ import type { PublicCatalogDto } from '@/types/api';
  *     tamaño, una masa, sin extras ni removibles) → se arma el `CartItem` de
  *     una sola mitad con el único tamaño/masa del producto y se agrega
  *     directo al carrito, sin pasar por ninguna pantalla de detalle.
- *   - `true` (p. ej. una pizza) → navega al detalle (Task 14, todavía no
- *     existe) para que el cliente elija tamaño, masa, extras, etc.
+ *   - `true` (p. ej. una pizza) → navega a `/(customer)/product/{id}/customize`
+ *     (Task 14) para que el cliente elija tamaño, masa, extras, etc.
  */
 export default function CatalogScreen() {
   const router = useRouter();
@@ -85,7 +85,11 @@ export default function CatalogScreen() {
     try {
       const detail = await api.product(productId);
       if (needsCustomization(detail)) {
-        router.push(`/(customer)/catalog/${productId}`);
+        // Fix fuera del alcance nominal de Task 13, necesario para Task 14:
+        // la ruta real del detalle/personalización es
+        // `/(customer)/product/{id}/customize` (Task 14), no
+        // `/(customer)/catalog/{id}` — esa ruta nunca existió.
+        router.push(`/(customer)/product/${productId}/customize`);
         return;
       }
 
