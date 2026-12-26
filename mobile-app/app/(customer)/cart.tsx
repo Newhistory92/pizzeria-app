@@ -154,6 +154,22 @@ export default function CartScreen() {
       })
     : { subtotalCents: 0, deliveryFeeCents, discountCents: 0, discountLabel: null, totalCents: deliveryFeeCents };
 
+  // `Estimate` (Task 9) no distingue el TIPO de promo ganadora — sólo deja
+  // `deliveryFeeCents` ya en 0 y `discountCents`/`discountLabel` del
+  // descuento, para `percent`/`fixed` Y para `free_delivery` por igual. Sin
+  // distinguir el caso acá, una promo de envío gratis mostraría a la vez
+  // "Envío $0" y una fila de "Descuento" por el valor del envío — el
+  // desglose no cerraría a simple vista (Subtotal + Envío − Descuento no da
+  // el Total mostrado, porque el envío ya estaba descontado adentro).
+  //
+  // Se reconstruye comparando contra `deliveryFeeCents` de ARRIBA — el envío
+  // ORIGINAL de la zona, el que se le pasa a `estimateOrder` como input —
+  // porque sólo `free_delivery` hace que el descuento ganador sea
+  // exactamente ese valor Y que el envío post-cómputo quede en 0 a la vez;
+  // un `percent`/`fixed` nunca toca `estimate.deliveryFeeCents`.
+  const isFreeDeliveryDiscount =
+    estimate.discountCents > 0 && estimate.deliveryFeeCents === 0 && estimate.discountCents === deliveryFeeCents;
+
   const comboCounts = new Map<string, number>();
   for (const comboId of cart.comboIds) {
     comboCounts.set(comboId, (comboCounts.get(comboId) ?? 0) + 1);
@@ -241,8 +257,12 @@ export default function CartScreen() {
 
             <View style={styles.breakdown} testID="cart-breakdown">
               <BreakdownRow label="Subtotal" cents={estimate.subtotalCents} testID="cart-subtotal" />
-              <BreakdownRow label="Envío" cents={estimate.deliveryFeeCents} testID="cart-delivery-fee" />
-              {estimate.discountCents > 0 ? (
+              <DeliveryFeeRow
+                cents={estimate.deliveryFeeCents}
+                promoLabel={isFreeDeliveryDiscount ? estimate.discountLabel : null}
+                testID="cart-delivery-fee"
+              />
+              {!isFreeDeliveryDiscount && estimate.discountCents > 0 ? (
                 <BreakdownRow
                   label={estimate.discountLabel ?? 'Descuento'}
                   cents={-estimate.discountCents}
@@ -339,6 +359,34 @@ function CartComboRow({
       </View>
     </View>
   );
+}
+
+/**
+ * Fila de envío. Con una promo de envío gratis vigente (`promoLabel` no
+ * nulo) el envío ya está en 0 por el propio `estimateOrder` (Task 9) — acá
+ * se muestra "Gratis" con el nombre de esa promo al lado, en vez de un
+ * "$0" pelado, y SIN una fila de "Descuento" aparte (ver `isFreeDeliveryDiscount`
+ * más arriba): así el desglose cierra a simple vista, Subtotal + este envío
+ * (0) = Total.
+ */
+function DeliveryFeeRow({
+  cents,
+  promoLabel,
+  testID,
+}: {
+  cents: number;
+  promoLabel: string | null;
+  testID: string;
+}) {
+  if (promoLabel) {
+    return (
+      <View style={styles.breakdownRow}>
+        <AppText variant="body">Envío</AppText>
+        <AppText variant="body" testID={testID}>{`Gratis (${promoLabel})`}</AppText>
+      </View>
+    );
+  }
+  return <BreakdownRow label="Envío" cents={cents} testID={testID} />;
 }
 
 function BreakdownRow({

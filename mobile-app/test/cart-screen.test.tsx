@@ -139,6 +139,15 @@ const PROMO_10_OFF: ActivePromotionDto = {
   maxDiscountAmountCents: null,
 };
 
+const PROMO_FREE_DELIVERY: ActivePromotionDto = {
+  id: 'promo-free-delivery',
+  name: 'Envío gratis de diciembre',
+  discountType: 'free_delivery',
+  discountPercent: null,
+  discountAmountCents: null,
+  maxDiscountAmountCents: null,
+};
+
 function buildCatalog(): PublicCatalogDto {
   return {
     categories: [
@@ -302,6 +311,27 @@ describe('CartScreen', () => {
     expect(getByText(PROMO_10_OFF.name)).toBeOnTheScreen();
     // Total = 925_000 + 50_000 - 92_500 = 882_500.
     expect(getByText(formatPriceARS(882_500))).toBeOnTheScreen();
+  });
+
+  it('con una promo de envío gratis vigente, el envío se muestra "Gratis" con el nombre de la promo y no hay una fila de descuento aparte', async () => {
+    mockPromotions([PROMO_FREE_DELIVERY]);
+    await seedCart(buildCart([pizzaItem()]));
+
+    const { findByTestId, getByTestId, queryByTestId } = await render(<CartScreen />);
+
+    await findByTestId('cart-breakdown');
+
+    // `estimateOrder` (Task 9) ya deja `deliveryFeeCents` en 0 y mete el
+    // descuento ganador adentro — acá no debería aparecer una fila de
+    // "Descuento" aparte (sobraría, el desglose no cerraría a simple vista).
+    expect(queryByTestId('cart-discount')).not.toBeOnTheScreen();
+
+    expect(getByTestId('cart-delivery-fee')).toHaveTextContent(`Gratis (${PROMO_FREE_DELIVERY.name})`);
+
+    // El desglose cierra: Subtotal (925_000) + Envío mostrado (0, "Gratis")
+    // = Total.
+    expect(getByTestId('cart-subtotal')).toHaveTextContent(formatPriceARS(925_000));
+    expect(getByTestId('cart-total')).toHaveTextContent(formatPriceARS(925_000));
   });
 
   it('al entrar con un carrito cuyo catálogo cambió, avisa qué se sacó', async () => {
