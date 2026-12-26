@@ -1,0 +1,205 @@
+import { fireEvent, render } from '@testing-library/react-native';
+import { http, HttpResponse } from 'msw';
+
+import { API_BASE_URL } from '@/lib/api/client';
+import { formatPriceARS } from '@/components/ui/price';
+import type { ActivePromotionDto, PublicZoneDto, StoreStatusResponse } from '@/types/api';
+
+import { server } from './server';
+
+const mockPush = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: mockPush }),
+}));
+
+const mockUseCart = jest.fn();
+jest.mock('@/store/cart', () => ({
+  useCart: () => mockUseCart(),
+}));
+
+// Importado después de los jest.mock de arriba — la pantalla depende de
+// expo-router y store/cart, ambos interceptados.
+// eslint-disable-next-line import/first
+import HomeScreen from '@/app/(customer)/index';
+
+function url(path: string): string {
+  return `${API_BASE_URL}${path}`;
+}
+
+const ZONE_CENTRO: PublicZoneDto = {
+  id: 'zone-centro',
+  name: 'Centro',
+  deliveryFeeCents: 50000,
+  etaMinMinutes: 20,
+  etaMaxMinutes: 35,
+};
+
+const OPEN_STATUS: StoreStatusResponse = {
+  open: true,
+  acceptingOrders: true,
+  minOrderAmountCents: 100000,
+  closesAt: '23:00',
+  opensAt: null,
+};
+
+const CLOSED_BY_SCHEDULE_STATUS: StoreStatusResponse = {
+  open: false,
+  acceptingOrders: true,
+  minOrderAmountCents: 100000,
+  closesAt: null,
+  opensAt: '18:00',
+};
+
+const PAUSED_STATUS: StoreStatusResponse = {
+  open: true,
+  acceptingOrders: false,
+  minOrderAmountCents: 100000,
+  closesAt: '23:00',
+  opensAt: null,
+};
+
+const FREE_DELIVERY_PROMO: ActivePromotionDto = {
+  id: 'promo-envio-gratis',
+  name: 'Envío gratis en pedidos de fin de semana',
+  discountType: 'free_delivery',
+  discountPercent: null,
+  discountAmountCents: null,
+  maxDiscountAmountCents: null,
+};
+
+const PERCENT_PROMO: ActivePromotionDto = {
+  id: 'promo-20-off',
+  name: '20% off en combos',
+  discountType: 'percent',
+  discountPercent: 20,
+  discountAmountCents: null,
+  maxDiscountAmountCents: 200000,
+};
+
+function mockStoreStatus(status: StoreStatusResponse = OPEN_STATUS) {
+  server.use(http.get(url('/store/status'), () => HttpResponse.json(status)));
+}
+
+function mockPromotions(promotions: ActivePromotionDto[] = []) {
+  server.use(http.get(url('/promotions/active'), () => HttpResponse.json(promotions)));
+}
+
+function mockZonesList(zones: PublicZoneDto[] = [ZONE_CENTRO]) {
+  server.use(http.get(url('/zones'), () => HttpResponse.json(zones)));
+}
+
+function mockCart(zoneId: string | null) {
+  mockUseCart.mockReturnValue({
+    cart: { items: [], comboIds: [], zoneId },
+    isHydrated: true,
+  });
+}
+
+beforeEach(() => {
+  mockPush.mockClear();
+  mockUseCart.mockReset();
+  mockCart(null);
+  mockPromotions([]);
+  mockZonesList();
+});
+
+describe('HomeScreen', () => {
+  it('abierto: dice "Abierto hasta las HH:MM" con closesAt', async () => {
+    mockStoreStatus(OPEN_STATUS);
+
+    const { findByText } = await render(<HomeScreen />);
+
+    await findByText(/abierto hasta las 23:00/i);
+  });
+
+  it('cerrado por horario: dice que está cerrado y desde cuándo abre, con opensAt', async () => {
+    mockStoreStatus(CLOSED_BY_SCHEDULE_STATUS);
+
+    const { findByText, queryByText } = await render(<HomeScreen />);
+
+    await findByText(/18:00/);
+    expect(queryByText(/abierto hasta las/i)).not.toBeOnTheScreen();
+  });
+
+  it('pausado (acceptingOrders: false): mensaje distinto al de cerrado por horario', async () => {
+    mockStoreStatus(PAUSED_STATUS);
+
+    const { findByText, queryByText, getByTestId } = await render(<HomeScreen />);
+
+    // Sigue diciendo que está abierto por horario (closesAt) — el pausado es
+    // un estado aparte.
+    await findByText(/abierto hasta las 23:00/i);
+
+    const pausedMessage = getByTestId('home-store-status-paused');
+    expect(pausedMessage).toBeOnTheScreen();
+    // El mensaje de pausado no debe ser el mismo texto que el de "cerrado
+    // por horario" (no hay ningún opensAt en este caso, así que tampoco
+    // podría confundirse con ese texto).
+    expect(queryByText(/abre a las/i)).not.toBeOnTheScreen();
+  });
+
+  it('con zona elegida: muestra nombre, costo de envío y rango de ETA', async () => {
+    mockStoreStatus(OPEN_STATUS);
+    mockZonesList([ZONE_CENTRO]);
+    mockCart('zone-centro');
+
+    const { findByText } = await render(<HomeScreen />);
+
+    await findByText('Centro');
+    await findByText(formatPriceARS(ZONE_CENTRO.deliveryFeeCents));
+    await findByText(/20.{1,3}35 min/);
+  });
+
+  it('con una promo de envío gratis vigente dice "Envío gratis", no el costo de la zona', async () => {
+    mockStoreStatus(OPEN_STATUS);
+    mockZonesList([ZONE_CENTRO]);
+    mockCart('zone-centro');
+    mockPromotions([FREE_DELIVERY_PROMO]);
+
+    const { findByText, getByTestId, queryByText } = await render(<HomeScreen />);
+
+    await findByText('Centro');
+    expect(getByTestId('home-zone-fee')).toHaveTextContent('Envío gratis');
+    expect(queryByText(formatPriceARS(ZONE_CENTRO.deliveryFeeCents))).not.toBeOnTheScreen();
+  });
+
+  it('sin zona elegida: invita a elegirla, y el menú sigue accesible', async () => {
+    mockStoreStatus(OPEN_STATUS);
+    mockCart(null);
+
+    const { getByTestId } = await render(<HomeScreen />);
+
+    expect(getByTestId('home-zone-invite')).toBeOnTheScreen();
+    expect(getByTestId('home-choose-zone-button')).toBeOnTheScreen();
+
+    const menuButton = getByTestId('home-menu-button');
+    expect(menuButton).toBeOnTheScreen();
+    expect(menuButton.props.accessibilityState?.disabled).not.toBe(true);
+  });
+
+  it('las promociones vigentes se muestran como líneas de aviso con su nombre, sin foto', async () => {
+    mockStoreStatus(OPEN_STATUS);
+    mockPromotions([PERCENT_PROMO]);
+
+    const { findByText, queryByRole } = await render(<HomeScreen />);
+
+    await findByText(PERCENT_PROMO.name);
+    // `ActivePromotionDto` no tiene campo de imagen — no debería haber
+    // ninguna imagen en pantalla relacionada a la promo.
+    expect(queryByRole('image')).toBeNull();
+  });
+
+  it('con el local cerrado, el acceso al menú sigue disponible', async () => {
+    mockStoreStatus(CLOSED_BY_SCHEDULE_STATUS);
+
+    const { findByText, getByTestId } = await render(<HomeScreen />);
+
+    await findByText(/18:00/);
+
+    const menuButton = getByTestId('home-menu-button');
+    expect(menuButton.props.accessibilityState?.disabled).not.toBe(true);
+
+    await fireEvent.press(menuButton);
+    expect(mockPush).toHaveBeenCalled();
+  });
+});
