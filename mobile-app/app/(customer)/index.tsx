@@ -23,9 +23,9 @@ import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
  * dar a la vez (abierto por horario pero pausado) — así que se muestran como
  * dos avisos separados, nunca combinados en un solo mensaje.
  *
- * El acceso al menú (Task 13, todavía no existe) queda siempre habilitado,
- * incluso con el local cerrado o pausado: el dueño decide si acepta el
- * pedido recién al finalizar la compra, no acá.
+ * El acceso al catálogo (Task 13) queda siempre habilitado, incluso con el
+ * local cerrado o pausado: el dueño decide si acepta el pedido recién al
+ * finalizar la compra, no acá.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -44,7 +44,7 @@ export default function HomeScreen() {
   // carrito.
   const hasFreeDeliveryPromo = promotions.some((promo) => promo.discountType === 'free_delivery');
 
-  const goToMenu = () => router.push('/(customer)/menu');
+  const goToMenu = () => router.push('/(customer)/catalog');
   const goToZone = () => router.push('/(customer)/zone');
 
   return (
