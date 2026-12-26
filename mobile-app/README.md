@@ -37,9 +37,11 @@ apuntando a tu compu — nunca va a poder cargarla.
 PUBLIC_BASE_URL=http://TU_IP:4000
 ```
 
-Si ya habías subido fotos con `PUBLIC_BASE_URL` en `localhost`, hace falta
-volver a subirlas (o re-correr el seed de desarrollo) después de corregir la
-variable para que las URLs guardadas queden con la IP correcta.
+Si ya habías subido fotos con `PUBLIC_BASE_URL` en `localhost`, hay que volver
+a subirlas desde el dashboard después de corregir la variable: es lo único que
+reescribe la URL guardada. Correr de nuevo la semilla de desarrollo
+(`npm run seed:dev`) no las arregla, porque no carga ni modifica fotos. Los
+productos recién sembrados no tienen ninguna y muestran el placeholder de marca.
 
 Reiniciá el backend (`npm run start:dev`) después de cambiar `.env`.
 
@@ -74,8 +76,8 @@ etc.), probá el modo túnel: `npx expo start --tunnel`.
 - [ ] Backend y teléfono en la misma red Wi-Fi (o túnel activo).
 - [ ] `backend/.env` → `PUBLIC_BASE_URL=http://TU_IP:PUERTO`, backend
       reiniciado después del cambio.
-- [ ] Fotos subidas (o seed corrida) **después** de fijar `PUBLIC_BASE_URL` a
-      la IP de red, no a `localhost`.
+- [ ] Fotos de producto, si hay, subidas desde el dashboard **después** de
+      fijar `PUBLIC_BASE_URL` a la IP de red, no a `localhost`.
 - [ ] Dev server de Expo levantado con `EXPO_PUBLIC_API_BASE_URL=http://TU_IP:PUERTO`.
 - [ ] Postgres (con PostGIS) corriendo y accesible desde el backend.
 
@@ -93,5 +95,5 @@ etc.), probá el modo túnel: `npx expo start --tunnel`.
 `docs/screenshots/` tiene una captura de cada una de las cinco pantallas de
 esta rebanada (inicio, selección de zona, catálogo, personalización, carrito),
 tomadas sobre el render web de Expo (`react-native-web`) con el backend real y
-la semilla de desarrollo cargada — ver el reporte de la Task 17 para el porqué
-de esa elección en vez de un simulador nativo.
+la semilla de desarrollo cargada — el porqué de esa elección en vez de un
+simulador nativo está en §9.1 del design doc.
