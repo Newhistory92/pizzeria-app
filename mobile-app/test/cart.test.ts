@@ -338,6 +338,43 @@ describe('reconcileCart', () => {
     expect(removed).toEqual([{ label: OPTION_EXTRA_MUZZA, reason: 'extra' }]);
   });
 
+  it('saca el ítem cuyo extra sigue existiendo pero ya no tiene precio para ese tamaño', () => {
+    const products = buildProducts();
+    // La opción sigue en modifierGroups (no se borró del todo), pero el catálogo
+    // cambió y ya no tiene precio para SIZE_INDIVIDUAL — mismo caso que
+    // `getHalfAddedOptionsTotalCents` (Task 8) tiraría al recalcular el precio.
+    products[0] = {
+      ...products[0],
+      modifierGroups: [
+        {
+          id: 'group-extras',
+          name: 'Extras',
+          minSelect: 0,
+          maxSelect: 3,
+          options: [
+            {
+              id: OPTION_EXTRA_MUZZA,
+              name: 'Muzzarella extra',
+              prices: [{ sizeId: SIZE_FAMILIAR, sizeName: 'Familiar', priceCents: 120_000 }],
+              rules: [],
+            },
+          ],
+        },
+      ],
+    };
+    const catalog = buildCatalog(products);
+    const cart: Cart = {
+      items: [{ ...buildWholeItem(), halves: [{ productId: PRODUCT_MUZZARELLA, removedIngredientIds: [], addedOptionIds: [OPTION_EXTRA_MUZZA] }] }],
+      comboIds: [],
+      zoneId: null,
+    };
+
+    const { cart: result, removed } = reconcileCart(cart, catalog, products);
+
+    expect(result.items).toEqual([]);
+    expect(removed).toEqual([{ label: OPTION_EXTRA_MUZZA, reason: 'extra' }]);
+  });
+
   it('saca un combo que ya no está activo en el catálogo y lo reporta', () => {
     const products = buildProducts();
     const catalog = buildCatalog(products);

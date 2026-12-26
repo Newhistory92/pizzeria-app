@@ -57,8 +57,20 @@ function findProductById(
   return products.find((product) => product.id === productId);
 }
 
-function hasOption(product: ProductCustomizationDto, optionId: string): boolean {
-  return product.modifierGroups.some((group) => group.options.some((option) => option.id === optionId));
+/**
+ * Igual que `hasCrustPriceForSize`: no alcanza con que la opción exista — si
+ * el catálogo cambió y ya no tiene precio para el tamaño elegido en este
+ * ítem, `getHalfAddedOptionsTotalCents` (Task 8) también tiraría al
+ * recalcular el precio, así que cuenta como inválida acá también.
+ */
+function hasOptionWithPriceForSize(product: ProductCustomizationDto, optionId: string, sizeId: string): boolean {
+  for (const group of product.modifierGroups) {
+    const option = group.options.find((o) => o.id === optionId);
+    if (option) {
+      return option.prices.some((price) => price.sizeId === sizeId);
+    }
+  }
+  return false;
 }
 
 function hasCrustPriceForSize(product: ProductCustomizationDto, crustId: string, sizeId: string): boolean {
@@ -78,7 +90,7 @@ function hasCrustPriceForSize(product: ProductCustomizationDto, crustId: string,
  *   igual que `getCrustExtraCents`, que recorre las mitades y se queda con
  *   la primera que tiene precio.
  * - extra: cada opción agregada de cada mitad necesita existir en el
- *   producto de esa mitad.
+ *   producto de esa mitad, con precio para el tamaño del ítem.
  *
  * No valida `removedIngredientIds`: quitar un ingrediente que ya no existe
  * no tiene ningún efecto (ni de precio ni de otro tipo) — simplemente no hay
@@ -111,7 +123,7 @@ function findInvalidReason(item: CartItem, products: ProductCustomizationDto[]):
     const half = item.halves[i];
     const product = halfProducts[i];
     for (const optionId of half.addedOptionIds ?? []) {
-      if (!hasOption(product, optionId)) {
+      if (!hasOptionWithPriceForSize(product, optionId, item.sizeId)) {
         return { label: optionId, reason: 'extra' };
       }
     }
