@@ -94,7 +94,10 @@ function getHalfAddedOptionsTotalCents(
 ): number {
   const product = findProduct(catalog, half.productId);
   let total = 0;
-  for (const optionId of half.addedOptionIds) {
+  // Igual que `pricing.service.ts` (`half.addedOptionIds ?? []`): el tipo
+  // exige el array, pero no confiamos en que todo caller lo garantice en
+  // runtime (p. ej. datos deserializados del carrito persistido).
+  for (const optionId of half.addedOptionIds ?? []) {
     const option = findOption(product, optionId);
     if (!option) {
       throw new Error(`Opción no encontrada en el producto ${half.productId}: ${optionId}`);
@@ -109,8 +112,10 @@ function getHalfAddedOptionsTotalCents(
 }
 
 export function estimateUnitPriceCents(item: EstimateItem, catalog: ProductCustomizationDto[]): number {
-  if (item.halves.length === 0) {
-    throw new Error('El ítem debe tener al menos una mitad');
+  // Igual que `HALF_LABELS` en pricing.service.ts: un ítem tiene una mitad
+  // (pizza entera) o dos (mitad y mitad) — nunca cero ni tres o más.
+  if (item.halves.length !== 1 && item.halves.length !== 2) {
+    throw new Error('Cada ítem del pedido debe tener una o dos mitades');
   }
 
   const maxBasePriceCents = Math.max(

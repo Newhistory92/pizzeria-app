@@ -214,6 +214,53 @@ describe('estimateUnitPriceCents', () => {
   });
 });
 
+describe('estimateUnitPriceCents — casos defensivos (robustez frente al backend)', () => {
+  const catalog = buildCatalog();
+
+  it('addedOptionIds undefined en runtime se trata como lista vacía, igual que el backend', () => {
+    const withEmptyArray: EstimateItem = {
+      sizeId: SIZE_INDIVIDUAL,
+      crustId: CRUST_TRADICIONAL,
+      quantity: 1,
+      halves: [{ productId: 'product-muzzarella', removedIngredientIds: [], addedOptionIds: [] }],
+    };
+    // El tipo exige el array, pero simulamos datos deserializados (p. ej. de
+    // un carrito persistido) donde el campo puede faltar en runtime.
+    const withUndefined: EstimateItem = {
+      sizeId: SIZE_INDIVIDUAL,
+      crustId: CRUST_TRADICIONAL,
+      quantity: 1,
+      halves: [
+        {
+          productId: 'product-muzzarella',
+          removedIngredientIds: [],
+          addedOptionIds: undefined as unknown as string[],
+        },
+      ],
+    };
+
+    expect(() => estimateUnitPriceCents(withUndefined, catalog)).not.toThrow();
+    expect(estimateUnitPriceCents(withUndefined, catalog)).toBe(estimateUnitPriceCents(withEmptyArray, catalog));
+  });
+
+  it('rechaza un ítem con 3 o más mitades en vez de calcular un precio silencioso', () => {
+    const item: EstimateItem = {
+      sizeId: SIZE_INDIVIDUAL,
+      crustId: CRUST_TRADICIONAL,
+      quantity: 1,
+      halves: [
+        { productId: 'product-muzzarella', removedIngredientIds: [], addedOptionIds: [] },
+        { productId: 'product-napolitana', removedIngredientIds: [], addedOptionIds: [] },
+        { productId: 'product-muzzarella', removedIngredientIds: [], addedOptionIds: [] },
+      ],
+    };
+
+    expect(() => estimateUnitPriceCents(item, catalog)).toThrow(
+      'Cada ítem del pedido debe tener una o dos mitades',
+    );
+  });
+});
+
 describe('estimateLineTotalCents', () => {
   const catalog = buildCatalog();
 
