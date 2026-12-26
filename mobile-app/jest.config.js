@@ -4,13 +4,18 @@ const jestExpoPreset = require('jest-expo/jest-preset.js');
 module.exports = {
   preset: 'jest-expo',
   setupFilesAfterEnv: ['<rootDir>/test/setup.ts'],
-  collectCoverageFrom: ['app/**/*.{ts,tsx}', 'components/**/*.{ts,tsx}', 'lib/**/*.{ts,tsx}'],
+  collectCoverageFrom: ['app/**/*.{ts,tsx}', 'components/**/*.{ts,tsx}', 'lib/**/*.{ts,tsx}', 'store/**/*.{ts,tsx}'],
   // Keep the preset's own @/ alias + RN internals mapping, and stub out the web-only
   // CSS import (bundlers handle it; Jest has no CSS loader).
   moduleNameMapper: {
     // Must come before the preset's "@/*" alias below, or that rule matches first
     // and resolves straight to the real .css file instead of this stub.
     '\\.css$': '<rootDir>/test/mocks/style-mock.js',
+    // AsyncStorage's native module isn't available under Jest (store/cart.ts
+    // persistence) — redirect to the package's own jest mock instead of asking
+    // every test file to jest.mock() it individually.
+    '^@react-native-async-storage/async-storage$':
+      '<rootDir>/node_modules/@react-native-async-storage/async-storage/jest/async-storage-mock.js',
     ...jestExpoPreset.moduleNameMapper,
   },
   // jest-expo's default transform only matches .js/.jsx/.ts/.tsx, so ESM-only packages
