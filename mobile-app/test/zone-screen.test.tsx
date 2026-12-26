@@ -13,12 +13,12 @@ jest.mock('expo-router', () => ({
 }));
 
 const mockSetZoneId = jest.fn();
+// `mockUseCart` queda configurable por test (default: hidratado, sin zona
+// guardada) — necesario para simular la hidratación asíncrona real de
+// `useCart()` (ver el test de "preselecciona la zona ya guardada…" abajo).
+const mockUseCart = jest.fn();
 jest.mock('@/store/cart', () => ({
-  useCart: () => ({
-    cart: { items: [], comboIds: [], zoneId: null },
-    isHydrated: true,
-    setZoneId: mockSetZoneId,
-  }),
+  useCart: () => mockUseCart(),
 }));
 
 const mockRequestForegroundPermissionsAsync = jest.fn();
@@ -62,6 +62,11 @@ beforeEach(() => {
   mockSetZoneId.mockClear();
   mockRequestForegroundPermissionsAsync.mockReset();
   mockGetCurrentPositionAsync.mockReset();
+  mockUseCart.mockReset().mockReturnValue({
+    cart: { items: [], comboIds: [], zoneId: null },
+    isHydrated: true,
+    setZoneId: mockSetZoneId,
+  });
 });
 
 describe('ZoneScreen', () => {
@@ -76,6 +81,36 @@ describe('ZoneScreen', () => {
     });
     expect(getByText(formatPriceARS(ZONE_CENTRO.deliveryFeeCents))).toBeOnTheScreen();
     expect(getByText(formatPriceARS(ZONE_NORTE.deliveryFeeCents))).toBeOnTheScreen();
+  });
+
+  it('preselecciona la zona ya guardada en el carrito en cuanto termina de hidratar, sin que el usuario toque nada', async () => {
+    mockZonesList();
+    // Arranca sin hidratar, como `useCart()` real al montar: carrito vacío
+    // y `isHydrated: false` — todavía no se sabe si había una zona guardada.
+    mockUseCart.mockReturnValue({
+      cart: { items: [], comboIds: [], zoneId: null },
+      isHydrated: false,
+      setZoneId: mockSetZoneId,
+    });
+
+    const { getByText, getByTestId, rerender } = await render(<ZoneScreen />);
+    await waitFor(() => expect(getByText('Centro')).toBeOnTheScreen());
+
+    // Termina de hidratar: resulta que en una sesión anterior ya se había
+    // elegido "Norte".
+    mockUseCart.mockReturnValue({
+      cart: { items: [], comboIds: [], zoneId: 'zone-norte' },
+      isHydrated: true,
+      setZoneId: mockSetZoneId,
+    });
+    await rerender(<ZoneScreen />);
+
+    // Sin tocar ninguna fila a mano, confirmar ya debe mandar la zona
+    // preseleccionada por la hidratación.
+    await fireEvent.press(getByTestId('zone-confirm-button'));
+
+    expect(mockSetZoneId).toHaveBeenCalledWith('zone-norte');
+    expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
   it('elegir una zona a mano la guarda en el carrito y vuelve atrás', async () => {

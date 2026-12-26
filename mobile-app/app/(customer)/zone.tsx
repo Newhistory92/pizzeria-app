@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
@@ -19,10 +19,24 @@ import type { PublicZoneDto } from '@/types/api';
  */
 export default function ZoneScreen() {
   const router = useRouter();
-  const { cart, setZoneId } = useCart();
+  const { cart, isHydrated, setZoneId } = useCart();
   const { zones, isLoading, error, reload, isLocating, locateZone } = useZones();
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(cart.zoneId);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
+
+  // `useCart()` hidrata el carrito persistido de forma asíncrona (arranca en
+  // `emptyCart()` con `zoneId: null` e `isHydrated: false`) — el valor que
+  // tomó el `useState` de arriba en el primer render puede haber quedado
+  // "viejo". En cuanto termina de hidratar, sincronizamos una única vez con
+  // lo que haya en el carrito, sin pisar una selección que el usuario ya
+  // haya hecho a mano en esta misma pantalla.
+  const hasSyncedFromCart = useRef(false);
+  useEffect(() => {
+    if (isHydrated && !hasSyncedFromCart.current) {
+      hasSyncedFromCart.current = true;
+      setSelectedZoneId(cart.zoneId);
+    }
+  }, [isHydrated, cart.zoneId]);
 
   const handleUseLocation = async () => {
     setLocationMessage(null);
