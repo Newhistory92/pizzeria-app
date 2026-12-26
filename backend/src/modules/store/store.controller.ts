@@ -8,6 +8,10 @@ export interface StoreStatusResponse {
   open: boolean;
   acceptingOrders: boolean;
   minOrderAmountCents: number;
+  /** `'HH:MM'` local de cierre de la franja vigente; `null` si está cerrado. */
+  closesAt: string | null;
+  /** `'HH:MM'` local de la próxima apertura; `null` si está abierto. */
+  opensAt: string | null;
 }
 
 /**
@@ -30,15 +34,17 @@ export class StoreController {
 
   @Get('status')
   async status(): Promise<StoreStatusResponse> {
-    const [open, settings] = await Promise.all([
-      this.storeHours.isOpenAt(new Date()),
+    const [windowStatus, settings] = await Promise.all([
+      this.storeHours.resolveStatusAt(new Date()),
       this.storeSettingsRepo.findOneBy({ id: STORE_SETTINGS_ID }),
     ]);
 
     return {
-      open,
+      open: windowStatus.open,
       acceptingOrders: settings?.acceptingOrders ?? false,
       minOrderAmountCents: settings?.minOrderAmountCents ?? 0,
+      closesAt: windowStatus.closesAt,
+      opensAt: windowStatus.opensAt,
     };
   }
 }
