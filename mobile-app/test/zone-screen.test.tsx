@@ -113,6 +113,40 @@ describe('ZoneScreen', () => {
     expect(mockBack).toHaveBeenCalledTimes(1);
   });
 
+  it('una selección manual hecha antes de terminar de hidratar no se pisa con la zona guardada en el storage', async () => {
+    mockZonesList();
+    // Igual que arriba: arranca sin hidratar.
+    mockUseCart.mockReturnValue({
+      cart: { items: [], comboIds: [], zoneId: null },
+      isHydrated: false,
+      setZoneId: mockSetZoneId,
+    });
+
+    const { getByText, getByTestId, rerender } = await render(<ZoneScreen />);
+    await waitFor(() => expect(getByText('Centro')).toBeOnTheScreen());
+
+    // El usuario elige "Centro" a mano ANTES de que termine de hidratar —
+    // hay una ventana real ahí porque la hidratación es asíncrona.
+    await fireEvent.press(getByTestId('zone-option-zone-centro'));
+
+    // Recién ahora termina de hidratar, y resulta que el storage traía
+    // guardada una zona distinta ("Norte") de una sesión anterior.
+    mockUseCart.mockReturnValue({
+      cart: { items: [], comboIds: [], zoneId: 'zone-norte' },
+      isHydrated: true,
+      setZoneId: mockSetZoneId,
+    });
+    await rerender(<ZoneScreen />);
+
+    // La elección manual del usuario debe ganar — no la pisa el valor que
+    // vino del storage.
+    await fireEvent.press(getByTestId('zone-confirm-button'));
+
+    expect(mockSetZoneId).toHaveBeenCalledWith('zone-centro');
+    expect(mockSetZoneId).not.toHaveBeenCalledWith('zone-norte');
+    expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
   it('elegir una zona a mano la guarda en el carrito y vuelve atrás', async () => {
     mockZonesList();
 

@@ -38,13 +38,26 @@ export default function ZoneScreen() {
     }
   }, [isHydrated, cart.zoneId]);
 
+  /**
+   * Cualquier selección hecha por el usuario (a mano o por ubicación) —
+   * pase antes o después de que termine la hidratación — "consume" la
+   * sincronización pendiente de arriba, así el efecto nunca la pisa con
+   * el `zoneId` que venía del storage. Sin esto hay una ventana real: si
+   * el usuario toca una zona mientras `isHydrated` todavía es `false`, el
+   * efecto corre poco después y reemplaza su elección.
+   */
+  const selectZone = (zoneId: string) => {
+    hasSyncedFromCart.current = true;
+    setSelectedZoneId(zoneId);
+  };
+
   const handleUseLocation = async () => {
     setLocationMessage(null);
     const result = await locateZone();
 
     switch (result.status) {
       case 'resolved':
-        setSelectedZoneId(result.zone.zoneId);
+        selectZone(result.zone.zoneId);
         break;
       case 'denied':
         setLocationMessage('No se pudo acceder a tu ubicación. Elegí tu zona de la lista.');
@@ -115,7 +128,7 @@ export default function ZoneScreen() {
                 key={zone.id}
                 zone={zone}
                 selected={zone.id === selectedZoneId}
-                onPress={() => setSelectedZoneId(zone.id)}
+                onPress={() => selectZone(zone.id)}
               />
             ))}
           </View>
