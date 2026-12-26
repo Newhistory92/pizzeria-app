@@ -11,9 +11,10 @@ export type PriceProps = {
 };
 
 /**
- * Precio formateado es-AR: punto de miles, sin decimales (los precios de la
- * carta son siempre pesos enteros) y cifras tabulares para que los montos
- * alineen en listas. `$0` se muestra explícito, nunca vacío.
+ * Precio formateado es-AR: punto de miles, coma decimal si hay centavos (si
+ * no, sin decimales — la mayoría de los precios de la carta son pesos
+ * enteros) y cifras tabulares para que los montos alineen en listas. `$0` se
+ * muestra explícito, nunca vacío.
  */
 export function Price({ cents, style, testID }: PriceProps) {
   return (
@@ -24,16 +25,25 @@ export function Price({ cents, style, testID }: PriceProps) {
 }
 
 /**
- * Formatea centavos como pesos es-AR (`$12.000`) sin depender de `Intl`: el
- * soporte de `Intl` con locale `es-AR` no está garantizado en todos los
- * motores de Hermes, y el formateo que necesitamos (separador de miles con
- * punto, sin decimales) es simple de hacer a mano sin ese riesgo.
+ * Formatea centavos como pesos es-AR (`$12.000`, o `$12.000,50` si hay
+ * centavos) sin depender de `Intl`: el soporte de `Intl` con locale `es-AR`
+ * no está garantizado en todos los motores de Hermes, y el formateo que
+ * necesitamos (punto de miles, coma decimal) es simple de hacer a mano sin
+ * ese riesgo.
  */
 export function formatPriceARS(cents: number): string {
-  const pesos = Math.round(cents / 100);
-  const sign = pesos < 0 ? '-' : '';
-  const digits = Math.abs(pesos).toString();
-  const withThousands = digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+  const sign = cents < 0 ? '-' : '';
+  const absCents = Math.round(Math.abs(cents));
+  const pesos = Math.floor(absCents / 100);
+  const centavos = absCents % 100;
 
-  return `${sign}$${withThousands}`;
+  const integerPart = pesos.toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+
+  if (centavos === 0) {
+    return `${sign}$${integerPart}`;
+  }
+
+  const decimalPart = centavos.toString().padStart(2, '0');
+
+  return `${sign}$${integerPart},${decimalPart}`;
 }

@@ -6,7 +6,14 @@
 import { useEffect, useState } from 'react';
 import { AccessibilityInfo } from 'react-native';
 
-/** Config de `Animated.spring` para el feedback de presión (botones, cards). */
+/**
+ * Config de `Animated.spring` para la entrada del feedback de presión (botones,
+ * cards) — damping/mass/stiffness elegidos para asentar en ~`durations.enter`
+ * ms (ver abajo). `Animated.spring` no tiene un parámetro de duración exacta,
+ * así que la salida (que sí necesita ser más corta de forma garantizada, no
+ * aproximada) se anima con `Animated.timing` usando `durations.exit` — ver
+ * `components/ui/button.tsx`.
+ */
 export const pressSpring = {
   damping: 15,
   mass: 0.5,
@@ -20,7 +27,12 @@ export const pressScale = {
   rest: 1,
 } as const;
 
-/** Duraciones de entrada/salida en ms. La salida es ~68% de la entrada (60–70%). */
+/**
+ * Duraciones de entrada/salida en ms, dentro de 150–300ms. La salida es 68%
+ * de la entrada (dentro del 60–70% pedido). `enter` es la duración a la que
+ * `pressSpring` asienta aproximadamente; `exit` se usa como duración exacta
+ * de `Animated.timing` al soltar, así el ratio es real y no solo documentado.
+ */
 export const durations = {
   enter: 250,
   exit: 170,

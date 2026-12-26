@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   Animated,
+  Easing,
   Pressable,
   StyleSheet,
   type GestureResponderEvent,
@@ -10,7 +11,7 @@ import {
 } from 'react-native';
 
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
-import { pressScale, pressSpring, useReducedMotion } from '@/lib/theme/motion';
+import { durations, pressScale, pressSpring, useReducedMotion } from '@/lib/theme/motion';
 import { AppText } from './text';
 
 export type AppButtonVariant = 'primary' | 'secondary';
@@ -41,6 +42,7 @@ export function AppButton({
 
   const handlePressIn = (event: GestureResponderEvent) => {
     if (!reducedMotion) {
+      // Entrada: resorte real, asienta en ~durations.enter ms.
       Animated.spring(scale, { toValue: pressScale.pressed, ...pressSpring }).start();
     }
     onPressIn?.(event);
@@ -48,7 +50,16 @@ export function AppButton({
 
   const handlePressOut = (event: GestureResponderEvent) => {
     if (!reducedMotion) {
-      Animated.spring(scale, { toValue: pressScale.rest, ...pressSpring }).start();
+      // Salida: duración exacta (durations.exit = 60–70% de durations.enter).
+      // `Animated.spring` no tiene parámetro de duración, por eso la salida
+      // usa `Animated.timing` — así el ratio de verdad se cumple, no es solo
+      // un número documentado sin efecto.
+      Animated.timing(scale, {
+        toValue: pressScale.rest,
+        duration: durations.exit,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: true,
+      }).start();
     }
     onPressOut?.(event);
   };

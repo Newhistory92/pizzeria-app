@@ -33,6 +33,18 @@ describe('Price', () => {
 
     expect(getByText('$0')).toBeOnTheScreen();
   });
+
+  it('muestra coma decimal cuando hay centavos ($12.000,50)', async () => {
+    const { getByText } = await render(<Price cents={1200050} />);
+
+    expect(getByText('$12.000,50')).toBeOnTheScreen();
+  });
+
+  it('completa con cero a la izquierda ($12.000,05)', async () => {
+    const { getByText } = await render(<Price cents={1200005} />);
+
+    expect(getByText('$12.000,05')).toBeOnTheScreen();
+  });
 });
 
 describe('AppText', () => {
@@ -61,15 +73,17 @@ describe('Reduce Motion', () => {
   it('el botón no anima la escala al presionar con Reduce Motion activado', async () => {
     useReducedMotionMock.mockReturnValue(true);
     const spring = jest.spyOn(Animated, 'spring');
+    const timing = jest.spyOn(Animated, 'timing');
 
     const { getByTestId } = await render(<AppButton label="Pedir" />);
     await fireEvent(getByTestId('app-button'), 'pressIn');
     await fireEvent(getByTestId('app-button'), 'pressOut');
 
     expect(spring).not.toHaveBeenCalled();
+    expect(timing).not.toHaveBeenCalled();
   });
 
-  it('el botón sí anima la escala al presionar sin Reduce Motion', async () => {
+  it('el botón sí anima la entrada (spring) al presionar sin Reduce Motion', async () => {
     useReducedMotionMock.mockReturnValue(false);
     const spring = jest.spyOn(Animated, 'spring');
 
@@ -77,5 +91,19 @@ describe('Reduce Motion', () => {
     await fireEvent(getByTestId('app-button'), 'pressIn');
 
     expect(spring).toHaveBeenCalled();
+  });
+
+  it('la salida usa una duración real más corta que la entrada (60–70%)', async () => {
+    useReducedMotionMock.mockReturnValue(false);
+    const timing = jest.spyOn(Animated, 'timing');
+
+    const { getByTestId } = await render(<AppButton label="Pedir" />);
+    await fireEvent(getByTestId('app-button'), 'pressOut');
+
+    expect(timing).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: motion.durations.exit }));
+
+    const ratio = motion.durations.exit / motion.durations.enter;
+    expect(ratio).toBeGreaterThanOrEqual(0.6);
+    expect(ratio).toBeLessThanOrEqual(0.7);
   });
 });
