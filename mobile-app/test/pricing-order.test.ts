@@ -229,6 +229,54 @@ describe('estimateOrder', () => {
     expect(estimate.totalCents).toBe(1_000_00 - 300_00);
   });
 
+  it('empate de monto entre free_delivery y fixed: gana la de nombre ascendente', () => {
+    // deliveryFeeCents = 400_00 y discountAmountCents = 400_00: montos
+    // EXACTAMENTE iguales, pero de tipos distintos (uno recae en el envío,
+    // el otro en el subtotal) — el caso que de verdad importa, no uno
+    // cosmético. "Envío gratis" < "Fijo 400" alfabéticamente, así que debe
+    // ganar la de envío gratis.
+    const inputEnvioGana: EstimateInput = {
+      items: [buildItem()], // subtotal sin combos: 1_000_00
+      comboIds: [],
+      catalog: buildCatalog(),
+      combos: [],
+      deliveryFeeCents: 400_00,
+      promotions: [
+        buildPromotion({ id: 'promo-fixed', name: 'Fijo 400', discountType: 'fixed', discountAmountCents: 400_00 }),
+        buildPromotion({ id: 'promo-envio', name: 'Envío gratis', discountType: 'free_delivery' }),
+      ],
+    };
+
+    const estimateEnvioGana = estimateOrder(inputEnvioGana);
+
+    expect(estimateEnvioGana.discountLabel).toBe('Envío gratis');
+    expect(estimateEnvioGana.deliveryFeeCents).toBe(0); // el descuento recayó en el envío, no en el subtotal
+    expect(estimateEnvioGana.discountCents).toBe(400_00);
+    expect(estimateEnvioGana.totalCents).toBe(1_000_00);
+
+    // Mismo empate, pero con nombres invertidos: ahora "Fijo 400" es
+    // alfabéticamente anterior a "Zona gratis", así que gana el fixed — y
+    // el descuento recae en el subtotal, no en el envío.
+    const inputFixedGana: EstimateInput = {
+      items: [buildItem()],
+      comboIds: [],
+      catalog: buildCatalog(),
+      combos: [],
+      deliveryFeeCents: 400_00,
+      promotions: [
+        buildPromotion({ id: 'promo-envio', name: 'Zona gratis', discountType: 'free_delivery' }),
+        buildPromotion({ id: 'promo-fixed', name: 'Fijo 400', discountType: 'fixed', discountAmountCents: 400_00 }),
+      ],
+    };
+
+    const estimateFixedGana = estimateOrder(inputFixedGana);
+
+    expect(estimateFixedGana.discountLabel).toBe('Fijo 400');
+    expect(estimateFixedGana.deliveryFeeCents).toBe(400_00); // no ganó el free_delivery: el envío se cobra entero
+    expect(estimateFixedGana.discountCents).toBe(400_00);
+    expect(estimateFixedGana.totalCents).toBe(1_000_00 + 400_00 - 400_00);
+  });
+
   it('carrito con un combo: el subtotal usa priceCents del combo', () => {
     const input: EstimateInput = {
       items: [],

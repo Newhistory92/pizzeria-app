@@ -22,10 +22,15 @@ import { estimateLineTotalCents, type EstimateItem } from '@/lib/pricing/item';
  *     - (percent/fixed) topeado además por nonComboSubtotalCents (nunca
  *       negativo, nunca mayor al subtotal sin combos)
  *
- *   Gana la de monto más alto; empate → no importa para el cliente (el
- *   backend desempata por nombre asc, pero acá sólo hay promociones, nunca
- *   cupón, así que no hay el desempate promo-vs-cupón de la Regla 6).
- *   Un monto 0 nunca gana (se descarta antes de competir).
+ *   Gana la de monto más alto. En caso de empate, el backend desempata por
+ *   `name` ascendente — tanto en `evaluate()` (empate entre promociones)
+ *   como en el `.sort()` de `activePromotions()`, que es el que ordena el
+ *   `ActivePromotionDto[]` que consume esta app — así que este motor repite
+ *   la misma segunda clave explícitamente, en vez de confiar en que
+ *   `input.promotions` siempre llegue pre-ordenado. (Esto no incluye el
+ *   desempate promo-vs-cupón de la Regla 6: este motor no conoce cupones,
+ *   Task 9 no los pide.) Un monto 0 nunca gana (se descarta antes de
+ *   competir).
  */
 export interface EstimateInput {
   items: EstimateItem[];
@@ -96,7 +101,19 @@ export function estimateOrder(input: EstimateInput): Estimate {
       amountCents: computeAmountCents(promotion, nonComboSubtotalCents, input.deliveryFeeCents),
     }))
     .filter((candidate) => candidate.amountCents > 0)
-    .sort((a, b) => b.amountCents - a.amountCents);
+    // Empate de monto → gana la de `name` ascendente, igual que el
+    // `.sort()` de `evaluate()` en discount-evaluator.service.ts. Segunda
+    // clave explícita a propósito: no alcanza con que `input.promotions`
+    // venga pre-ordenado por nombre (como hoy lo entrega el backend) más
+    // la estabilidad de `Array.prototype.sort` — este archivo tiene que
+    // quedar autocontenido y replicar el algoritmo real, no sólo su
+    // resultado bajo un orden de entrada particular.
+    .sort((a, b) => {
+      if (b.amountCents !== a.amountCents) {
+        return b.amountCents - a.amountCents;
+      }
+      return a.promotion.name.localeCompare(b.promotion.name);
+    });
 
   const winner = candidates[0] ?? null;
   const isFreeDelivery = winner?.promotion.discountType === 'free_delivery';
