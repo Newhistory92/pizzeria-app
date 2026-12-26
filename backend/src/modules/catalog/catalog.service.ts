@@ -366,10 +366,13 @@ export interface AdminModifierOptionDto {
  * ningún tamaño con precio activo no se lista, porque ofrecerlo llevaría al
  * cliente a una pantalla donde no puede elegir nada que pueda comprar.
  *
- * `getProductForCustomization` NO filtra `deleted_at`: pedidos históricos y
- * links viejos necesitan poder seguir resolviendo un producto borrado
- * lógicamente por id. Sí filtra los tamaños/opciones inactivos de lo que
- * devuelve, para no ofrecer algo que ya no está a la venta.
+ * `getProductForCustomization` aplica el mismo filtro al producto: uno
+ * borrado o inactivo responde 404, igual que uno que no existe. Es la
+ * pantalla de compra, y `PricingService` rechaza esos productos de todos
+ * modos; devolverlos acá dejaba al carrito de la app ofreciendo algo que el
+ * pedido después no iba a aceptar. También filtra los tamaños inactivos.
+ * Los pedidos históricos no dependen de esta lectura: guardan su propio
+ * snapshot de nombres y precios.
  */
 @Injectable()
 export class CatalogService {
@@ -751,7 +754,7 @@ export class CatalogService {
     const [product] = await this.dataSource.query(
       `select id, name, description, image_url, image_thumb_url, allows_halves
        from products
-       where id = $1`,
+       where id = $1 and active = true and deleted_at is null`,
       [id],
     );
     if (!product) {
@@ -1561,8 +1564,7 @@ export class CatalogService {
 
   /**
    * `DELETE /admin/products/:id` (solo admin): borrado lógico. Nunca borra
-   * la fila — pedidos pasados y `getProductForCustomization` (Task 8)
-   * necesitan seguir resolviendo el producto por id después de esto.
+   * la fila: los pedidos pasados la siguen referenciando.
    * Idempotente: si ya estaba borrado, no es un error.
    */
   async softDeleteProduct(id: string): Promise<void> {

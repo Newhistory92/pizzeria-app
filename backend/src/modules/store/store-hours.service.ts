@@ -141,11 +141,13 @@ export class StoreHoursService {
     // día por día hacia adelante (hasta dar la vuelta completa a la
     // semana, ya resuelta en memoria con `hoursByDay`); el primer día con
     // fila cargada gana, sea cual sea su hora de apertura (como es un día
-    // futuro, cualquier hora todavía no pasó).
+    // futuro, cualquier hora todavía no pasó). Llega hasta 7, no 6: el
+    // offset 7 es hoy mismo la semana que viene, la única próxima apertura
+    // posible si hoy es el único día cargado y ya cerró.
     if (todayRow && nowSeconds < timeToSeconds(todayRow.openTime)) {
       return { open: false, closesAt: null, opensAt: toHHMM(todayRow.openTime) };
     }
-    for (let offset = 1; offset <= 6; offset++) {
+    for (let offset = 1; offset <= 7; offset++) {
       const dow = (todayDow + offset) % 7;
       const row = hoursByDay.get(dow);
       if (row) {

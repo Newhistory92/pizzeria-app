@@ -162,7 +162,7 @@ describe('Catálogo público (e2e)', () => {
   });
 
   // Review Focus 5
-  it('no lista productos borrados lógicamente, pero sigue sirviéndolos por id', async () => {
+  it('no lista productos borrados lógicamente ni los sirve por id', async () => {
     const p = await seedProduct({
       name: 'Vieja',
       deletedAt: new Date(),
@@ -171,17 +171,19 @@ describe('Catálogo público (e2e)', () => {
     const lista = await request(server).get('/catalog');
     expect(JSON.stringify(lista.body)).not.toContain('Vieja');
     const porId = await request(server).get(`/catalog/products/${p.id}`);
-    expect(porId.status).toBe(200);
+    expect(porId.status).toBe(404);
   });
 
-  it('no lista productos inactivos', async () => {
-    await seedProduct({
+  it('no lista productos inactivos ni los sirve por id', async () => {
+    const p = await seedProduct({
       name: 'Pausada',
       active: false,
       sizes: [{ size: 'Grande', basePriceCents: 500000 }],
     });
     const res = await request(server).get('/catalog');
     expect(JSON.stringify(res.body)).not.toContain('Pausada');
+    const porId = await request(server).get(`/catalog/products/${p.id}`);
+    expect(porId.status).toBe(404);
   });
 
   // Review Focus 4

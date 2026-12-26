@@ -152,6 +152,13 @@ describe('GET /store/status expone la hora de cierre/apertura (e2e)', () => {
     );
   });
 
+  it('el único día cargado es hoy y ya cerró: la próxima apertura es la de la semana que viene', async () => {
+    await seedHours({ dayOfWeek: 3, openTime: '19:00', closeTime: '23:00' });
+    expect(await hours.resolveStatusAt(localDate('miércoles 23:30'))).toEqual(
+      { open: false, closesAt: null, opensAt: '19:00' },
+    );
+  });
+
   it('sin ningún horario cargado: cerrado, opensAt null, sin romper', async () => {
     expect(await hours.resolveStatusAt(localDate('lunes 20:00'))).toEqual({
       open: false,
