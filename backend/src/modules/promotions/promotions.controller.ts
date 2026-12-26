@@ -24,12 +24,13 @@ export class PromotionsController {
 }
 
 /**
- * `GET /promotions/active` (Task 8): catálogo público de promociones
- * vigentes AHORA MISMO (día de semana + franja horaria local, resuelto por
- * `DiscountEvaluatorService.activePromotions`, Task 2 — este controller no
- * reimplementa esa lógica, sólo la llama). Autenticado igual que el resto
- * de rutas de catálogo que exigen login, pero sin `@Roles(...)`: cualquier
- * rol autenticado puede verlas, a diferencia de `PromotionsAdminController`
+ * `GET /promotions/active` (Task 2 de la app móvil): catálogo público de
+ * promociones vigentes AHORA MISMO (día de semana + franja horaria local,
+ * resuelto por `DiscountEvaluatorService.activePromotions` — este controller
+ * no reimplementa esa lógica, sólo la llama). Público, sin `@UseGuards(...)`:
+ * la pantalla de vitrina de la app móvil lo necesita antes del login. No
+ * expone nada de usuario — sólo datos de la promoción — a diferencia de
+ * `PromotionsController` (`/loyalty`, arriba) y de `PromotionsAdminController`
  * (admin-only).
  *
  * Segundo `@Controller(...)` en este archivo porque un controller de Nest
@@ -37,7 +38,6 @@ export class PromotionsController {
  * active` no pueden convivir en la misma clase.
  */
 @Controller('promotions')
-@UseGuards(RolesGuard)
 export class ActivePromotionsController {
   constructor(
     private readonly discountEvaluator: DiscountEvaluatorService,
