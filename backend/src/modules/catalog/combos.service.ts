@@ -15,6 +15,8 @@ export interface ExpandedCombos {
   fixedPriceByCombo: number[];
   /** Cuántas líneas de `items` aportó el combo i (para que el caller sepa cómo re-agrupar). */
   lineCountByCombo: number[];
+  /** Nombre del combo i, alineado con `comboIds` — Task 2, para `order_combos.combo_name_snapshot`. */
+  nameByCombo: string[];
 }
 
 interface ComboRow {
@@ -51,7 +53,7 @@ export class CombosService {
   /** Expande combos activos a líneas de pedido. Tira `NotFoundException` si un id no existe o está inactivo. */
   async expandCombos(comboIds: string[]): Promise<ExpandedCombos> {
     if (comboIds.length === 0) {
-      return { items: [], fixedPriceByCombo: [], lineCountByCombo: [] };
+      return { items: [], fixedPriceByCombo: [], lineCountByCombo: [], nameByCombo: [] };
     }
 
     const comboRows: ComboRow[] = await this.dataSource.query(
@@ -89,12 +91,14 @@ export class CombosService {
     const items: ComboLineInput[] = [];
     const fixedPriceByCombo: number[] = [];
     const lineCountByCombo: number[] = [];
+    const nameByCombo: string[] = [];
 
     for (const comboId of comboIds) {
       const combo = comboById.get(comboId)!;
       const comboItems = itemsByCombo.get(comboId) ?? [];
       fixedPriceByCombo.push(Number(combo.price_cents));
       lineCountByCombo.push(comboItems.length);
+      nameByCombo.push(combo.name);
 
       for (const item of comboItems) {
         items.push({
@@ -110,7 +114,7 @@ export class CombosService {
       }
     }
 
-    return { items, fixedPriceByCombo, lineCountByCombo };
+    return { items, fixedPriceByCombo, lineCountByCombo, nameByCombo };
   }
 
   /**

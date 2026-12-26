@@ -11,6 +11,7 @@ import {
 } from './business-day';
 import { ExpenseCategory } from './expense-categories';
 import type { DiscountOrigin } from '../promotions/entities/order-discount.entity';
+import { SALE_STATUSES_SQL } from './sale-statuses';
 
 export interface SalesLine {
   subtotalCents: number;
@@ -62,16 +63,6 @@ export interface FinanceReport extends FinanceReportPeriod {
 
 /** `store_settings` es un singleton (ver entidad de Task 4/`StoreHoursService`): siempre id = 1. */
 const STORE_SETTINGS_ID = 1;
-
-/**
- * Estados cuyo pedido CUENTA como venta (regla 1 del brief): el estado
- * ACTUAL de `orders.status`, nunca el histórico de `order_status_history` —
- * un pedido cancelado después de haber estado `accepted` nunca es una venta,
- * aunque su costo de consumo sí haya quedado escrito (ver `costoLine`).
- * Literal en el SQL (no parametrizado): es un conjunto fijo del enum de la
- * aplicación, no un valor que vaya a venir de afuera.
- */
-const SALE_STATUSES_SQL = `('accepted', 'ready', 'on_the_way', 'delivered')`;
 
 /** Exportado para `resolveBusinessDayWindowUtc` (ver su comentario): el tipo de retorno que otros módulos consumen. */
 export interface WindowBounds {

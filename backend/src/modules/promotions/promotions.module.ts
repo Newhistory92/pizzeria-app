@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { FinanceModule } from '../finance/finance.module';
 import { DiscountEvaluatorService } from './discount-evaluator.service';
 import { LoyaltyService } from './loyalty.service';
+import { MarketingAdminController } from './marketing-admin.controller';
+import { MarketingSummaryService } from './marketing-summary.service';
 import { OrderDiscountsService } from './order-discounts.service';
 import { PromotionsAdminController } from './promotions-admin.controller';
 import {
@@ -33,17 +36,29 @@ import { QuoteTokenService } from './quote-token.service';
  * necesita ningún provider nuevo: como los combos de `CatalogAdminController`,
  * hace SQL crudo propio vía `@InjectDataSource()`, sin capa de servicio
  * intermedia.
+ *
+ * `FinanceModule` (Task 4 del plan de dashboard de marketing) da
+ * `FinanceService.resolveBusinessDayWindowUtc`, que
+ * `MarketingSummaryService.summary` necesita para traducir la ventana de día
+ * comercial a un rango de instantes, igual que `OrdersModule` ya hace con el
+ * mismo import (ver el comentario de `orders.module.ts`). Import de un solo
+ * sentido, sin `forwardRef`: `FinanceModule` nunca importa `PromotionsModule`
+ * de vuelta. Sin controller propio todavía (Task 5 del plan registra el
+ * endpoint); por eso `MarketingSummaryService` no se exporta — nada fuera de
+ * este módulo lo necesita aún.
  */
 @Module({
-  imports: [AuthModule],
+  imports: [AuthModule, FinanceModule],
   controllers: [
     PromotionsController,
     ActivePromotionsController,
     PromotionsAdminController,
+    MarketingAdminController,
   ],
   providers: [
     DiscountEvaluatorService,
     LoyaltyService,
+    MarketingSummaryService,
     OrderDiscountsService,
     QuoteTokenService,
   ],
