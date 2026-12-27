@@ -92,23 +92,39 @@ export class AuthService {
   /**
    * SOLO PARA DESARROLLO (Task 2, script `npm run dev:token`). Emite un JWT
    * de cliente real para `email` — mismo secreto, mismo payload y mismo TTL
-   * que `loginWithGoogle` — sin pasar por Google. Busca o crea el `User`
-   * correspondiente con rol `UserRole.CUSTOMER` SIEMPRE: a diferencia de
-   * `loginWithGoogle`, nunca consulta `StaffWhitelistService`, así que un
-   * email de la lista blanca de personal no sale con rol de personal acá.
-   * Es una herramienta para probar el checkout del cliente sin client ID de
-   * Google, no una puerta de entrada al dashboard — por eso no la expone
+   * que `loginWithGoogle` — sin pasar por Google. A diferencia de
+   * `loginWithGoogle`, nunca consulta `StaffWhitelistService`: el JWT emitido
+   * siempre lleva `role: customer`, así que un email de la lista blanca de
+   * personal nunca sale con rol de personal acá.
+   *
+   * Importante: si `email` ya tiene un `User` en la base, este método NUNCA
+   * le pisa el rol ahí — a diferencia de `findOrCreateUser` (que si
+   * recibiera `UserRole.CUSTOMER` acá degradaría de verdad a un empleado
+   * real con sólo correr el script con su email, typo incluido). El `User`
+   * existente se lee tal cual está y se firma una copia en memoria con el
+   * rol forzado a `customer` sólo para el JWT — `issueAccessToken` únicamente
+   * lee esos campos, nunca los persiste. Sólo si el email no existe todavía
+   * se crea un `User` nuevo con rol `customer` (ahí no hay nada que
+   * degradar). Es una herramienta para probar el checkout del cliente sin
+   * client ID de Google, no una puerta de entrada al dashboard ni una forma
+   * de revocar el acceso de personal por accidente — por eso tampoco expone
    * ninguna ruta HTTP, sólo el script de `src/scripts/dev-token.ts`.
    */
   async issueDevToken(email: string): Promise<string> {
     const normalized = email.toLowerCase();
+    const existing = await this.users.findOne({ where: { email: normalized } });
+
+    if (existing) {
+      return this.issueAccessToken({ ...existing, role: UserRole.CUSTOMER });
+    }
+
     const identity: GoogleIdentity = {
       email: normalized,
       sub: `dev-token:${normalized}`,
       name: normalized,
     };
-    const user = await this.findOrCreateUser(normalized, identity, UserRole.CUSTOMER);
-    return this.issueAccessToken(user);
+    const created = await this.findOrCreateUser(normalized, identity, UserRole.CUSTOMER);
+    return this.issueAccessToken(created);
   }
 
   private async findOrCreateUser(
