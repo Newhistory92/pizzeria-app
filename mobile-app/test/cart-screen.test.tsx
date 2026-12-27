@@ -8,13 +8,27 @@ import { formatPriceARS } from '@/components/ui/price';
 import { describeLine } from '@/lib/cart/describe';
 import { oneTapItem } from '@/lib/catalog/needs-customization';
 import type { Cart, CartItem } from '@/store/cart';
-import type { ActivePromotionDto, ProductCustomizationDto, PublicCatalogDto, PublicZoneDto } from '@/types/api';
+import type {
+  ActivePromotionDto,
+  ProductCustomizationDto,
+  PublicCatalogDto,
+  PublicZoneDto,
+  StoreStatusResponse,
+} from '@/types/api';
 
 import { server } from './server';
 
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
+}));
+
+// Esta pantalla (Task 6) ahora también consume `useSession()` para decidir el
+// destino de la puerta del checkout — ver `cart-checkout-gate.test.tsx`, que
+// cubre esa lógica. Estos tests no ejercitan sesión, así que se mockea fijo
+// sin sesión, mismo patrón que `expo-router` arriba.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({ user: null }),
 }));
 
 // No mockeamos `@/store/cart`: estos tests usan el `useCart()` real (Task
@@ -216,6 +230,21 @@ function mockZones(zones: PublicZoneDto[] = [ZONE_CENTRO]) {
   server.use(http.get(url('/zones'), () => HttpResponse.json(zones)));
 }
 
+// Abierto, tomando pedidos y sin mínimo: estos tests no ejercitan la puerta
+// del checkout (eso lo cubre `cart-checkout-gate.test.tsx`), así que el
+// estado del local se deja neutro, sin bloquear nada.
+const OPEN_NO_MINIMUM: StoreStatusResponse = {
+  open: true,
+  acceptingOrders: true,
+  minOrderAmountCents: 0,
+  closesAt: '23:00',
+  opensAt: null,
+};
+
+function mockStoreStatus(status: StoreStatusResponse = OPEN_NO_MINIMUM) {
+  server.use(http.get(url('/store/status'), () => HttpResponse.json(status)));
+}
+
 beforeEach(async () => {
   mockPush.mockClear();
   await AsyncStorage.clear();
@@ -223,6 +252,7 @@ beforeEach(async () => {
   mockProduct(PIZZA.id, PIZZA);
   mockPromotions();
   mockZones();
+  mockStoreStatus();
 });
 
 describe('describeLine', () => {
