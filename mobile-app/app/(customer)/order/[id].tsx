@@ -5,7 +5,7 @@ import { useLocalSearchParams, useRouter } from 'expo-router';
 import { AppButton } from '@/components/ui/button';
 import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
-import { useOrder } from '@/hooks/use-order';
+import { isPaymentRejected, useOrder } from '@/hooks/use-order';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { OrderStatus } from '@/types/api';
@@ -70,22 +70,29 @@ export default function OrderScreen() {
     );
   }
 
-  const canRestoreCart = CART_RECOVERABLE_STATUSES.includes(order.status);
+  // Fix round 1 (revisión): un pago rechazado de verdad por Mercado Pago deja
+  // `order.status` en `'pending_payment'` hasta que lo mueva el cron de
+  // expiración, hasta 30 minutos después (ver `isPaymentRejected` en el
+  // hook) — así que ese caso también cuenta como "no va a llegar", igual que
+  // los estados terminales de abajo, y no como "sigue pendiente de pago".
+  const paymentRejected = isPaymentRejected(order);
+  const stillAwaitingPayment = order.status === 'pending_payment' && !paymentRejected;
+  const canRestoreCart = CART_RECOVERABLE_STATUSES.includes(order.status) || paymentRejected;
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.content}>
         <AppText variant="display">Pedido #{order.orderNumber}</AppText>
 
-        {order.status === 'pending_payment' ? (
+        {stillAwaitingPayment ? (
           <AppText variant="body" testID="order-status">
             Verificando pago…
           </AppText>
-        ) : (
+        ) : order.status !== 'pending_payment' ? (
           <AppText variant="body" testID="order-status">
             {STATUS_TEXT[order.status] ?? ''}
           </AppText>
-        )}
+        ) : null}
 
         {error ? (
           <AppText variant="label" testID="order-verification-error">
@@ -98,7 +105,7 @@ export default function OrderScreen() {
           Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
         </AppText>
 
-        {order.status === 'pending_payment' ? (
+        {stillAwaitingPayment ? (
           <AppButton
             label="volver a chequear"
             testID="order-recheck"

@@ -29,8 +29,27 @@ export interface UseOrderResult {
   error: string | null;
   /** `true` mientras se sigue reintentando el sync de pago (nunca para un pedido en efectivo). */
   isVerifying: boolean;
-  /** Dispara una verificación manual (la misma llamada que el reintento automático) — para cuando ya se llegó al tope. */
+  /** Dispara una verificación manual: vuelve a pedir el pedido entero (`api.order`) y, si sigue pendiente, lo resincroniza — no sólo el `syncPayment` — para cuando ya se llegó al tope. */
   recheck: () => void;
+}
+
+export const PAYMENT_REJECTED_MESSAGE = 'El pago fue rechazado. Probá con otro método.';
+
+/**
+ * Un pago rechazado de verdad por Mercado Pago (fix round 1, hallazgo de
+ * revisión confirmado contra el backend: `order-state-machine.ts`,
+ * `payments.service.ts`, `order-expiry.service.ts`). `confirmFromProvider`
+ * (lo que llama `syncPayment`) sólo avanza `order.status` cuando el pago
+ * queda `APPROVED` — si Mercado Pago lo rechaza, `status` se queda en
+ * `'pending_payment'` y NO hay transición a `'rejected'` desde ahí; lo único
+ * que lo mueve es el cron de expiración, hasta 30 minutos después. Mientras
+ * tanto, `paymentStatus` (que viene de la fila de `payments`, no del
+ * `status` del pedido) sí refleja el rechazo de inmediato — por eso hay que
+ * mirarlo además de `status` para no dejar al cliente "verificando" (y
+ * reintentando solo) un pago que el servidor ya rechazó.
+ */
+export function isPaymentRejected(order: OrderDto): boolean {
+  return order.status === 'pending_payment' && order.paymentStatus === 'rejected';
 }
 
 /**
@@ -44,7 +63,8 @@ export interface UseOrderResult {
  * jamás llama a `syncPayment` para uno. Sólo Mercado Pago nace en
  * `'pending_payment'`. En cuanto el servidor devuelve cualquier otro status
  * (aprobado y avanzó, o rechazado/vencido), se deja de reintentar: ya dijo lo
- * que pasó.
+ * que pasó. Un pago rechazado también corta el reintento de inmediato, aunque
+ * `status` no haya cambiado todavía (`isPaymentRejected`, ver arriba).
  */
 export function useOrder(id: string): UseOrderResult {
   const [order, setOrder] = useState<OrderDto | null>(null);
@@ -58,6 +78,13 @@ export function useOrder(id: string): UseOrderResult {
     let retryTimeout: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
 
+    if (!id) {
+      // `useLocalSearchParams` puede todavía no haber resuelto `id` en el
+      // primer render — no hay nada que pedir todavía (Minor de la revisión).
+      setIsLoading(false);
+      return;
+    }
+
     const syncPayment = async () => {
       try {
         const result = await api.syncPayment(id);
@@ -69,6 +96,14 @@ export function useOrder(id: string): UseOrderResult {
           // El servidor ya dijo lo que pasó (aprobado y avanzó, rechazado o
           // vencido) — no hay nada más que verificar.
           setError(null);
+          setIsVerifying(false);
+          return;
+        }
+        if (isPaymentRejected(result)) {
+          // Rechazo real de Mercado Pago, aunque `status` siga en
+          // `'pending_payment'` (ver `isPaymentRejected`) — dejar de
+          // reintentar ya, no esperar a que el cron de expiración lo mueva.
+          setError(PAYMENT_REJECTED_MESSAGE);
           setIsVerifying(false);
           return;
         }
@@ -107,8 +142,12 @@ export function useOrder(id: string): UseOrderResult {
         }
         setOrder(result);
         if (result.status === 'pending_payment') {
-          setIsVerifying(true);
-          await syncPayment();
+          if (isPaymentRejected(result)) {
+            setError(PAYMENT_REJECTED_MESSAGE);
+          } else {
+            setIsVerifying(true);
+            await syncPayment();
+          }
         }
       } catch {
         if (!cancelled) {

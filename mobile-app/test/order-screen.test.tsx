@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 
 import { NetworkError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
@@ -150,6 +150,43 @@ describe('OrderScreen — pedido recibido', () => {
 
     expect(await screen.findByText(/no pudimos verificar el pago/i)).toBeOnTheScreen();
     expect(screen.queryByText(/el pago fue rechazado/i)).toBeNull();
+  });
+
+  test('con el pago rechazado de verdad deja de reintentar sin esperar al cron de expiración', async () => {
+    // Fix round 1 (revisión, hallazgo Important confirmado contra el
+    // backend): `confirmFromProvider` sólo avanza `status` cuando Mercado
+    // Pago aprueba — si rechaza, `status` se queda en `'pending_payment'` y
+    // sólo el cron de expiración lo mueve, hasta 30 minutos después.
+    // `paymentStatus` sí refleja el rechazo de inmediato, así que la
+    // pantalla tiene que mirarlo y no quedarse "verificando" ni reintentando.
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+      paymentStatus: 'pending',
+    });
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+      paymentStatus: 'rejected',
+    });
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText(/el pago fue rechazado/i)).toBeOnTheScreen();
+    expect(screen.queryByText(/verificando pago/i)).toBeNull();
+
+    // No debería seguir reintentando solo: avanzamos bastante más que el
+    // primer reintento (2s) y seguimos viendo un único llamado a sync.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    expect(syncCalls().length).toBe(1);
+
+    // Tampoco se queda sin salida: ofrece devolver el pedido al carrito,
+    // igual que un pedido vencido/rechazado por el local.
+    expect(screen.getByText(/volver al carrito/i)).toBeOnTheScreen();
   });
 
   test('un pedido vencido ofrece devolver todo al carrito', async () => {
