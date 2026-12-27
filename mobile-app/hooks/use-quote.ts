@@ -114,6 +114,14 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
         }
       } catch {
         if (!cancelled) {
+          // Hallazgo nit de la revisión del PR #27: dejar `quote` con su
+          // último valor exitoso hacía que `checkout.tsx` siguiera mostrando
+          // el total viejo (posiblemente sin un cupón recién aplicado) justo
+          // al lado del cartel de error — visualmente parecía el total
+          // vigente aunque no lo fuera. `isQuoteCurrent` ya protegía contra
+          // confirmar con ese total, pero no contra mostrarlo.
+          setQuote(null);
+          setQuotedFingerprint(null);
           setError('No se pudo cotizar tu pedido.');
         }
       } finally {

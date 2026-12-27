@@ -96,6 +96,13 @@ export default function OrderScreen() {
   const paymentRejected = isPaymentRejected(order);
   const stillAwaitingPayment = order.status === 'pending_payment' && !paymentRejected;
   const canRestoreCart = CART_RECOVERABLE_STATUSES.includes(order.status) || paymentRejected;
+  // Hallazgo Important de la revisión del PR #27: con `paymentRejected` en
+  // `true`, ni `stillAwaitingPayment` ni `order.status !== 'pending_payment'`
+  // se cumplen (el status sigue en `'pending_payment'` hasta que lo mueva el
+  // cron de expiración), así que la línea de estado quedaba en blanco y el
+  // ETA seguía mostrándose junto al error de rechazo. Se trata igual que los
+  // estados terminales para ambas cosas, sin tocar `order.status` en sí.
+  const etaHidden = ETA_HIDDEN_STATUSES.includes(order.status) || paymentRejected;
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -105,6 +112,10 @@ export default function OrderScreen() {
         {stillAwaitingPayment ? (
           <AppText variant="body" testID="order-status">
             Verificando pago…
+          </AppText>
+        ) : paymentRejected ? (
+          <AppText variant="body" testID="order-status">
+            Pago rechazado.
           </AppText>
         ) : order.status !== 'pending_payment' ? (
           <AppText variant="body" testID="order-status">
@@ -119,7 +130,7 @@ export default function OrderScreen() {
         ) : null}
 
         <Price cents={order.totalCents} testID="order-total" style={styles.totalPrice} />
-        {!ETA_HIDDEN_STATUSES.includes(order.status) ? (
+        {!etaHidden ? (
           <AppText variant="body">
             Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
           </AppText>

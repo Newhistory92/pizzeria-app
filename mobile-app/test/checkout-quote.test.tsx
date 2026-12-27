@@ -187,6 +187,25 @@ describe('CheckoutScreen — cotización', () => {
     expect((await quoteBody()).quotedDeliveryFeeCents).toBe(160000);
   });
 
+  test('hallazgo nit de la revisión del PR #27: una recotización fallida no deja el total viejo visible junto al error', async () => {
+    // Antes de este hallazgo, el `catch` de `useQuote` sólo seteaba `error` y
+    // dejaba `quote` con su último valor exitoso — el total viejo (sin el
+    // cupón que acaba de fallar en re-cotizarse) seguía mostrándose debajo
+    // del cartel de error, como si fuera el vigente.
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+
+    expect(await screen.findByTestId('checkout-total')).toBeOnTheScreen();
+
+    server.use(http.post(url('/orders/quote'), () => HttpResponse.json({ message: 'Error interno' }, { status: 500 })));
+
+    // Cambiar de método de pago dispara una recotización (ver el test de
+    // arriba); esta vez la respuesta falla.
+    await fireEvent.press(screen.getByTestId('checkout-payment-mercadopago'));
+
+    expect(await screen.findByTestId('checkout-quote-error')).toBeOnTheScreen();
+    expect(screen.queryByTestId('checkout-total')).toBeNull();
+  });
+
   test('hallazgo I1: con dos zonas de tarifa distinta, el tope de absorción entra en juego de verdad', async () => {
     // Antes de este hallazgo, `useQuote` anclaba el "visto" a
     // `AddressDto.deliveryFeeCents` — que el backend calcula EN VIVO contra

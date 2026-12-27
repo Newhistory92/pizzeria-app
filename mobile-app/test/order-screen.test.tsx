@@ -198,6 +198,14 @@ describe('OrderScreen — pedido recibido', () => {
     // Tampoco se queda sin salida: ofrece devolver el pedido al carrito,
     // igual que un pedido vencido/rechazado por el local.
     expect(screen.getByText(/volver al carrito/i)).toBeOnTheScreen();
+
+    // Hallazgo Important de la revisión del PR #27: antes de este arreglo
+    // ninguna rama de la línea de estado se cumplía con un pago rechazado
+    // (`order.status` sigue en `'pending_payment'`), así que no quedaba
+    // ningún texto en `order-status`, y el ETA seguía mostrándose junto al
+    // error como si el pedido fuera a llegar igual.
+    expect(screen.getByTestId('order-status')).toHaveTextContent(/rechazado/i);
+    expect(screen.queryByText(/llega en/i)).toBeNull();
   });
 
   test('un pedido vencido ofrece devolver todo al carrito', async () => {
