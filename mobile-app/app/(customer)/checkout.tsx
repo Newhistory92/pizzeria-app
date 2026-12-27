@@ -3,12 +3,16 @@ import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams } from 'expo-router';
 
+import { CouponField } from '@/components/checkout/coupon-field';
+import { LoyaltySection } from '@/components/checkout/loyalty-section';
 import { CheckoutTotals } from '@/components/checkout/totals';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
+import { useLoyalty } from '@/hooks/use-loyalty';
 import { useQuote } from '@/hooks/use-quote';
 import { api } from '@/lib/api/endpoints';
 import type { CheckoutAttemptInput } from '@/lib/checkout/attempt';
+import { couponRejectionText } from '@/lib/checkout/coupon-reasons';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { Cart } from '@/store/cart';
@@ -128,11 +132,15 @@ function CheckoutContent({
   onChangePaymentMethod: (method: PaymentMethod) => void;
   realZoneFeeCents: number;
 }) {
+  const [couponCode, setCouponCode] = useState<string | null>(null);
+  const [loyaltyRewardId, setLoyaltyRewardId] = useState<string | null>(null);
+
   const attemptInput: CheckoutAttemptInput = useMemo(
-    () => ({ cart, addressId, couponCode: null, loyaltyRewardId: null, paymentMethod }),
-    [cart, addressId, paymentMethod],
+    () => ({ cart, addressId, couponCode, loyaltyRewardId, paymentMethod }),
+    [cart, addressId, couponCode, loyaltyRewardId, paymentMethod],
   );
   const { quote, isLoading, error, requote } = useQuote(attemptInput, realZoneFeeCents);
+  const { balance: loyaltyBalance } = useLoyalty();
 
   // El backend siempre cobra como máximo el real (aplica `min()`, Task 9),
   // así que esta resta nunca da negativa — `Math.max(0, …)` es sólo
@@ -185,6 +193,26 @@ function CheckoutContent({
           </View>
         ) : null}
 
+        <View style={styles.couponSection}>
+          <AppText variant="title">Cupón</AppText>
+          <CouponField
+            value={couponCode}
+            onApply={(code) => {
+              const trimmed = code.trim();
+              setCouponCode(trimmed === '' ? null : trimmed);
+            }}
+          />
+          {quote?.couponRejectionReason ? (
+            <AppText variant="label" testID="checkout-coupon-rejection">
+              {couponRejectionText(quote.couponRejectionReason)}
+            </AppText>
+          ) : null}
+        </View>
+
+        {loyaltyBalance ? (
+          <LoyaltySection balance={loyaltyBalance} selectedRewardId={loyaltyRewardId} onSelect={setLoyaltyRewardId} />
+        ) : null}
+
         {quote ? <CheckoutTotals quote={quote} absorbedCents={absorbedCents} /> : null}
       </ScrollView>
     </SafeAreaView>
@@ -209,6 +237,9 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.lg,
   },
   paymentSection: {
+    gap: spacing.sm,
+  },
+  couponSection: {
     gap: spacing.sm,
   },
   paymentButtons: {
