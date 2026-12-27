@@ -89,6 +89,28 @@ export class AuthService {
     };
   }
 
+  /**
+   * SOLO PARA DESARROLLO (Task 2, script `npm run dev:token`). Emite un JWT
+   * de cliente real para `email` — mismo secreto, mismo payload y mismo TTL
+   * que `loginWithGoogle` — sin pasar por Google. Busca o crea el `User`
+   * correspondiente con rol `UserRole.CUSTOMER` SIEMPRE: a diferencia de
+   * `loginWithGoogle`, nunca consulta `StaffWhitelistService`, así que un
+   * email de la lista blanca de personal no sale con rol de personal acá.
+   * Es una herramienta para probar el checkout del cliente sin client ID de
+   * Google, no una puerta de entrada al dashboard — por eso no la expone
+   * ninguna ruta HTTP, sólo el script de `src/scripts/dev-token.ts`.
+   */
+  async issueDevToken(email: string): Promise<string> {
+    const normalized = email.toLowerCase();
+    const identity: GoogleIdentity = {
+      email: normalized,
+      sub: `dev-token:${normalized}`,
+      name: normalized,
+    };
+    const user = await this.findOrCreateUser(normalized, identity, UserRole.CUSTOMER);
+    return this.issueAccessToken(user);
+  }
+
   private async findOrCreateUser(
     email: string,
     identity: GoogleIdentity,
