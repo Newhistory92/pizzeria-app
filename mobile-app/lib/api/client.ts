@@ -11,6 +11,18 @@ export const API_BASE_URL =
   process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || DEFAULT_API_BASE_URL;
 
 /**
+ * JWT de la sesión actual, a nivel de módulo (mismo patrón que
+ * `API_BASE_URL`). `apiFetch` lo manda como `Authorization: Bearer <token>`
+ * sólo cuando no es `null` — las pantallas de catálogo/vitrina (rebanada 1)
+ * nunca lo necesitan, así que nunca llaman a `setAuthToken`.
+ */
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+/**
  * Error de respuesta HTTP no-2xx. `status` deja que las pantallas
  * distingan casos esperados (404 de `resolveZone` fuera de cobertura) de
  * fallas reales (500), sin tener que parsear el mensaje.
@@ -62,6 +74,7 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       ...init,
       headers: {
         Accept: 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
         ...init?.headers,
       },
     });
