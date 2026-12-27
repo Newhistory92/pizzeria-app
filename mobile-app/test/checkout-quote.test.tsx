@@ -1,8 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react-native';
 import { http, HttpResponse } from 'msw';
 
 import { API_BASE_URL } from '@/lib/api/client';
+import { api } from '@/lib/api/endpoints';
+import { QUOTE_EXPIRING_SOON_MS, useQuote } from '@/hooks/use-quote';
+import type { CheckoutAttemptInput } from '@/lib/checkout/attempt';
 import type { Cart, CartItem } from '@/store/cart';
 import type { AddressDto, OrderQuoteDto, QuoteOrderBody, ResolveZoneResponse } from '@/types/api';
 
@@ -161,5 +164,79 @@ describe('CheckoutScreen — cotización', () => {
 
     await screen.findByTestId('checkout-total');
     expect((await quoteBody()).quotedDeliveryFeeCents).toBe(160000);
+  });
+});
+
+describe('useQuote — recotización por vencimiento', () => {
+  // Mockeamos `api.addresses`/`api.quoteOrder` directo acá (en vez de MSW):
+  // el chequeo de vencimiento corre bajo fake timers, y hacer avanzar el
+  // reloj simulado mientras una petición real de red está en vuelo es
+  // frágil (la resolución de la petición no depende de los timers de Jest,
+  // así que puede quedar esperando una vuelta de reloj que nunca llega).
+  // Mockeando el módulo `api` la resolución es una promesa pura, sin red de
+  // por medio — compatible con fake timers sin ninguna vuelta extra.
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  test('recotiza sola cuando la cotización vigente está por vencer, sin que el cliente haga nada', async () => {
+    const now = Date.now();
+
+    // 100s de vida: afuera del margen de "por vencer" (QUOTE_EXPIRING_SOON_MS,
+    // 90s) apenas llega, adentro una vez que avanza el reloj más abajo.
+    const FAR_QUOTE: OrderQuoteDto = {
+      ...QUOTE,
+      quoteToken: 'quote-token-far',
+      quoteExpiresAt: new Date(now + 100_000).toISOString(),
+    };
+    const RENEWED_QUOTE: OrderQuoteDto = {
+      ...QUOTE,
+      quoteToken: 'quote-token-renewed',
+      quoteExpiresAt: new Date(now + 10 * 60_000).toISOString(),
+    };
+
+    jest.spyOn(api, 'addresses').mockResolvedValue([ADDRESS]);
+    const quoteOrderSpy = jest
+      .spyOn(api, 'quoteOrder')
+      .mockResolvedValueOnce(FAR_QUOTE)
+      .mockResolvedValueOnce(RENEWED_QUOTE);
+
+    const input: CheckoutAttemptInput = {
+      cart: buildCart(),
+      addressId: ADDRESS.id,
+      couponCode: null,
+      loyaltyRewardId: null,
+      paymentMethod: 'cash',
+    };
+
+    const { result } = await renderHook(() => useQuote(input, REAL_DELIVERY_FEE_CENTS));
+
+    // Deja resolver el fetch inicial (promesas puras, sin timers de por medio).
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.quote?.quoteToken).toBe('quote-token-far');
+    expect(quoteOrderSpy).toHaveBeenCalledTimes(1);
+
+    // Avanza lo suficiente para que a la cotización vigente le falte menos
+    // que el margen de "por vencer" (100s de vida − margen + 10s de sobra),
+    // y deja resolver la recotización que eso dispara.
+    await act(async () => {
+      jest.advanceTimersByTime(100_000 - QUOTE_EXPIRING_SOON_MS + 10_000);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(result.current.quote?.quoteToken).toBe('quote-token-renewed');
+    expect(quoteOrderSpy).toHaveBeenCalledTimes(2);
   });
 });

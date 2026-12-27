@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { api } from '@/lib/api/endpoints';
 import { attemptFingerprint, type CheckoutAttemptInput } from '@/lib/checkout/attempt';
@@ -50,6 +50,14 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
 
   const fingerprint = attemptFingerprint(input);
 
+  // Espejo de `isLoading` legible desde el `setInterval` de abajo sin que
+  // ese efecto dependa de `isLoading` (si dependiera, un cambio de
+  // `isLoading` reprogramaría el intervalo entero en cada fetch, perdiendo
+  // el conteo desde que arrancó la cotización vigente). Se sincroniza en
+  // cada render, antes de que corran los efectos.
+  const isLoadingRef = useRef(isLoading);
+  isLoadingRef.current = isLoading;
+
   useEffect(() => {
     let cancelled = false;
     setIsLoading(true);
@@ -59,16 +67,26 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
       try {
         const addresses = await api.addresses();
         const address = addresses.find((candidate) => candidate.id === input.addressId);
-        // Si la dirección ya no aparece en `api.addresses()` (poco probable:
-        // llegamos acá con un `addressId` elegido en el paso anterior), el
-        // real es lo más protector que tenemos como "visto" — nunca 0.
-        const seenByCustomerCents = address?.deliveryFeeCents ?? realZoneFeeCents;
+        if (!address) {
+          // La dirección debería estar siempre acá (es la misma que el
+          // cliente ya eligió en el paso anterior) — pero si desaparece
+          // (p. ej. una carrera de borrado entre la lectura de la pantalla
+          // y esta), NO hay "visto" confiable para anclar el tope de
+          // absorción (Task 9). Sustituirlo en silencio por el real
+          // licuaría el tope (`quotedDeliveryFeeCents(real, real) =
+          // real`, cero absorción) — se trata como error, igual que ya
+          // hace `CheckoutScreen` cuando no encuentra la dirección.
+          if (!cancelled) {
+            setError('No pudimos verificar el envío de tu dirección. Volvé a intentarlo.');
+          }
+          return;
+        }
 
         const body: QuoteOrderBody = {
           addressId: input.addressId,
           items: input.cart.items,
           comboIds: input.cart.comboIds,
-          quotedDeliveryFeeCents: quotedDeliveryFeeCents(seenByCustomerCents, realZoneFeeCents),
+          quotedDeliveryFeeCents: quotedDeliveryFeeCents(address.deliveryFeeCents, realZoneFeeCents),
           ...(input.couponCode ? { couponCode: input.couponCode } : {}),
           ...(input.loyaltyRewardId ? { loyaltyRewardId: input.loyaltyRewardId } : {}),
         };
@@ -102,6 +120,18 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
     }
 
     const checkExpiry = () => {
+      if (isLoadingRef.current) {
+        // Ya hay una recotización en vuelo (la inicial, una manual, u otra
+        // disparada por este mismo chequeo). Reprogramar acá bumpearía
+        // `reloadToken` de nuevo, y el efecto de arriba cancela (vía su
+        // flag `cancelled`) cualquier fetch en vuelo del run anterior en
+        // cuanto vuelve a correr — en una red lenta (más de
+        // `EXPIRY_CHECK_INTERVAL_MS` por viaje) cada tick cancelaría el
+        // fetch recién empezado y arrancaría otro, sin que ninguno llegue
+        // a terminar nunca (livelock). Esperar a que `isLoading` baje antes
+        // de volver a intentar deja que cada fetch corra hasta el final.
+        return;
+      }
       const msLeft = new Date(quote.quoteExpiresAt).getTime() - Date.now();
       if (msLeft <= QUOTE_EXPIRING_SOON_MS) {
         setReloadToken((token) => token + 1);
