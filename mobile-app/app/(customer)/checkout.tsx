@@ -1,22 +1,26 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useLocalSearchParams } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
+import * as WebBrowser from 'expo-web-browser';
 
 import { CouponField } from '@/components/checkout/coupon-field';
 import { LoyaltySection } from '@/components/checkout/loyalty-section';
+import { PaymentPicker } from '@/components/checkout/payment-picker';
 import { CheckoutTotals } from '@/components/checkout/totals';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { useLoyalty } from '@/hooks/use-loyalty';
 import { useQuote } from '@/hooks/use-quote';
+import { ApiError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
-import type { CheckoutAttemptInput } from '@/lib/checkout/attempt';
+import { useCheckoutAttempt, type CheckoutAttemptInput } from '@/lib/checkout/attempt';
 import { couponRejectionText } from '@/lib/checkout/coupon-reasons';
+import { quotedDeliveryFeeCents } from '@/lib/checkout/delivery-fee';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { Cart } from '@/store/cart';
-import type { PaymentMethod } from '@/types/api';
+import type { CreateOrderBody, PaymentMethod } from '@/types/api';
 
 /**
  * Estado de resolver el envío "real" en vivo de la zona (Task 11, §7.12 del
@@ -134,18 +138,80 @@ function CheckoutContent({
 }) {
   const [couponCode, setCouponCode] = useState<string | null>(null);
   const [loyaltyRewardId, setLoyaltyRewardId] = useState<string | null>(null);
+  const [cashChangeForCents, setCashChangeForCents] = useState(0);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const router = useRouter();
+  const { checkout: checkoutCart } = useCart();
 
   const attemptInput: CheckoutAttemptInput = useMemo(
     () => ({ cart, addressId, couponCode, loyaltyRewardId, paymentMethod }),
     [cart, addressId, couponCode, loyaltyRewardId, paymentMethod],
   );
   const { quote, isLoading, error, requote } = useQuote(attemptInput, realZoneFeeCents);
+  const { idempotencyKey } = useCheckoutAttempt(attemptInput);
   const { balance: loyaltyBalance } = useLoyalty();
 
   // El backend siempre cobra como máximo el real (aplica `min()`, Task 9),
   // así que esta resta nunca da negativa — `Math.max(0, …)` es sólo
   // defensivo ante algo inesperado del lado del servidor.
   const absorbedCents = quote ? Math.max(0, realZoneFeeCents - quote.deliveryFeeCents) : 0;
+
+  /**
+   * Confirmación del pedido — Task 14, §7.12 del spec (donde realmente se
+   * crea el pedido, maneja plata). El doble toque se corta con `isSubmitting`
+   * (un guard de estado, nunca un debounce de tiempo): si ya está en `true`,
+   * un segundo toque no hace nada.
+   *
+   * El "visto" para `quotedDeliveryFeeCents` acá es la PROPIA cotización en
+   * pantalla (`quote.deliveryFeeCents`), un paso más reciente que el "visto"
+   * que usa `useQuote` (anclado a la dirección) — el cliente ya confirmó esa
+   * cotización, así que es la base más reciente que vio.
+   */
+  const handleConfirm = async () => {
+    if (isSubmitting || !quote) {
+      return;
+    }
+    setIsSubmitting(true);
+    setSubmitError(null);
+
+    try {
+      const body: CreateOrderBody = {
+        idempotencyKey,
+        addressId,
+        paymentMethod,
+        items: cart.items,
+        comboIds: cart.comboIds,
+        ...(couponCode ? { couponCode } : {}),
+        ...(loyaltyRewardId ? { loyaltyRewardId } : {}),
+        quotedDeliveryFeeCents: quotedDeliveryFeeCents(quote.deliveryFeeCents, realZoneFeeCents),
+        quoteToken: quote.quoteToken,
+        ...(paymentMethod === 'cash' ? { cashChangeForCents } : {}),
+      };
+
+      const order = await api.createOrder(body);
+
+      if (paymentMethod === 'mercadopago' && order.checkoutUrl) {
+        await WebBrowser.openAuthSessionAsync(order.checkoutUrl, `pizzeria://orders/${order.id}`);
+      }
+
+      // Recién acá, con el pedido ya creado del lado del servidor, se vacía
+      // el carrito y se navega — nunca antes (si `createOrder` falla, el
+      // carrito tiene que seguir intacto para poder reintentar).
+      checkoutCart();
+      router.replace(`/(customer)/order/${order.id}`);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 502) {
+        setSubmitError('El pago con Mercado Pago no está disponible por ahora.');
+      } else if (err instanceof ApiError && err.status === 409) {
+        setSubmitError('El local acaba de cerrar.');
+      } else {
+        setSubmitError('No pudimos crear tu pedido. Volvé a intentarlo.');
+      }
+      setIsSubmitting(false);
+    }
+  };
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -156,20 +222,13 @@ function CheckoutContent({
 
         <View style={styles.paymentSection}>
           <AppText variant="title">Método de pago</AppText>
-          <View style={styles.paymentButtons}>
-            <AppButton
-              label="Efectivo"
-              variant={paymentMethod === 'cash' ? 'primary' : 'secondary'}
-              testID="checkout-payment-cash"
-              onPress={() => onChangePaymentMethod('cash')}
-            />
-            <AppButton
-              label="Mercado Pago"
-              variant={paymentMethod === 'mercadopago' ? 'primary' : 'secondary'}
-              testID="checkout-payment-mercadopago"
-              onPress={() => onChangePaymentMethod('mercadopago')}
-            />
-          </View>
+          <PaymentPicker
+            value={paymentMethod}
+            onChange={onChangePaymentMethod}
+            cashChangeForCents={cashChangeForCents}
+            onCashChange={setCashChangeForCents}
+            totalCents={quote?.totalCents ?? 0}
+          />
         </View>
 
         {isLoading && !quote ? (
@@ -214,6 +273,20 @@ function CheckoutContent({
         ) : null}
 
         {quote ? <CheckoutTotals quote={quote} absorbedCents={absorbedCents} /> : null}
+
+        {submitError ? (
+          <AppText variant="body" testID="checkout-order-error">
+            {submitError}
+          </AppText>
+        ) : null}
+
+        <AppButton
+          label={isSubmitting ? 'Confirmando…' : 'Confirmar pedido'}
+          variant="primary"
+          testID="checkout-confirm"
+          disabled={isSubmitting || !quote}
+          onPress={handleConfirm}
+        />
       </ScrollView>
     </SafeAreaView>
   );
@@ -240,10 +313,6 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   couponSection: {
-    gap: spacing.sm,
-  },
-  paymentButtons: {
-    flexDirection: 'row',
     gap: spacing.sm,
   },
 });

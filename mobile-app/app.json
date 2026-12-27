@@ -35,7 +35,8 @@
           "locationWhenInUsePermission": "Usamos tu ubicación para encontrar tu zona de entrega."
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true,
