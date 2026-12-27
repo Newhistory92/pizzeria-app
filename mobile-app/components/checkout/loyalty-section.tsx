@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, View } from 'react-native';
 
 import { AppText } from '@/components/ui/text';
-import { colors, disabledTextOnCrema, radii, spacing } from '@/lib/theme/tokens';
+import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { LoyaltyBalanceDto } from '@/types/api';
 
 export interface LoyaltySectionProps {
@@ -69,7 +69,10 @@ const styles = StyleSheet.create({
     borderColor: colors.doradoTostado,
     backgroundColor: colors.doradoTostado,
   },
+  // `disabledTextOnCrema` está verificado sólo sobre fondo crema (5.14:1);
+  // este texto va sobre `doradoTostado`, cuyo par correcto (ya documentado en
+  // `textOnBackground`, 5.80:1) es `colors.oliva` — NO el mismo valor.
   disabledText: {
-    color: disabledTextOnCrema,
+    color: textOnBackground.onDoradoTostado,
   },
 });
