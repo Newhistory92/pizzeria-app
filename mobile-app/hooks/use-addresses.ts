@@ -77,7 +77,16 @@ export function useAddresses(): UseAddressesResult {
 
   const create = useCallback(async (body: CreateAddressBody): Promise<CreateAddressResult> => {
     try {
-      const address = await api.createAddress(body);
+      // Minor de la revisión final: `.trim()` antes de mandar — un apodo o
+      // una referencia de "sólo espacios" no tiene que confundirse con una
+      // referencia real, y acá es gratis evitarlo (el backend ya exige
+      // string no vacío, pero espacios solos pasan esa validación).
+      const trimmedReferenceNote = body.referenceNote?.trim();
+      const address = await api.createAddress({
+        ...body,
+        label: body.label.trim(),
+        referenceNote: trimmedReferenceNote ? trimmedReferenceNote : undefined,
+      });
       return { status: 'created', address };
     } catch (cause) {
       // El backend resuelve la zona de entrega a partir de lat/lng y

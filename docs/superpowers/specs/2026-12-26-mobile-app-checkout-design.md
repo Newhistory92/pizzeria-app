@@ -172,6 +172,21 @@ impedimento.
 | **Emulador de Android** | También soporta las tres piezas | Exige instalar y configurar Android Studio: una tarea de entorno entera antes de empezar |
 | **El navegador, como la rebanada 1** | Lo más barato, y ya está andando | Obliga a inventar tres reemplazos sólo para poder probar —otro almacenamiento para el JWT (que contradice de frente §7.10), mapa por iframe, retorno por http— y aun así el mapa y el pago quedarían sin probar en serio |
 
+> **Corrección (hallazgo de documentación de la revisión final, Task 16):**
+> la fila de Expo Go de arriba es imprecisa para la tercera pieza. Verificado
+> contra la documentación oficial de Expo (`docs.expo.dev/guides/linking`,
+> `docs.expo.dev/linking/into-your-app`): Expo Go usa su propio esquema
+> `exp://` para los enlaces entrantes, no el esquema propio de la app
+> (`pizzeria://...`, declarado en `app.json`) — ese esquema sólo lo capta un
+> *development build* (`npx expo run:android`/`run:ios`, o un build con EAS).
+> El guardado seguro del token y el mapa SÍ funcionan de verdad en Expo Go;
+> la vuelta de Checkout Pro por deep link NO. Esto no afectó el cierre de
+> esta rebanada (§9.1: el 502 sin credenciales corta antes de llegar a abrir
+> ningún link), pero hace falta un development build, no Expo Go, para
+> probar ese tramo de punta a punta el día que haya credenciales reales.
+
+
+
 ### Dónde cae el cliente después de pagar
 
 El seguimiento es la rebanada 3, pero el flujo no puede terminar en el aire
@@ -663,10 +678,23 @@ Honesto y acotado, para que nadie lo descubra después:
    mano— desde el carrito hasta "pedido recibido" **pagando en efectivo**: el
    pedido queda en `pending_acceptance` y aparece en el dashboard de cocina.
    Expo Go es el entorno de verificación porque es el único donde funcionan de
-   verdad las tres piezas nativas de esta rebanada: el guardado seguro del
-   token, el WebView del mapa y la vuelta por deep link. Elegir Mercado Pago
-   muestra un mensaje claro de que el pago no está disponible (el 502 de
-   §7.14), no una pantalla rota.
+   verdad **dos** de las tres piezas nativas de esta rebanada sin instalar
+   nada: el guardado seguro del token y el WebView del mapa. Elegir Mercado
+   Pago muestra un mensaje claro de que el pago no está disponible (el 502 de
+   §7.14), no una pantalla rota — y, al cortar ahí, este recorrido nunca llega
+   a necesitar la tercera pieza.
+   >
+   > **Corrección (hallazgo de documentación de la revisión final, Task 16):**
+   > la vuelta por deep link de Checkout Pro **no** es de las piezas que
+   > funcionan de verdad en Expo Go — verificado contra la documentación
+   > oficial de Expo (`docs.expo.dev/guides/linking`,
+   > `docs.expo.dev/linking/into-your-app`): Expo Go sólo capta su propio
+   > esquema `exp://`, nunca el esquema propio de la app (`pizzeria://...`)
+   > que usa ese retorno; hace falta un *development build* para eso. No
+   > cambia el criterio de cierre de este punto (que paga en efectivo y nunca
+   > llega a abrir ningún link), pero si el día de mañana hay credenciales
+   > reales de Mercado Pago y se quiere probar la vuelta por deep link de
+   > punta a punta, va a hacer falta un development build, no Expo Go.
 3. Un cupón válido y uno rechazado se ven distinto, y el rechazado dice por
    qué.
 4. Un premio por sellos alcanzable se puede canjear y aparece en el desglose.

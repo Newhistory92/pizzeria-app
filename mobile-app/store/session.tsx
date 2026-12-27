@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
 
-import { setAuthToken, setOnUnauthorized } from '@/lib/api/client';
+import { ApiError, setAuthToken, setOnUnauthorized } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import type { AuthResponse } from '@/types/api';
 
@@ -78,12 +78,23 @@ export function SessionProvider({ children }: { children: ReactNode }) {
           if (!cancelled) {
             setUser(me);
           }
-        } catch {
-          // Token vencido, revocado, o cualquier otra falla de `api.me()`:
-          // tratamos la sesión como inválida y no dejamos un token roto
-          // pegado en SecureStore.
-          setAuthToken(null);
-          SecureStore.deleteItemAsync(STORAGE_KEY).catch(() => {});
+        } catch (cause) {
+          // Hallazgo I3 de la revisión final: antes, CUALQUIER falla de
+          // `api.me()` acá (sin red, 500, el backend reiniciando) borraba el
+          // token de 30 días — no sólo un 401 real. Abrir la app sin señal
+          // dejaba al cliente deslogueado de mentira. Sólo un 401 real prueba
+          // que el token es inválido (vencido o revocado); cualquier otro
+          // error se trata como "no se pudo confirmar todavía", conservando
+          // el token tal cual estaba para el próximo intento.
+          if (cause instanceof ApiError && cause.status === 401) {
+            setAuthToken(null);
+            SecureStore.deleteItemAsync(STORAGE_KEY).catch(() => {});
+          }
+          // Cualquier otro error: dejamos `authToken` y el token persistido
+          // tal cual (ya seteados arriba) — no hay prueba de que la sesión
+          // sea inválida, así que no se borra nada. `user` sigue en `null`
+          // para este arranque; el próximo intento (otra pantalla, reabrir
+          // la app) puede recuperarlo.
         }
       }
 
@@ -109,8 +120,18 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const signIn = useCallback(async (token: string) => {
     await SecureStore.setItemAsync(STORAGE_KEY, token);
     setAuthToken(token);
-    const me = await api.me();
-    setUser(me);
+    try {
+      const me = await api.me();
+      setUser(me);
+    } catch (cause) {
+      // Minor de la revisión final: si `api.me()` falla ACÁ (no al
+      // arrancar), la pantalla que llamó a `signIn` va a mostrar "no
+      // pudimos iniciar sesión" — no podemos dejar el token recién pegado
+      // persistido como si el login hubiera funcionado.
+      setAuthToken(null);
+      SecureStore.deleteItemAsync(STORAGE_KEY).catch(() => {});
+      throw cause;
+    }
   }, []);
 
   const value = useMemo(

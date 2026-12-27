@@ -25,25 +25,49 @@ export interface UseQuoteResult {
   error: string | null;
   /** Dispara una recotización manual (p. ej. el botón "cotizar de nuevo" si algo falló). */
   requote: () => void;
+  /**
+   * `true` sólo cuando `quote` corresponde al intento ACTUAL (se pidió con
+   * la huella vigente), no hay una recotización en curso y no hay error —
+   * hallazgo I5 de la revisión final: antes de esto, "Confirmar" sólo exigía
+   * `!quote`, así que una cotización vieja (de antes de cambiar cupón/premio/
+   * método, o que quedó pegada porque la recotización siguiente falló) se
+   * podía confirmar igual, con un total que ya no es el elegido.
+   */
+  isQuoteCurrent: boolean;
 }
 
 /**
  * Cotiza el intento de checkout vigente contra el backend (`POST
  * /orders/quote`) — Task 11, §7.12 del spec.
  *
- * El "visto" del tope de absorción (Task 9) se resuelve ACÁ, buscando
- * `input.addressId` en `api.addresses()` y leyendo su `deliveryFeeCents`:
- * es el envío que el cliente vio en la pantalla de dirección (Task 8), y se
- * ancla siempre a ese valor — nunca al de una cotización previa — porque es
- * más protector para el cliente a lo largo de todo el checkout y más simple
- * que ir corriendo la base en cada recotización.
+ * El "visto" del tope de absorción (Task 9, corregido como hallazgo I1 de la
+ * revisión final) se resuelve ACÁ, buscando `input.cart.zoneId` en
+ * `api.zones()`: es el envío de la zona que el cliente vio EN EL CARRITO
+ * (§7.12 del spec, literal), no el de la dirección.
+ *
+ * Antes de este fix se usaba `AddressDto.deliveryFeeCents` (vía
+ * `api.addresses()`) como "visto" — un comentario de esta misma función lo
+ * llamaba "la foto vieja", pero no lo es: el backend
+ * (`AddressesController.toAddressDto`) lo calcula EN VIVO contra la zona
+ * actual de la dirección, igual que `api.resolveZone` — así que, salvo que
+ * las zonas cambien entre que el cliente mira el carrito y confirma la
+ * dirección, "visto" y "real" terminaban siendo el mismo número y el tope de
+ * absorción nunca tenía nada que absorber.
+ *
+ * Si `cart.zoneId` es `null` o ya no corresponde a ninguna zona vigente, no
+ * hay "visto" confiable al que anclar el tope — se usa `realZoneFeeCents`
+ * como visto (cero absorción, el cliente paga el envío real tal cual),
+ * nunca `0`: un "visto" de `0` licuaría el tope en sentido contrario
+ * (`quotedDeliveryFeeCents(0, real) = max(0, real - tope)`, envío gratis
+ * cuando el tope alcanza) — exactamente lo que la nota del brief pide evitar.
  *
  * El "real" (`realZoneFeeCents`) lo resuelve quien llama (la pantalla, con
  * `api.resolveZone`, que sí tiene lat/lng a mano) y se lo pasa ya resuelto —
- * este hook no sabe de GPS ni de zonas.
+ * este hook no sabe de GPS ni de zonas resueltas por coordenada.
  */
 export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number): UseQuoteResult {
   const [quote, setQuote] = useState<OrderQuoteDto | null>(null);
+  const [quotedFingerprint, setQuotedFingerprint] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadToken, setReloadToken] = useState(0);
@@ -65,28 +89,20 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
 
     (async () => {
       try {
-        const addresses = await api.addresses();
-        const address = addresses.find((candidate) => candidate.id === input.addressId);
-        if (!address) {
-          // La dirección debería estar siempre acá (es la misma que el
-          // cliente ya eligió en el paso anterior) — pero si desaparece
-          // (p. ej. una carrera de borrado entre la lectura de la pantalla
-          // y esta), NO hay "visto" confiable para anclar el tope de
-          // absorción (Task 9). Sustituirlo en silencio por el real
-          // licuaría el tope (`quotedDeliveryFeeCents(real, real) =
-          // real`, cero absorción) — se trata como error, igual que ya
-          // hace `CheckoutScreen` cuando no encuentra la dirección.
-          if (!cancelled) {
-            setError('No pudimos verificar el envío de tu dirección. Volvé a intentarlo.');
-          }
-          return;
-        }
+        const zones = await api.zones();
+        const seenZone = input.cart.zoneId
+          ? zones.find((candidate) => candidate.id === input.cart.zoneId)
+          : undefined;
+        // Ver el comentario de la función: sin una zona de carrito válida no
+        // hay "visto" confiable, así que se ancla al real (cero absorción),
+        // nunca a `0`.
+        const seenByCustomerCents = seenZone ? seenZone.deliveryFeeCents : realZoneFeeCents;
 
         const body: QuoteOrderBody = {
           addressId: input.addressId,
           items: input.cart.items,
           comboIds: input.cart.comboIds,
-          quotedDeliveryFeeCents: quotedDeliveryFeeCents(address.deliveryFeeCents, realZoneFeeCents),
+          quotedDeliveryFeeCents: quotedDeliveryFeeCents(seenByCustomerCents, realZoneFeeCents),
           ...(input.couponCode ? { couponCode: input.couponCode } : {}),
           ...(input.loyaltyRewardId ? { loyaltyRewardId: input.loyaltyRewardId } : {}),
         };
@@ -94,6 +110,7 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
         const result = await api.quoteOrder(body);
         if (!cancelled) {
           setQuote(result);
+          setQuotedFingerprint(fingerprint);
         }
       } catch {
         if (!cancelled) {
@@ -146,5 +163,7 @@ export function useQuote(input: CheckoutAttemptInput, realZoneFeeCents: number):
     setReloadToken((token) => token + 1);
   }, []);
 
-  return { quote, isLoading, error, requote };
+  const isQuoteCurrent = quote !== null && quotedFingerprint === fingerprint && !isLoading && !error;
+
+  return { quote, isLoading, error, requote, isQuoteCurrent };
 }

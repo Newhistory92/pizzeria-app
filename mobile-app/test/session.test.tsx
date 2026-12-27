@@ -109,6 +109,25 @@ test('un 401 del backend cierra la sesión y NO toca el carrito', async () => {
   expect(result.current.cart.cart.items).toEqual(itemsBefore);
 });
 
+test('hallazgo I3 de la revisión final: un error que no es 401 al abrir conserva el token de 30 días', async () => {
+  // Simula una sesión guardada de una apertura anterior.
+  fakeSecureStore['pizzeria-app.session'] = 'jwt-viejo';
+
+  // Sin red, o el backend reiniciando — nunca un 401 real.
+  server.use(http.get(url('/auth/me'), () => HttpResponse.json({ message: 'Error interno' }, { status: 500 })));
+
+  const { result } = await renderHook(() => useSession(), { wrapper: SessionProvider });
+  await waitFor(() => expect(result.current.isHydrated).toBe(true));
+
+  // Antes de este hallazgo, CUALQUIER falla de `api.me()` acá borraba el
+  // token — no sólo un 401 real. `user` sigue en `null` (no se pudo
+  // confirmar todavía), pero el token de 30 días sigue intacto para el
+  // próximo intento.
+  expect(result.current.user).toBeNull();
+  expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
+  expect(fakeSecureStore['pizzeria-app.session']).toBe('jwt-viejo');
+});
+
 test('el token va a SecureStore, no a AsyncStorage', async () => {
   const { result } = await renderHook(() => useSession(), { wrapper: SessionProvider });
   await waitFor(() => expect(result.current.isHydrated).toBe(true));

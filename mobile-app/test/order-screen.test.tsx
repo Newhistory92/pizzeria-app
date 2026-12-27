@@ -26,6 +26,17 @@ jest.mock('@/store/cart', () => ({
   useCart: () => ({ restoreLastOrder: mockRestoreLastOrder }),
 }));
 
+// Hallazgo I2 de la revisión final — ver el mismo mock en
+// `checkout-payment.test.tsx`: `order/[id].tsx` ahora necesita `useSession()`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
 // Importado después de los jest.mock de arriba.
 // eslint-disable-next-line import/first
 import OrderScreen from '@/app/(customer)/order/[id]';
@@ -201,5 +212,31 @@ describe('OrderScreen — pedido recibido', () => {
     fireEvent.press(await screen.findByText(/volver al carrito/i));
 
     expect(mockRestoreLastOrder).toHaveBeenCalled();
+  });
+
+  test('un pedido vencido no muestra la ventana de ETA (Minor de la revisión final)', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'expired',
+    });
+
+    await render(<OrderScreen />);
+
+    await screen.findByText('Pedido #1043');
+    expect(screen.queryByText(/llega en/i)).toBeNull();
+  });
+
+  test('Minor de la revisión final: si no se pudo cargar el pedido, ofrece reintentar', async () => {
+    (api.order as jest.Mock).mockRejectedValue(new NetworkError());
+
+    await render(<OrderScreen />);
+
+    const retryButton = await screen.findByTestId('order-load-retry');
+
+    (api.order as jest.Mock).mockResolvedValue({ ...BASE_ORDER });
+    await fireEvent.press(retryButton);
+
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
   });
 });

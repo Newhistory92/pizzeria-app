@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Crypto from 'expo-crypto';
 
 import type { Cart } from '@/store/cart';
@@ -70,22 +71,117 @@ export function attemptFingerprint(input: CheckoutAttemptInput): string {
   });
 }
 
-export interface UseCheckoutAttemptResult {
+/** Almacenamiento del intento en curso — mismo mecanismo que `store/cart.tsx` (`AsyncStorage`, nunca `expo-secure-store`: no es un secreto). */
+const STORAGE_KEY = 'pizzeria-app/checkout-attempt';
+
+interface PersistedAttempt {
+  fingerprint: string;
   idempotencyKey: string;
 }
 
+export interface UseCheckoutAttemptResult {
+  idempotencyKey: string;
+  /**
+   * Borra el intento persistido — Task 14 la llama recién cuando
+   * `createOrder` responde con éxito (§7.4 del spec, hallazgo I7 de la
+   * revisión final): hasta ese momento, la clave tiene que sobrevivir a
+   * salir e re-entrar al checkout con el mismo carrito.
+   */
+  clear: () => void;
+}
+
 /**
- * Clave de idempotencia estable mientras la huella del intento no cambie.
- * Vive acá (no en `hooks/`) porque el brief de Task 10 lo pide junto a
- * `attemptFingerprint`: ambos describen la misma noción de "intento".
+ * Clave de idempotencia estable mientras la huella del intento no cambie —
+ * y, desde el hallazgo I7 de la revisión final, persistida en
+ * `AsyncStorage` para que también sobreviva a DESMONTAR la pantalla (volver
+ * atrás y re-entrar al checkout con el mismo carrito/dirección/cupón/premio/
+ * método). Antes de este fix vivía sólo en un `useRef`: si el pedido se
+ * creó pero la respuesta de red se perdió, volver atrás y reintentar
+ * generaba una clave NUEVA — en efectivo, un segundo pedido real en la
+ * cocina.
+ *
+ * El valor síncrono que devuelve cada render (derivado del `useRef`, igual
+ * que antes) sigue siendo inmediato: nunca hace falta esperar a que termine
+ * de leer `AsyncStorage` para tener una clave utilizable. La lectura
+ * persistida sólo puede REEMPLAZAR esa clave recién generada por una vieja
+ * que ya existía para la misma huella — nunca al revés, y nunca después de
+ * que la huella haya cambiado desde que se leyó.
  */
 export function useCheckoutAttempt(input: CheckoutAttemptInput): UseCheckoutAttemptResult {
   const fingerprint = attemptFingerprint(input);
-  const ref = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
+  const ref = useRef<PersistedAttempt | null>(null);
+  const fingerprintRef = useRef(fingerprint);
+  fingerprintRef.current = fingerprint;
+  // Gatea la escritura de seguimiento (abajo) hasta que la lectura única de
+  // montaje decida si hay algo que reusar — si no gateara, un cambio de
+  // huella que ocurre (o un segundo `useEffect` que corre) ANTES de que esa
+  // lectura resuelva podría persistir la clave recién derivada y pisar la
+  // vieja que la lectura todavía no aplicó, dejando `AsyncStorage` con una
+  // clave que nadie usó mientras `ref.current` sigue con otra — exactamente
+  // la inconsistencia que este fix existe para evitar.
+  const isHydratedRef = useRef(false);
+  const [, forceRender] = useState(0);
 
   if (!ref.current || ref.current.fingerprint !== fingerprint) {
     ref.current = { fingerprint, idempotencyKey: Crypto.randomUUID() };
   }
 
-  return { idempotencyKey: ref.current.idempotencyKey };
+  // Lectura única, al montar: si hay un intento persistido que coincide con
+  // la huella vigente EN ESE MOMENTO, se reusa su clave en vez de la recién
+  // generada arriba (que de otro modo abriría un pedido nuevo para el mismo
+  // intento). Si no coincide (huella distinta, o nada persistido), no hay
+  // nada que reusar — lo que ya se derivó arriba queda, y se persiste acá
+  // mismo (una sola vez) para que un desmontaje posterior sí lo encuentre.
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      let stored: PersistedAttempt | null = null;
+      try {
+        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          stored = JSON.parse(raw) as PersistedAttempt;
+        }
+      } catch {
+        stored = null;
+      }
+
+      if (cancelled) {
+        return;
+      }
+
+      if (stored && stored.fingerprint === fingerprintRef.current) {
+        ref.current = stored;
+        forceRender((n) => n + 1);
+      } else {
+        AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(ref.current)).catch(() => {});
+      }
+      isHydratedRef.current = true;
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- sólo al montar: la escritura de seguimiento (abajo) ya cubre cualquier cambio de huella posterior.
+  }, []);
+
+  // Escritura de seguimiento: cada vez que la huella cambia (cupón, premio,
+  // método, dirección, carrito) DESPUÉS de que la lectura de arriba ya
+  // decidió, `ref.current` ya se actualizó (derivado durante el render) — se
+  // persiste ese valor nuevo, pisando el intento anterior (que ya no
+  // corresponde a nada, §7.4: cambiar cualquiera de esos campos abre un
+  // intento nuevo). Antes de que la lectura decida, no persiste nada (ver el
+  // comentario de `isHydratedRef`).
+  useEffect(() => {
+    if (!isHydratedRef.current) {
+      return;
+    }
+    AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(ref.current)).catch(() => {});
+  }, [fingerprint]);
+
+  const clear = useCallback(() => {
+    AsyncStorage.removeItem(STORAGE_KEY).catch(() => {});
+  }, []);
+
+  return { idempotencyKey: ref.current.idempotencyKey, clear };
 }

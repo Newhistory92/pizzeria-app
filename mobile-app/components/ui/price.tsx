@@ -47,3 +47,39 @@ export function formatPriceARS(cents: number): string {
 
   return `${sign}$${integerPart},${decimalPart}`;
 }
+
+/**
+ * Parsea lo que el cliente tipea para un monto en pesos es-AR (punto de
+ * miles, coma decimal opcional) a centavos enteros — inverso de
+ * `formatPriceARS`, pero tolerante de entrada manual: acepta tanto "10000"
+ * como "10.000" o "10.000,50". Nunca usa `Number(text)` directo sobre texto
+ * con puntos de miles: `Number("10.000")` da `10` (lo interpreta como
+ * decimal), diez veces menos de lo que el cliente quiso decir — el hallazgo
+ * C1 de la revisión final.
+ *
+ * Devuelve `null` ante texto vacío o que no se puede interpretar como un
+ * monto (nunca `0`, para no confundir "no escribió nada" con "escribió
+ * cero" — quien llama decide qué hacer con cada caso).
+ */
+export function parsePriceARSInput(text: string): number | null {
+  const trimmed = text.trim();
+  if (trimmed === '' || !/^[\d.,]+$/.test(trimmed)) {
+    return null;
+  }
+
+  const commaIndex = trimmed.lastIndexOf(',');
+  const integerRaw = commaIndex === -1 ? trimmed : trimmed.slice(0, commaIndex);
+  const decimalRaw = commaIndex === -1 ? '' : trimmed.slice(commaIndex + 1);
+
+  const integerPart = integerRaw.replace(/\./g, '');
+  if (integerPart === '' || !/^\d+$/.test(integerPart)) {
+    return null;
+  }
+  if (decimalRaw !== '' && !/^\d{1,2}$/.test(decimalRaw)) {
+    return null;
+  }
+
+  const pesos = Number(integerPart);
+  const centavos = decimalRaw === '' ? 0 : Number(decimalRaw.padEnd(2, '0'));
+  return pesos * 100 + centavos;
+}

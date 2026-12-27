@@ -4,9 +4,13 @@ import { API_BASE_URL } from '@/lib/api/client';
 import type {
   AddressDto,
   AuthResponse,
+  CreateOrderBody,
   LoyaltyBalanceDto,
   OrderDto,
   OrderQuoteDto,
+  ProductCustomizationDto,
+  PublicCatalogDto,
+  PublicZoneDto,
 } from '@/types/api';
 
 import { recordRequest } from './request-log';
@@ -74,6 +78,57 @@ const fakeLoyalty: LoyaltyBalanceDto = {
   ],
 };
 
+// `/zones` y `/zones/resolve` — defaults genéricos para que cualquier
+// pantalla que los llame (hallazgo I1: `useQuote` ahora resuelve el "visto"
+// contra `cart.zoneId` + `api.zones()`; `address.tsx` ahora muestra la zona
+// resuelta en vivo, I11) no rompa por `onUnhandledRequest: 'error'` en los
+// archivos de test que no pisan estos handlers con los suyos propios.
+const fakeZone: PublicZoneDto = { id: 'zone-1', name: 'Zona de prueba', deliveryFeeCents: 50000, etaMinMinutes: 20, etaMaxMinutes: 35 };
+const fakeResolvedZone = {
+  zoneId: 'zone-1',
+  name: 'Zona de prueba',
+  deliveryFeeCents: 50000,
+  etaMinMinutes: 20,
+  etaMaxMinutes: 35,
+};
+
+// Catálogo mínimo para `OrderSummary` (hallazgo I11) — un único producto
+// genérico, suficiente para que `describeLine` no se rompa con arrays
+// vacíos (confirmado leyendo `lib/cart/describe.ts`), sin tener que
+// mantener una copia del catálogo real en cada test de checkout.
+const fakeCatalog: PublicCatalogDto = {
+  categories: [
+    {
+      id: 'cat-1',
+      name: 'Pizzas',
+      products: [
+        {
+          id: 'prod-1',
+          name: 'Muzzarella',
+          description: null,
+          imageThumbUrl: null,
+          allowsHalves: false,
+          fromPriceCents: 500000,
+        },
+      ],
+    },
+  ],
+  combos: [],
+};
+
+const fakeProduct: ProductCustomizationDto = {
+  id: 'prod-1',
+  name: 'Muzzarella',
+  description: null,
+  imageUrl: null,
+  imageThumbUrl: null,
+  allowsHalves: false,
+  sizes: [{ id: 'size-1', name: 'Grande', priceCents: 500000 }],
+  crusts: [],
+  ingredients: [],
+  modifierGroups: [],
+};
+
 // Las nueve rutas nuevas de la rebanada 2 (identidad y checkout). Ninguna
 // otra tarea de este plan agrega rutas acá — todas asumen que ya están.
 export const handlers: HttpHandler[] = [
@@ -97,6 +152,26 @@ export const handlers: HttpHandler[] = [
     return HttpResponse.json(fakeAddress);
   }),
 
+  http.get(url('/zones'), ({ request }) => {
+    recordRequest(request);
+    return HttpResponse.json([fakeZone]);
+  }),
+
+  http.get(url('/zones/resolve'), ({ request }) => {
+    recordRequest(request);
+    return HttpResponse.json(fakeResolvedZone);
+  }),
+
+  http.get(url('/catalog'), ({ request }) => {
+    recordRequest(request);
+    return HttpResponse.json(fakeCatalog);
+  }),
+
+  http.get(url('/catalog/products/:id'), ({ request }) => {
+    recordRequest(request);
+    return HttpResponse.json(fakeProduct);
+  }),
+
   http.post(url('/orders/quote'), async ({ request }) => {
     recordRequest(request);
     return HttpResponse.json(fakeQuote);
@@ -104,6 +179,22 @@ export const handlers: HttpHandler[] = [
 
   http.post(url('/orders'), async ({ request }) => {
     recordRequest(request);
+    // Hallazgo C1 de la revisión final: el backend real (ver
+    // `orders.service.ts`) sólo trata `cashChangeForCents` como "no
+    // informado" cuando el campo está AUSENTE del body — si está presente
+    // y es menor al total, responde 400. Se espeja acá para que un test
+    // pueda probar el camino real contra este mock, no sólo contra el tipo.
+    const body = (await request.clone().json()) as CreateOrderBody;
+    if (
+      body.paymentMethod === 'cash' &&
+      body.cashChangeForCents !== undefined &&
+      body.cashChangeForCents < fakeQuote.totalCents
+    ) {
+      return HttpResponse.json(
+        { message: 'El vuelto debe ser mayor o igual al total del pedido' },
+        { status: 400 },
+      );
+    }
     return HttpResponse.json(fakeOrder);
   }),
 

@@ -8,14 +8,17 @@ export interface LoyaltySectionProps {
   /** Saldo de sellos del cliente (Task 1: `api.loyalty`) — `rewards[].affordable` ya viene calculado por el backend. */
   balance: LoyaltyBalanceDto;
   selectedRewardId: string | null;
-  onSelect: (rewardId: string) => void;
+  /** `null` para deseleccionar (hallazgo I6 de la revisión final). */
+  onSelect: (rewardId: string | null) => void;
 }
 
 /**
  * Sellos y premios del checkout — Task 12 de la rebanada 2 (identidad y
  * checkout). Un premio `affordable` es tocable y notifica `onSelect`; uno que
  * no alcanza se muestra apagado, sin `Pressable`, y dice cuántos sellos
- * faltan.
+ * faltan. Tocar el premio YA elegido lo deselecciona (I6 de la revisión
+ * final) — antes volvía a elegir el mismo, sin forma de sacarlo del pedido
+ * sin elegir otro.
  */
 export function LoyaltySection({ balance, selectedRewardId, onSelect }: LoyaltySectionProps) {
   return (
@@ -38,7 +41,11 @@ export function LoyaltySection({ balance, selectedRewardId, onSelect }: LoyaltyS
 
         const selected = reward.id === selectedRewardId;
         return (
-          <Pressable key={reward.id} onPress={() => onSelect(reward.id)} testID={`loyalty-reward-${reward.id}`}>
+          <Pressable
+            key={reward.id}
+            onPress={() => onSelect(selected ? null : reward.id)}
+            testID={`loyalty-reward-${reward.id}`}
+          >
             <View style={[styles.reward, selected ? styles.rewardSelected : undefined]}>
               <AppText variant="body">{reward.name}</AppText>
             </View>

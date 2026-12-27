@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 import * as Google from 'expo-auth-session/providers/google';
 
 import { AppButton } from '@/components/ui/button';
@@ -29,6 +29,12 @@ export default function LoginScreen() {
   const { signIn } = useSession();
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // Hallazgo I2 de la revisión final: si se llegó acá porque un 401 a mitad
+  // del checkout redirigió con `?addressId=` (ver `useRedirectOnSignOut`),
+  // volvemos derecho a esa dirección después de loguearse de nuevo, en vez
+  // de mandar siempre a la pantalla de dirección — el cliente no tiene que
+  // volver a elegir el pin ni completar el formulario de nuevo.
+  const { addressId } = useLocalSearchParams<{ addressId?: string }>();
 
   const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
     clientId: GOOGLE_CLIENT_ID ?? '',
@@ -37,7 +43,8 @@ export default function LoginScreen() {
   // Flujo real (recién va a poder ejercitarse cuando exista un client ID):
   // el hook de Google resuelve con un `id_token` → se lo mandamos a nuestro
   // backend (`api.loginWithGoogle`), que devuelve el `accessToken` propio de
-  // la app → `signIn` lo persiste → navegamos a la dirección.
+  // la app → `signIn` lo persiste → navegamos a la dirección (o de vuelta al
+  // checkout, si veníamos de ahí).
   useEffect(() => {
     if (response?.type !== 'success') {
       return;
@@ -55,7 +62,16 @@ export default function LoginScreen() {
         const authResponse = await api.loginWithGoogle(idToken);
         await signIn(authResponse.accessToken);
         if (!cancelled) {
-          router.replace('/(customer)/address');
+          // Ver el comentario de `addressId` más arriba. La rama se escribe
+          // inline (no a través de una variable intermedia `string`) para
+          // que `expo-router` pueda seguir verificando cada literal contra
+          // sus rutas tipadas — una variable `string` ancha rompería esa
+          // inferencia.
+          if (addressId) {
+            router.replace(`/(customer)/checkout?addressId=${addressId}`);
+          } else {
+            router.replace('/(customer)/address');
+          }
         }
       } catch {
         if (!cancelled) {
@@ -71,7 +87,7 @@ export default function LoginScreen() {
     return () => {
       cancelled = true;
     };
-  }, [response, signIn]);
+  }, [response, signIn, addressId]);
 
   const isGoogleConfigured = Boolean(GOOGLE_CLIENT_ID);
 
@@ -120,7 +136,9 @@ export default function LoginScreen() {
             label="Usar el camino de desarrollo"
             variant="secondary"
             testID="login-dev-path-button"
-            onPress={() => router.push('/(customer)/dev-login')}
+            onPress={() =>
+              router.push(addressId ? `/(customer)/dev-login?addressId=${addressId}` : '/(customer)/dev-login')
+            }
           />
         ) : null}
       </ScrollView>

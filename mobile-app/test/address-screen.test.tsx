@@ -1,10 +1,10 @@
-import { fireEvent, render, screen } from '@testing-library/react-native';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
 import { http, HttpResponse } from 'msw';
 
 import { API_BASE_URL } from '@/lib/api/client';
 import type { AddressDto } from '@/types/api';
 
-import { lastRequest } from './request-log';
+import { requestsTo } from './request-log';
 import { server } from './server';
 
 const mockPush = jest.fn();
@@ -34,6 +34,17 @@ jest.mock('@/components/address/osm-map', () => {
     ),
   };
 });
+
+// Hallazgo I2 de la revisión final — ver el mismo mock en
+// `checkout-payment.test.tsx`: `address.tsx` ahora necesita `useSession()`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
 
 // Importado después de los jest.mock de arriba.
 // eslint-disable-next-line import/first
@@ -95,7 +106,15 @@ describe('AddressScreen', () => {
     await fillForm();
     await fireEvent.press(screen.getByTestId('address-continue-button'));
 
-    expect(await lastRequest().json()).toEqual({
+    await waitFor(() => expect(mockPush).toHaveBeenCalled());
+
+    // Hallazgo I11 de la revisión final: la pantalla ahora también llama a
+    // `api.resolveZone` (para mostrar la zona/envío en vivo) cada vez que el
+    // pin cambia — `requestsTo('/addresses')` filtra por path, así que sólo
+    // ve el POST de guardar, nunca esos GET de `/zones/resolve` que `lastRequest()`
+    // (el request MÁS RECIENTE de cualquier tipo) podría devolver en su lugar.
+    const saveCalls = requestsTo('/addresses');
+    expect(await saveCalls[saveCalls.length - 1].json()).toEqual({
       label: 'Casa',
       lat: -31.54,
       lng: -68.53,
@@ -139,5 +158,72 @@ describe('AddressScreen', () => {
     await render(<AddressScreen />);
 
     expect(screen.getByText(/esa dirección ya no está disponible/i)).toBeOnTheScreen();
+  });
+
+  it('hallazgo I9: un GPS que resuelve tarde no pisa un pin que el cliente ya movió', async () => {
+    mockRequestForegroundPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    let resolveGps: (value: { coords: { latitude: number; longitude: number } }) => void = () => {};
+    mockGetCurrentPositionAsync.mockReturnValue(
+      new Promise((resolve) => {
+        resolveGps = resolve;
+      }),
+    );
+
+    await render(<AddressScreen />);
+
+    // El cliente arrastra el pin ANTES de que el GPS resuelva.
+    await fireEvent.press(screen.getByTestId('osm-map'));
+
+    // El GPS "tardío" resuelve recién ahora, con una coordenada distinta a
+    // la que el cliente ya eligió a mano.
+    await act(async () => {
+      resolveGps({ coords: { latitude: -31.6, longitude: -68.6 } });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await fillForm();
+    await fireEvent.press(screen.getByTestId('address-continue-button'));
+    await waitFor(() => expect(mockPush).toHaveBeenCalled());
+
+    const saveCalls = requestsTo('/addresses');
+    const saved = (await saveCalls[saveCalls.length - 1].json()) as { lat: number; lng: number };
+    // Si el GPS tardío hubiera pisado el pin, esto sería -31.6/-68.6.
+    expect(saved.lat).toBe(-31.54);
+    expect(saved.lng).toBe(-68.53);
+  });
+
+  it('hallazgo I11: muestra la zona resuelta y su envío', async () => {
+    server.use(
+      http.get(url('/zones/resolve'), () =>
+        HttpResponse.json({
+          zoneId: 'zone-1',
+          name: 'Zona Centro',
+          deliveryFeeCents: 75000,
+          etaMinMinutes: 15,
+          etaMaxMinutes: 30,
+        }),
+      ),
+    );
+
+    await render(<AddressScreen />);
+
+    expect(await screen.findByTestId('address-zone-info')).toHaveTextContent(/Zona Centro/);
+    expect(screen.getByTestId('address-zone-info')).toHaveTextContent(/\$750/);
+  });
+
+  it('hallazgo I11: si el permiso de ubicación se negó, ofrece un botón para volver a pedirlo', async () => {
+    mockRequestForegroundPermissionsAsync.mockResolvedValue({ status: 'denied' });
+
+    await render(<AddressScreen />);
+
+    const retryButton = await screen.findByTestId('address-retry-location-button');
+
+    mockRequestForegroundPermissionsAsync.mockResolvedValue({ status: 'granted' });
+    mockGetCurrentPositionAsync.mockResolvedValue({ coords: { latitude: -31.6, longitude: -68.6 } });
+
+    await fireEvent.press(retryButton);
+
+    await waitFor(() => expect(screen.getByTestId('osm-map').props.center).toEqual({ lat: -31.6, lng: -68.6 }));
   });
 });

@@ -23,6 +23,17 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockSearchParams,
 }));
 
+// Hallazgo I2 de la revisión final — ver el mismo mock en
+// `checkout-payment.test.tsx`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
 // Importado después del jest.mock de arriba.
 // eslint-disable-next-line import/first
 import CheckoutScreen from '@/app/(customer)/checkout';
@@ -129,6 +140,10 @@ beforeEach(async () => {
   server.use(
     http.get(url('/addresses'), () => HttpResponse.json([ADDRESS])),
     http.get(url('/zones/resolve'), () => HttpResponse.json(RESOLVED_ZONE)),
+    // Hallazgo I1 — ver el mismo handler en `checkout-payment.test.tsx`.
+    http.get(url('/zones'), () =>
+      HttpResponse.json([{ id: 'zone-1', name: 'Centro', deliveryFeeCents: DELIVERY_FEE_CENTS, etaMinMinutes: 20, etaMaxMinutes: 35 }]),
+    ),
     http.get(url('/loyalty/me'), () => HttpResponse.json(BALANCE)),
     http.post(url('/orders/quote'), async ({ request }) => {
       const body = (await request.json()) as QuoteOrderBody;
@@ -152,5 +167,19 @@ describe('CheckoutScreen — sellos', () => {
     await render(<CheckoutScreen />, { wrapper: CartProvider });
 
     expect(await screen.findByText(/te faltan 3/i)).toBeOnTheScreen();
+  });
+
+  test('hallazgo I6: tocar de nuevo un premio ya elegido lo deselecciona', async () => {
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+    await screen.findByTestId('checkout-total');
+
+    const reward = await screen.findByText('Porción de postre');
+    fireEvent.press(reward);
+    await waitFor(() => expect(lastQuoteBody().loyaltyRewardId).toBe('reward-1'));
+
+    // Antes de este hallazgo, `onSelect` siempre volvía a elegir el mismo
+    // premio — no había forma de sacarlo sin cambiar a otro.
+    fireEvent.press(screen.getByText('Porción de postre'));
+    await waitFor(() => expect(lastQuoteBody().loyaltyRewardId).toBeUndefined());
   });
 });

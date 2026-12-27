@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { router, useLocalSearchParams } from 'expo-router';
 
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
@@ -28,6 +28,10 @@ export default function DevLoginScreen() {
   const [token, setToken] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // Hallazgo I2 de la revisión final — mismo motivo que `login.tsx`: si se
+  // llegó acá con `?addressId=` (un 401 a mitad del checkout, o el enlace de
+  // `login.tsx` que ya lo reenvía), volvemos derecho al checkout.
+  const { addressId } = useLocalSearchParams<{ addressId?: string }>();
 
   if (!__DEV__) {
     return (
@@ -47,7 +51,13 @@ export default function DevLoginScreen() {
     setErrorMessage(null);
     try {
       await signIn(token);
-      router.replace('/(customer)/address');
+      // Ver el comentario de `addressId` más arriba — inline, no a través de
+      // una variable `string` ancha (ver el mismo comentario en `login.tsx`).
+      if (addressId) {
+        router.replace(`/(customer)/checkout?addressId=${addressId}`);
+      } else {
+        router.replace('/(customer)/address');
+      }
     } catch {
       setErrorMessage('No se pudo iniciar sesión con ese token.');
     } finally {

@@ -31,6 +31,21 @@ jest.mock('expo-web-browser', () => ({
   openAuthSessionAsync: (...args: unknown[]) => mockOpenAuthSessionAsync(...args),
 }));
 
+// Hallazgo I2 de la revisión final: `checkout.tsx` ahora llama a
+// `useSession()` (vía `useRedirectOnSignOut`) — sin este mock, cualquier
+// test de este archivo tira "useSession() necesita un <SessionProvider>".
+// Sesión siempre presente e hidratada acá: el 401-mid-checkout en sí se
+// prueba en `session.test.tsx`/el hook dedicado, no en cada archivo de
+// checkout.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
 // Importados después de los jest.mock de arriba.
 // eslint-disable-next-line import/first
 import CheckoutScreen from '@/app/(customer)/checkout';
@@ -149,6 +164,14 @@ beforeEach(async () => {
   server.use(
     http.get(url('/addresses'), () => HttpResponse.json([ADDRESS])),
     http.get(url('/zones/resolve'), () => HttpResponse.json(RESOLVED_ZONE)),
+    // Hallazgo I1 de la revisión final: `useQuote` ahora resuelve el "visto"
+    // contra `cart.zoneId` ('zone-1', ver `buildCart`) + `api.zones()`, no
+    // más contra `AddressDto.deliveryFeeCents` — mismo envío que el resto de
+    // este archivo (cero absorción, a propósito: no es lo que este archivo
+    // está probando).
+    http.get(url('/zones'), () =>
+      HttpResponse.json([{ id: 'zone-1', name: 'Centro', deliveryFeeCents: DELIVERY_FEE_CENTS, etaMinMinutes: 20, etaMaxMinutes: 35 }]),
+    ),
     http.post(url('/orders/quote'), async ({ request }) => {
       recordRequest(request);
       return HttpResponse.json(QUOTE);
@@ -251,8 +274,12 @@ describe('CheckoutScreen — pago y confirmación', () => {
     expect(mockReplace).not.toHaveBeenCalled();
   });
 
-  test('si el local cerró mientras tanto, el 409 tiene su propio mensaje', async () => {
-    // Review Focus 3: el local cerró entre que el cliente cotizó y confirmó.
+  test('si el local cerró mientras tanto, el 409 muestra el mensaje tal cual lo manda el backend', async () => {
+    // Review Focus 3 + hallazgo I10 de la revisión final: antes, CUALQUIER
+    // 409 mostraba el mismo texto fijo ("El local acaba de cerrar"), aunque
+    // el backend distingue local cerrado / en pausa / sellos insuficientes
+    // con mensajes propios. Ahora se muestra `err.message` tal cual — en
+    // este caso, literalmente "Local cerrado".
     server.use(http.post(url('/orders'), () => HttpResponse.json({ message: 'Local cerrado' }, { status: 409 })));
 
     await render(<CheckoutScreen />, { wrapper: CartProvider });
@@ -260,7 +287,52 @@ describe('CheckoutScreen — pago y confirmación', () => {
 
     await fireEvent.press(screen.getByTestId('checkout-confirm'));
 
-    expect(await screen.findByText(/el local acaba de cerrar/i)).toBeOnTheScreen();
+    expect(await screen.findByText(/^local cerrado$/i)).toBeOnTheScreen();
     expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  test('un 400 de mínimo de compra muestra el mensaje propio del backend, no uno genérico', async () => {
+    // Hallazgo I10: el 400 por mínimo de compra también caía antes en el
+    // mensaje genérico ("No pudimos crear tu pedido…").
+    server.use(
+      http.post(url('/orders'), () =>
+        HttpResponse.json({ message: 'El pedido no alcanza el mínimo de compra' }, { status: 400 }),
+      ),
+    );
+
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+    await screen.findByTestId('checkout-total');
+
+    await fireEvent.press(screen.getByTestId('checkout-confirm'));
+
+    expect(await screen.findByText(/el pedido no alcanza el mínimo de compra/i)).toBeOnTheScreen();
+    expect(mockReplace).not.toHaveBeenCalled();
+  });
+
+  test('hallazgo C1: pagar en efectivo sin escribir el vuelto crea el pedido sin mandar cashChangeForCents', async () => {
+    // Antes, el estado arrancaba en `0` y SIEMPRE se mandaba — el backend
+    // real rechaza cualquier `cashChangeForCents` menor al total, y `0` lo
+    // es siempre. Acá el mock de `/orders` de este archivo (`respondToOrder`)
+    // no valida nada — lo que se prueba es que, sin tocar el campo, el body
+    // NO INCLUYE la propiedad en absoluto.
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+    await screen.findByTestId('checkout-total');
+
+    await fireEvent.press(screen.getByTestId('checkout-confirm'));
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/(customer)/order/ord-1'));
+    expect(await createBody()).not.toHaveProperty('cashChangeForCents');
+  });
+
+  test('hallazgo C1: un monto que no alcanza para el total deshabilita Confirmar', async () => {
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+    await screen.findByTestId('checkout-total');
+
+    // El total de esta pantalla es $6.320 (QUOTE.totalCents = 632000) — $100 no alcanza.
+    await fireEvent.changeText(screen.getByTestId('cash-change-input'), '100');
+
+    expect(screen.getByTestId('checkout-cash-not-enough')).toBeOnTheScreen();
+    expect(screen.getByTestId('checkout-confirm')).toBeDisabled();
+    expect(createCalls()).toHaveLength(0);
   });
 });

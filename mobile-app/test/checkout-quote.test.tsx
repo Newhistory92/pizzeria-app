@@ -30,6 +30,17 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockSearchParams,
 }));
 
+// Hallazgo I2 de la revisión final: ver el mismo mock en
+// `checkout-payment.test.tsx` — `checkout.tsx` ahora necesita `useSession()`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
 // Importado después del jest.mock de arriba.
 // eslint-disable-next-line import/first
 import CheckoutScreen from '@/app/(customer)/checkout';
@@ -125,6 +136,16 @@ beforeEach(async () => {
   server.use(
     http.get(url('/addresses'), () => HttpResponse.json([ADDRESS])),
     http.get(url('/zones/resolve'), () => HttpResponse.json(RESOLVED_ZONE)),
+    // Hallazgo I1 de la revisión final: el "visto" ya no sale de
+    // `AddressDto.deliveryFeeCents` (ésa la calcula el backend EN VIVO, no es
+    // ninguna foto vieja — ver `addresses.controller.ts`) sino de
+    // `cart.zoneId` resuelto contra `api.zones()`. Esta zona es a propósito
+    // la única fuente de SEEN_DELIVERY_FEE_CENTS en todo este archivo.
+    http.get(url('/zones'), () =>
+      HttpResponse.json([
+        { id: 'zone-1', name: 'Centro', deliveryFeeCents: SEEN_DELIVERY_FEE_CENTS, etaMinMinutes: 20, etaMaxMinutes: 35 },
+      ]),
+    ),
     http.post(url('/orders/quote'), async ({ request }) => {
       recordRequest(request);
       return HttpResponse.json(QUOTE);
@@ -165,6 +186,55 @@ describe('CheckoutScreen — cotización', () => {
     await screen.findByTestId('checkout-total');
     expect((await quoteBody()).quotedDeliveryFeeCents).toBe(160000);
   });
+
+  test('hallazgo I1: con dos zonas de tarifa distinta, el tope de absorción entra en juego de verdad', async () => {
+    // Antes de este hallazgo, `useQuote` anclaba el "visto" a
+    // `AddressDto.deliveryFeeCents` — que el backend calcula EN VIVO contra
+    // la MISMA zona que `resolveZone` (ver `addresses.controller.ts`), así
+    // que "visto" y "real" terminaban siendo casi siempre el mismo número y
+    // el tope nunca se ejercitaba de verdad. Este test usa DOS zonas con
+    // tarifa distinta (SEEN_DELIVERY_FEE_CENTS=160000, vía `/zones`, contra
+    // REAL_DELIVERY_FEE_CENTS=190000, vía `/zones/resolve`) y confirma tanto
+    // que el cliente paga el total más bajo (el del servidor, que ya aplicó
+    // el tope) como que el aviso de "te mantenemos el envío" queda visible.
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+
+    expect(await screen.findByTestId('checkout-total')).toHaveTextContent('$6.320');
+    expect(screen.getByText(/te mantenemos el envío/i)).toBeOnTheScreen();
+    expect((await quoteBody()).quotedDeliveryFeeCents).toBe(160000);
+  });
+});
+
+describe('CheckoutScreen — hallazgo I4 de la revisión final (sin salida ante una dirección inválida)', () => {
+  test('un 404 al resolver la zona manda de vuelta a elegir otra dirección', async () => {
+    server.use(http.get(url('/zones/resolve'), () => HttpResponse.json({ message: 'No se encontró' }, { status: 404 })));
+
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+
+    await waitFor(() => expect(mockReplace).toHaveBeenCalledWith('/(customer)/address?invalidAddress=1'));
+  });
+
+  test('un error de red/servidor al calcular el envío ofrece reintentar, no deja sin salida', async () => {
+    let shouldFail = true;
+    server.use(
+      http.get(url('/zones/resolve'), () => {
+        if (shouldFail) {
+          return HttpResponse.json({ message: 'Error interno' }, { status: 500 });
+        }
+        return HttpResponse.json(RESOLVED_ZONE);
+      }),
+    );
+
+    await render(<CheckoutScreen />, { wrapper: CartProvider });
+
+    expect(await screen.findByTestId('checkout-zone-error')).toBeOnTheScreen();
+    expect(mockReplace).not.toHaveBeenCalled();
+
+    shouldFail = false;
+    await fireEvent.press(screen.getByTestId('checkout-zone-retry-button'));
+
+    expect(await screen.findByTestId('checkout-total')).toBeOnTheScreen();
+  });
 });
 
 describe('useQuote — recotización por vencimiento', () => {
@@ -200,7 +270,13 @@ describe('useQuote — recotización por vencimiento', () => {
       quoteExpiresAt: new Date(now + 10 * 60_000).toISOString(),
     };
 
-    jest.spyOn(api, 'addresses').mockResolvedValue([ADDRESS]);
+    // Hallazgo I1: el hook ya no llama a `api.addresses()` para el "visto"
+    // (ver el handler de `/zones` de arriba) — acá se mockea `api.zones()`
+    // directo, igual razón que `api.quoteOrder` abajo (fake timers + red
+    // real no se llevan bien).
+    jest.spyOn(api, 'zones').mockResolvedValue([
+      { id: 'zone-1', name: 'Centro', deliveryFeeCents: SEEN_DELIVERY_FEE_CENTS, etaMinMinutes: 20, etaMaxMinutes: 35 },
+    ]);
     const quoteOrderSpy = jest
       .spyOn(api, 'quoteOrder')
       .mockResolvedValueOnce(FAR_QUOTE)

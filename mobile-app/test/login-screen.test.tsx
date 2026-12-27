@@ -2,11 +2,17 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react-nativ
 
 const mockRouterReplace = jest.fn();
 const mockRouterPush = jest.fn();
+// Hallazgo I2 de la revisión final: `login.tsx`/`dev-login.tsx` ahora leen
+// `addressId` de la URL (para volver derecho al checkout después de
+// loguearse, si un 401 a mitad del checkout fue lo que mandó acá) — por
+// defecto, sin ningún test que lo pise, no hay ninguno.
+let mockSearchParams: Record<string, string> = {};
 jest.mock('expo-router', () => ({
   router: {
     replace: (...args: unknown[]) => mockRouterReplace(...args),
     push: (...args: unknown[]) => mockRouterPush(...args),
   },
+  useLocalSearchParams: () => mockSearchParams,
 }));
 
 const mockSignIn = jest.fn();
@@ -38,6 +44,7 @@ beforeEach(() => {
   mockSignIn.mockReset().mockResolvedValue(undefined);
   mockPromptAsync.mockReset();
   mockUseIdTokenAuthRequest.mockReset().mockReturnValue([{}, null, mockPromptAsync]);
+  mockSearchParams = {};
 });
 
 afterEach(() => {
@@ -71,6 +78,16 @@ describe('LoginScreen', () => {
     await fireEvent.press(googleButton);
     expect(mockPromptAsync).not.toHaveBeenCalled();
   });
+
+  test('hallazgo I2: con addressId en la URL, el camino de desarrollo lo reenvía', async () => {
+    mockSearchParams = { addressId: 'addr-1' };
+
+    await render(<LoginScreen />);
+
+    await fireEvent.press(screen.getByTestId('login-dev-path-button'));
+
+    expect(mockRouterPush).toHaveBeenCalledWith('/(customer)/dev-login?addressId=addr-1');
+  });
 });
 
 describe('DevLoginScreen', () => {
@@ -82,6 +99,19 @@ describe('DevLoginScreen', () => {
 
     await waitFor(() => expect(mockRouterReplace).toHaveBeenCalledWith('/(customer)/address'));
     expect(mockSignIn).toHaveBeenCalledWith('jwt-de-prueba');
+  });
+
+  test('hallazgo I2: con addressId en la URL, vuelve derecho al checkout en vez de a la dirección', async () => {
+    mockSearchParams = { addressId: 'addr-1' };
+
+    await render(<DevLoginScreen />);
+
+    await fireEvent.changeText(screen.getByTestId('dev-token-input'), 'jwt-de-prueba');
+    await fireEvent.press(screen.getByText('Entrar como cliente de prueba'));
+
+    await waitFor(() =>
+      expect(mockRouterReplace).toHaveBeenCalledWith('/(customer)/checkout?addressId=addr-1'),
+    );
   });
 
   test('la entrada de desarrollo no existe fuera de __DEV__', async () => {

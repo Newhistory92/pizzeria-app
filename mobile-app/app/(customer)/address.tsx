@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { ScrollView, StyleSheet, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
@@ -6,10 +6,14 @@ import * as Location from 'expo-location';
 
 import { OsmMap, type MapPoint } from '@/components/address/osm-map';
 import { AppButton } from '@/components/ui/button';
+import { formatPriceARS } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { useAddresses } from '@/hooks/use-addresses';
+import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
+import { ApiError } from '@/lib/api/client';
+import { api } from '@/lib/api/endpoints';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
-import type { AddressDto } from '@/types/api';
+import type { AddressDto, ResolveZoneResponse } from '@/types/api';
 
 /** Centro de San Juan capital — fallback del pin mientras no hay GPS real o si se deniega el permiso. */
 const SAN_JUAN_CENTER: MapPoint = { lat: -31.5375, lng: -68.5364 };
@@ -31,40 +35,109 @@ export default function AddressScreen() {
   const router = useRouter();
   const { invalidAddress } = useLocalSearchParams<{ invalidAddress?: string }>();
   const { addresses, create } = useAddresses();
+  useRedirectOnSignOut();
 
+  // Hallazgo I9 de la revisión final: `initialCenter` (el centro con el que
+  // se construye el mapa) y `pin` (la posición actual, la que se guarda) son
+  // dos estados DISTINTOS a propósito. `initialCenter` sólo cambia cuando el
+  // GPS resuelve y el cliente todavía no movió el pin a mano — nunca por un
+  // `dragend` — así que es lo único que se le pasa a `<OsmMap center={...}>`:
+  // si `center` estuviera atado a `pin` (como antes), cada arrastre
+  // regeneraría el HTML completo del WebView (recarga Leaflet, se pierde el
+  // zoom). `pin` sigue siendo la única fuente de la coordenada que se guarda.
+  const [initialCenter, setInitialCenter] = useState<MapPoint>(SAN_JUAN_CENTER);
   const [pin, setPin] = useState<MapPoint>(SAN_JUAN_CENTER);
   const [label, setLabel] = useState('');
   const [formattedAddress, setFormattedAddress] = useState('');
   const [referenceNote, setReferenceNote] = useState('');
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const [locationDenied, setLocationDenied] = useState(false);
+
+  // `true` en cuanto el cliente arrastra el pin — un GPS que resuelve TARDE
+  // (después de ese arrastre) no puede pisarlo (I9: la mitad "race" del
+  // hallazgo). `useRef`, no estado: no hace falta re-renderizar por esto, y
+  // tiene que poder leerse de forma síncrona apenas se mueve el pin.
+  const hasManualPin = useRef(false);
+  const isMountedRef = useRef(true);
+  useEffect(
+    () => () => {
+      isMountedRef.current = false;
+    },
+    [],
+  );
 
   // Se pide el permiso de ubicación ya al montar — a diferencia de
   // `zone.tsx`, acá el pin necesita un punto de partida apenas se ve el
-  // mapa. Si se deniega o falla, el pin se queda en `SAN_JUAN_CENTER`; nunca
-  // bloquea el resto de la pantalla.
+  // mapa. Si se deniega o falla, el pin se queda en `SAN_JUAN_CENTER` y se
+  // ofrece un botón para volver a pedirlo (I11: antes no había forma de
+  // reintentarlo sin salir de la pantalla).
+  const requestLocation = useCallback(async () => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') {
+        if (isMountedRef.current) {
+          setLocationDenied(true);
+        }
+        return;
+      }
+      if (isMountedRef.current) {
+        setLocationDenied(false);
+      }
+      const position = await Location.getCurrentPositionAsync();
+      if (isMountedRef.current && !hasManualPin.current) {
+        const gpsPoint = { lat: position.coords.latitude, lng: position.coords.longitude };
+        setInitialCenter(gpsPoint);
+        setPin(gpsPoint);
+      }
+    } catch {
+      if (isMountedRef.current) {
+        setLocationDenied(true);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    requestLocation();
+  }, [requestLocation]);
+
+  const handlePinMove = (point: MapPoint) => {
+    hasManualPin.current = true;
+    setPin(point);
+  };
+
+  // Zona resuelta EN VIVO para el pin actual (I11, §7.13 del spec) — mismo
+  // endpoint que ya usa `useZones().locateZone`/`checkout.tsx`, nunca una
+  // zona calculada a mano acá. Es sólo informativo: guardar la dirección
+  // sigue mandando lat/lng tal cual, y es el backend quien decide la zona de
+  // verdad al crearla.
+  const [resolvedZone, setResolvedZone] = useState<ResolveZoneResponse | null>(null);
+  const [zoneLookup, setZoneLookup] = useState<'loading' | 'resolved' | 'outOfArea' | 'error'>('loading');
+
   useEffect(() => {
     let cancelled = false;
+    setZoneLookup('loading');
 
     (async () => {
       try {
-        const { status } = await Location.requestForegroundPermissionsAsync();
-        if (status !== 'granted' || cancelled) {
+        const zone = await api.resolveZone(pin.lat, pin.lng);
+        if (!cancelled) {
+          setResolvedZone(zone);
+          setZoneLookup('resolved');
+        }
+      } catch (cause) {
+        if (cancelled) {
           return;
         }
-        const position = await Location.getCurrentPositionAsync();
-        if (!cancelled) {
-          setPin({ lat: position.coords.latitude, lng: position.coords.longitude });
-        }
-      } catch {
-        // Se queda en SAN_JUAN_CENTER.
+        setResolvedZone(null);
+        setZoneLookup(cause instanceof ApiError && cause.status === 404 ? 'outOfArea' : 'error');
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [pin.lat, pin.lng]);
 
   const goToCheckout = (addressId: string) => {
     router.push(`/(customer)/checkout?addressId=${addressId}`);
@@ -135,8 +208,28 @@ export default function AddressScreen() {
         <AppText variant="title">Nueva dirección</AppText>
         <AppText variant="body">Arrastrá el pin hasta tu ubicación exacta.</AppText>
         <View style={styles.map}>
-          <OsmMap center={pin} onPinMove={setPin} />
+          <OsmMap center={initialCenter} onPinMove={handlePinMove} />
         </View>
+
+        {locationDenied ? (
+          <AppButton
+            label="Volver a pedir mi ubicación"
+            variant="secondary"
+            testID="address-retry-location-button"
+            onPress={requestLocation}
+          />
+        ) : null}
+
+        {zoneLookup === 'resolved' && resolvedZone ? (
+          <AppText variant="label" testID="address-zone-info">
+            {resolvedZone.name} · Envío {formatPriceARS(resolvedZone.deliveryFeeCents)}
+          </AppText>
+        ) : null}
+        {zoneLookup === 'outOfArea' ? (
+          <AppText variant="label" style={styles.warning} testID="address-zone-out-of-area">
+            Ese punto queda fuera de nuestra zona de reparto.
+          </AppText>
+        ) : null}
 
         <TextInput
           testID="address-label-input"

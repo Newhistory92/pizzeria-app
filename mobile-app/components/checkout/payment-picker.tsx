@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/button';
-import { formatPriceARS } from '@/components/ui/price';
+import { formatPriceARS, parsePriceARSInput } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { PaymentMethod } from '@/types/api';
@@ -13,11 +13,14 @@ export interface PaymentPickerProps {
   /**
    * Vuelto pedido, YA EN CENTAVOS — lo que la pantalla (Task 14) guarda en su
    * propio estado para mandar en `CreateOrderBody.cashChangeForCents`. `null`
-   * mientras el cliente no tipeó nada. Sólo importa con `value === 'cash'`.
+   * mientras el cliente no tipeó nada (o borró lo que había tipeado) — nunca
+   * `0`: el backend sólo trata como "no informado" el campo ausente, y `0` es
+   * siempre `< totalCents`, así que mandarlo rompe la creación del pedido
+   * (hallazgo C1 de la revisión final). Sólo importa con `value === 'cash'`.
    */
   cashChangeForCents: number | null;
-  /** Notifica el vuelto pedido, ya convertido a centavos. */
-  onCashChange: (cents: number) => void;
+  /** Notifica el vuelto pedido, ya convertido a centavos (o `null` si el campo quedó vacío/inválido). */
+  onCashChange: (cents: number | null) => void;
   /** Total de la cotización firmada — para calcular el vuelto a mostrar. */
   totalCents: number;
 }
@@ -29,21 +32,26 @@ export interface PaymentPickerProps {
  * mismos testIDs (`checkout-payment-cash`/`checkout-payment-mercadopago`)
  * porque el test de esa tarea (`checkout-quote.test.tsx`) los toca.
  *
- * El campo de vuelto en efectivo recibe PESOS (lo que el cliente tipea, un
- * billete real de uso común como "10000"), y convierte a centavos antes de
- * notificar — `cashChangeForCents` que llega como prop ya está en centavos,
- * nunca se vuelve a convertir.
+ * El campo de vuelto en efectivo recibe PESOS, con el formato es-AR que el
+ * cliente tipea de verdad (punto de miles opcional: "10000" o "10.000" son
+ * lo mismo) — `parsePriceARSInput` (hallazgo C1) es quien lo interpreta,
+ * nunca `Number(text)` directo. Vacío o imposible de interpretar notifica
+ * `null`, no `0`.
  */
 export function PaymentPicker({ value, onChange, cashChangeForCents, onCashChange, totalCents }: PaymentPickerProps) {
   const [draftPesos, setDraftPesos] = useState('');
 
   const handleChangeText = (text: string) => {
     setDraftPesos(text);
-    const pesos = Number(text);
-    onCashChange(Number.isFinite(pesos) ? Math.round(pesos * 100) : 0);
+    onCashChange(parsePriceARSInput(text));
   };
 
   const hasEnoughForChange = cashChangeForCents !== null && cashChangeForCents >= totalCents;
+  // El cliente escribió algo, pero no alcanza el total: se lo decimos en el
+  // campo y no dejamos confirmar (Task `checkout.tsx` deshabilita
+  // `checkout-confirm` con este mismo criterio) — no hace falta esperar al
+  // 400 del servidor para avisarlo.
+  const notEnoughForChange = cashChangeForCents !== null && cashChangeForCents < totalCents;
 
   return (
     <View style={styles.container}>
@@ -64,7 +72,7 @@ export function PaymentPicker({ value, onChange, cashChangeForCents, onCashChang
 
       {value === 'cash' ? (
         <View style={styles.cashSection}>
-          <AppText variant="label">¿Con cuánto pagás?</AppText>
+          <AppText variant="label">¿Con cuánto pagás? (opcional)</AppText>
           <TextInput
             testID="cash-change-input"
             value={draftPesos}
@@ -79,10 +87,24 @@ export function PaymentPicker({ value, onChange, cashChangeForCents, onCashChang
               Tu vuelto: {formatPriceARS(cashChangeForCents - totalCents)}
             </AppText>
           ) : null}
+          {notEnoughForChange ? (
+            <AppText variant="label" style={styles.notEnoughText} testID="checkout-cash-not-enough">
+              Ese monto no alcanza para pagar el total del pedido.
+            </AppText>
+          ) : null}
         </View>
       ) : null}
     </View>
   );
+}
+
+/** `true` cuando lo que el cliente escribió bloquea confirmar (Task `checkout.tsx` la usa en `disabled`). */
+export function cashChangeBlocksConfirm(
+  paymentMethod: PaymentMethod,
+  cashChangeForCents: number | null,
+  totalCents: number,
+): boolean {
+  return paymentMethod === 'cash' && cashChangeForCents !== null && cashChangeForCents < totalCents;
 }
 
 const styles = StyleSheet.create({
@@ -95,6 +117,9 @@ const styles = StyleSheet.create({
   },
   cashSection: {
     gap: spacing.xs,
+  },
+  notEnoughText: {
+    color: colors.terracota,
   },
   input: {
     minHeight: 48,

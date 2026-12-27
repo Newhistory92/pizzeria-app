@@ -6,6 +6,7 @@ import { AppButton } from '@/components/ui/button';
 import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { isPaymentRejected, useOrder } from '@/hooks/use-order';
+import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { OrderStatus } from '@/types/api';
@@ -17,6 +18,14 @@ import type { OrderStatus } from '@/types/api';
  * mismo — se tratan igual a propósito.
  */
 const CART_RECOVERABLE_STATUSES: OrderStatus[] = ['expired', 'rejected', 'cancelled'];
+
+/**
+ * Estados donde ya no tiene sentido decir "Llega en X–Y min" (Minor de la
+ * revisión final): vencido, rechazado o cancelado no va a llegar, y entregado
+ * ya llegó — mostrar una ventana de ETA en cualquiera de los cuatro es
+ * confuso, no informativo.
+ */
+const ETA_HIDDEN_STATUSES: OrderStatus[] = ['expired', 'rejected', 'cancelled', 'delivered'];
 
 const STATUS_TEXT: Partial<Record<OrderStatus, string>> = {
   pending_acceptance: 'Esperando que el local lo acepte.',
@@ -42,6 +51,12 @@ export default function OrderScreen() {
   const { restoreLastOrder } = useCart();
   const { order, isLoading, error, isVerifying, recheck } = useOrder(id ?? '');
 
+  // Hallazgo I2 de la revisión final: un 401 mientras se está verificando el
+  // pago (p. ej. la sesión vence durante el reintento con espera creciente de
+  // `useOrder`) dejaba al cliente mirando "no pudimos verificar el pago" para
+  // siempre, sin salida hacia el login.
+  useRedirectOnSignOut();
+
   const handleRestoreCart = () => {
     restoreLastOrder();
     router.replace('/(customer)/cart');
@@ -65,6 +80,9 @@ export default function OrderScreen() {
           <AppText variant="body" testID="order-load-error">
             {error ?? 'No pudimos cargar tu pedido.'}
           </AppText>
+          {/* Minor de la revisión final: ya existía `recheck` (vuelve a pedir
+              el pedido entero), sólo faltaba exponerlo en este estado de error. */}
+          <AppButton label="Reintentar" variant="secondary" testID="order-load-retry" onPress={recheck} />
         </View>
       </SafeAreaView>
     );
@@ -101,9 +119,11 @@ export default function OrderScreen() {
         ) : null}
 
         <Price cents={order.totalCents} testID="order-total" style={styles.totalPrice} />
-        <AppText variant="body">
-          Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
-        </AppText>
+        {!ETA_HIDDEN_STATUSES.includes(order.status) ? (
+          <AppText variant="body">
+            Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
+          </AppText>
+        ) : null}
 
         {stillAwaitingPayment ? (
           <AppButton

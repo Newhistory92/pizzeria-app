@@ -32,6 +32,17 @@ jest.mock('expo-router', () => ({
   useLocalSearchParams: () => mockSearchParams,
 }));
 
+// Hallazgo I2 de la revisión final — ver el mismo mock en
+// `checkout-payment.test.tsx`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
 // Importado después del jest.mock de arriba.
 // eslint-disable-next-line import/first
 import CheckoutScreen from '@/app/(customer)/checkout';
@@ -121,6 +132,10 @@ beforeEach(async () => {
   server.use(
     http.get(url('/addresses'), () => HttpResponse.json([ADDRESS])),
     http.get(url('/zones/resolve'), () => HttpResponse.json(RESOLVED_ZONE)),
+    // Hallazgo I1 — ver el mismo handler en `checkout-payment.test.tsx`.
+    http.get(url('/zones'), () =>
+      HttpResponse.json([{ id: 'zone-1', name: 'Centro', deliveryFeeCents: DELIVERY_FEE_CENTS, etaMinMinutes: 20, etaMaxMinutes: 35 }]),
+    ),
     http.post(url('/orders/quote'), async ({ request }) => {
       const body = (await request.json()) as QuoteOrderBody;
       if (body.couponCode === 'DESC10') {

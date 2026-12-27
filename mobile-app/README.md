@@ -79,15 +79,27 @@ etc.), probá el modo túnel: `npx expo start --tunnel`.
 
 ### 5. Recorrido de la rebanada "identidad y checkout" (login, dirección, checkout, pago)
 
-Esta rebanada agrega tres piezas nativas (guardado seguro del token con
+Esta rebanada agrega tres piezas nativas: guardado seguro del token con
 `expo-secure-store`, el mapa en `WebView`, y la vuelta por deep link de
-Mercado Pago) que **sólo funcionan de verdad en Expo Go, en un teléfono
-real** — no en el simulador web (`npm run web`), donde `expo-secure-store` no
-tiene implementación en absoluto y `react-native-webview` no soporta la
-plataforma. Por eso el diseño (§9 del design doc de esta rebanada) pide este
-recorrido físico como criterio de cierre, y no alcanza con las capturas de
-más abajo (tomadas sobre el render web, sólo para que se vean las pantallas
-sin levantar el proyecto).
+Mercado Pago. Las dos primeras **sólo funcionan de verdad en Expo Go, en un
+teléfono real** — no en el simulador web (`npm run web`), donde
+`expo-secure-store` no tiene implementación en absoluto y
+`react-native-webview` no soporta la plataforma.
+
+**Corrección (hallazgo de documentación de la revisión final, verificado
+contra la documentación oficial de Expo):** la tercera pieza, la vuelta por
+deep link, **NO funciona en Expo Go** — Expo Go usa su propio esquema
+`exp://` para los enlaces entrantes; el esquema propio de la app
+(`pizzeria://...`, declarado en `app.json`) sólo lo capta un *development
+build* (`npx expo run:android` / `npx expo run:ios`, o un build con EAS), no
+Expo Go. Hoy esto no se nota en el recorrido de abajo porque el paso 6
+(Mercado Pago) corta en un 502 antes de llegar a abrir ningún link — pero el
+día que haya credenciales reales de Mercado Pago (§7.14 del design doc) y la
+vuelta por deep link se pueda probar de punta a punta, va a hacer falta un
+development build, no alcanza con Expo Go. Por eso el diseño (§9 del design
+doc de esta rebanada) pide este recorrido físico como criterio de cierre, y
+no alcanza con las capturas de más abajo (tomadas sobre el render web, sólo
+para que se vean las pantallas sin levantar el proyecto).
 
 Con el backend y la app ya corriendo como en los pasos 1–4 de arriba:
 
@@ -126,10 +138,14 @@ Con el backend y la app ya corriendo como en los pasos 1–4 de arriba:
    calculado, y tocá "Confirmar pedido". Tiene que navegar a "Pedido
    #<número>" con el estado "Esperando que el local lo acepte."
    - Si el local está cerrado en ese momento según su horario real
-     (`business_hours`), vas a ver "El local acaba de cerrar." en vez de
-     avanzar — es el comportamiento correcto (§7.11/§7.12), no un error:
-     esperá al horario de apertura o ajustá el horario desde el dashboard de
-     Marketing/configuración para probar.
+     (`business_hours`), vas a ver el mensaje que manda el backend tal cual
+     (p. ej. "El local está cerrado en este momento.") en vez de avanzar —
+     es el comportamiento correcto (§7.11/§7.12), no un error: esperá al
+     horario de apertura o ajustá el horario desde el dashboard de
+     Marketing/configuración para probar. (Hallazgo I10 de la revisión
+     final: antes la app mostraba un texto fijo propio acá — ahora muestra
+     el mensaje del backend tal cual, que también distingue local cerrado
+     de local en pausa o de no llegar al mínimo de compra.)
 
 5. **Confirmá en el dashboard que el pedido llegó.** Abrí `/cocina` en el
    dashboard web (el mismo backend, en la compu) y verificá que el pedido
@@ -145,6 +161,13 @@ Con el backend y la app ya corriendo como en los pasos 1–4 de arriba:
    que mostrar "El pago con Mercado Pago no está disponible por ahora." con
    el botón de confirmar habilitado de nuevo (para poder cambiar a efectivo y
    reintentar), **nunca una pantalla rota o en blanco**.
+
+   Con el 502 de arriba, este paso nunca llega a abrir el navegador de
+   Mercado Pago ni a ejercitar la vuelta por deep link — así que corre bien
+   en Expo Go tal cual está. Cuando haya credenciales reales (§7.14) y se
+   quiera probar ese tramo de punta a punta, hace falta un *development
+   build* (ver la corrección más arriba): Expo Go no capta el esquema propio
+   de la app (`pizzeria://...`).
 
 ### Checklist rápido antes de abrir en el teléfono
 
