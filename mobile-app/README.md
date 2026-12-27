@@ -1,9 +1,15 @@
-# mobile-app — vitrina de la pizzería
+# mobile-app — vitrina y checkout de la pizzería
 
-App móvil del cliente (Expo + Expo Router), rebanada "fundaciones y vitrina":
-inicio, selección de zona de entrega, catálogo, personalización de producto y
-carrito, todo pre-login. El diseño completo está en
-`docs/superpowers/specs/2026-12-26-mobile-app-vitrina-design.md`.
+App móvil del cliente (Expo + Expo Router). Dos rebanadas:
+
+- **"fundaciones y vitrina"**: inicio, selección de zona de entrega, catálogo,
+  personalización de producto y carrito, todo pre-login. Diseño completo en
+  `docs/superpowers/specs/2026-12-26-mobile-app-vitrina-design.md`.
+- **"identidad y checkout"**: login (Google real, pendiente de credenciales —
+  y camino de desarrollo mientras tanto), dirección con mapa, checkout con
+  cupón/sellos/pago (efectivo o Mercado Pago) y pantalla de pedido recibido.
+  Diseño completo en
+  `docs/superpowers/specs/2026-12-26-mobile-app-checkout-design.md`.
 
 ## Abrir la app en un teléfono real con Expo Go
 
@@ -71,6 +77,75 @@ Wi-Fi que la compu) y escaneá el QR que imprime la terminal. Si el teléfono no
 puede resolver la IP (redes Wi-Fi con aislamiento de clientes, VPN activa,
 etc.), probá el modo túnel: `npx expo start --tunnel`.
 
+### 5. Recorrido de la rebanada "identidad y checkout" (login, dirección, checkout, pago)
+
+Esta rebanada agrega tres piezas nativas (guardado seguro del token con
+`expo-secure-store`, el mapa en `WebView`, y la vuelta por deep link de
+Mercado Pago) que **sólo funcionan de verdad en Expo Go, en un teléfono
+real** — no en el simulador web (`npm run web`), donde `expo-secure-store` no
+tiene implementación en absoluto y `react-native-webview` no soporta la
+plataforma. Por eso el diseño (§9 del design doc de esta rebanada) pide este
+recorrido físico como criterio de cierre, y no alcanza con las capturas de
+más abajo (tomadas sobre el render web, sólo para que se vean las pantallas
+sin levantar el proyecto).
+
+Con el backend y la app ya corriendo como en los pasos 1–4 de arriba:
+
+1. **Cargá la semilla de desarrollo** (si no lo hiciste ya):
+   ```
+   cd backend
+   npm run seed:dev
+   ```
+   Esto deja, entre otras cosas, un cliente de prueba
+   (`cliente.demo@pizzeria-app.test`) con cupones, un premio y sellos ya
+   cargados — así se puede ver la sección de sellos/premios del checkout sin
+   armar nada a mano.
+
+2. **Entrá con el camino de desarrollo.** En el teléfono, tocá "Usar el
+   camino de desarrollo" en la pantalla de login (sólo visible en `__DEV__`,
+   que es como corre Expo Go contra el dev server). Necesitás un token: en la
+   compu, con el backend corriendo,
+   ```
+   cd backend
+   npm run dev:token -- cliente.demo@pizzeria-app.test
+   ```
+   imprime un JWT — pegalo en el campo "Token de prueba" del teléfono y tocá
+   "Entrar como cliente de prueba". (El login real con Google todavía no
+   funciona en ningún entorno: no hay client ID de la app móvil configurado
+   todavía — §7.14 del design doc.)
+
+3. **Cargá una dirección.** Ya en la pantalla de dirección, arrastrá el pin
+   del mapa (WebView con Leaflet + tiles de OpenStreetMap, sin ninguna clave)
+   hasta un punto dentro de la zona de reparto de la semilla, completá
+   "Apodo" y "Dirección", y tocá "Continuar". Si el punto queda fuera del
+   área de reparto, la pantalla lo dice con sus palabras en vez de un error
+   genérico.
+
+4. **Confirmá en efectivo.** En el checkout, dejá "Efectivo" (es el método
+   por defecto), opcionalmente escribí con cuánto pagás para ver el vuelto
+   calculado, y tocá "Confirmar pedido". Tiene que navegar a "Pedido
+   #<número>" con el estado "Esperando que el local lo acepte."
+   - Si el local está cerrado en ese momento según su horario real
+     (`business_hours`), vas a ver "El local acaba de cerrar." en vez de
+     avanzar — es el comportamiento correcto (§7.11/§7.12), no un error:
+     esperá al horario de apertura o ajustá el horario desde el dashboard de
+     Marketing/configuración para probar.
+
+5. **Confirmá en el dashboard que el pedido llegó.** Abrí `/cocina` en el
+   dashboard web (el mismo backend, en la compu) y verificá que el pedido
+   recién creado aparece ahí con el número que mostró la app y en estado
+   "pendiente de aceptación".
+
+6. **Probá Mercado Pago sin romper nada.** Volvé al carrito con un producto
+   nuevo (o tocá "volver al carrito" si el pedido en efectivo ya se resolvió),
+   repetí dirección y checkout, pero esta vez elegí "Mercado Pago" como método
+   de pago y confirmá. No hay credenciales reales todavía (§7.14), así que el
+   backend responde 502 **dentro de la misma transacción que crea el
+   pedido** — no se crea ningún pedido ni se cobra nada. La pantalla tiene
+   que mostrar "El pago con Mercado Pago no está disponible por ahora." con
+   el botón de confirmar habilitado de nuevo (para poder cambiar a efectivo y
+   reintentar), **nunca una pantalla rota o en blanco**.
+
 ### Checklist rápido antes de abrir en el teléfono
 
 - [ ] Backend y teléfono en la misma red Wi-Fi (o túnel activo).
@@ -92,8 +167,27 @@ etc.), probá el modo túnel: `npx expo start --tunnel`.
 
 ## Capturas
 
-`docs/screenshots/` tiene una captura de cada una de las cinco pantallas de
-esta rebanada (inicio, selección de zona, catálogo, personalización, carrito),
-tomadas sobre el render web de Expo (`react-native-web`) con el backend real y
-la semilla de desarrollo cargada — el porqué de esa elección en vez de un
-simulador nativo está en §9.1 del design doc.
+`docs/screenshots/` tiene una captura de cada una de las cinco pantallas de la
+rebanada "vitrina" (inicio, selección de zona, catálogo, personalización,
+carrito) más las cuatro de la rebanada "identidad y checkout" (login,
+dirección, checkout, pedido recibido), tomadas sobre el render web de Expo
+(`react-native-web`) con el backend real y la semilla de desarrollo cargada —
+el porqué de esa elección en vez de un simulador nativo está en §9.1 del
+design doc de la vitrina, y el de las cuatro nuevas en §9.1 del design doc de
+checkout.
+
+- `01-inicio.jpg`, `02-zona.jpg`, `03-catalogo.jpg`, `04-personalizacion.jpg`,
+  `05-carrito.jpg` — rebanada "vitrina".
+- `login.jpg`, `address.jpg`, `checkout.jpg`, `order.jpg` — rebanada
+  "identidad y checkout".
+
+**Estas cuatro últimas son sólo ilustrativas — no reemplazan el recorrido
+físico de la sección "5." de arriba.** El render web no puede ejercitar el
+login de verdad (`expo-secure-store` no tiene implementación en web) ni el
+mapa (`react-native-webview` tampoco corre en web, y `address.jpg` muestra el
+mensaje real de esa limitación en vez del mapa) — para poder tomarlas con
+datos reales de la semilla de todas formas se usó un parche temporal, sólo en
+el navegador, que agregaba el `Authorization` de un cliente de prueba a cada
+pedido de red (no un cambio de código de la app). El detalle completo de cómo
+se tomaron, y qué quedó sin poder verificarse de esta forma, está en §9.1 del
+design doc de checkout.

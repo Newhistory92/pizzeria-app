@@ -117,6 +117,6 @@ test('el token va a SecureStore, no a AsyncStorage', async () => {
     await result.current.signIn('jwt-de-prueba');
   });
 
-  expect(SecureStore.setItemAsync).toHaveBeenCalledWith('pizzeria-app/session', expect.any(String));
-  expect(AsyncStorage.setItem).not.toHaveBeenCalledWith('pizzeria-app/session', expect.anything());
+  expect(SecureStore.setItemAsync).toHaveBeenCalledWith('pizzeria-app.session', expect.any(String));
+  expect(AsyncStorage.setItem).not.toHaveBeenCalledWith('pizzeria-app.session', expect.anything());
 });

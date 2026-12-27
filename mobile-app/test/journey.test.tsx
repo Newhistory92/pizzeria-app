@@ -4,7 +4,7 @@ import { http, HttpResponse } from 'msw';
 
 import { API_BASE_URL } from '@/lib/api/client';
 import { resetDismissedSuggestionsForTests } from '@/components/cart/cross-sell-sheet';
-import type { ProductCustomizationDto, PublicCatalogDto } from '@/types/api';
+import type { ProductCustomizationDto, PublicCatalogDto, ResolveZoneResponse } from '@/types/api';
 
 import { server } from './server';
 
@@ -17,6 +17,22 @@ jest.mock('@/lib/theme/typography', () => ({
   ...jest.requireActual('@/lib/theme/typography'),
   useAppFonts: () => [true, null],
 }));
+
+// Task 16 (rebanada 2): el recorrido ahora entra a `address.tsx`, que monta
+// `OsmMap`, y `OsmMap` monta `react-native-webview` — un módulo nativo que no
+// corre bajo Jest (mismo motivo que `test/osm-map.test.tsx`). Se mockea sólo
+// el paquete nativo, no `OsmMap`: su HTML y su lógica de mensajes siguen
+// siendo los reales, lo único reemplazado es la vista nativa que los aloja.
+// `expo-secure-store` y `expo-location` no necesitan mock acá: jest-expo ya
+// los mockea de forma genérica (ver `node_modules/jest-expo/.../expoModules.js`),
+// y tanto `SessionProvider` como `address.tsx` ya envuelven sus llamadas en
+// try/catch para ese caso.
+jest.mock('react-native-webview', () => {
+  const { View } = require('react-native');
+  return {
+    WebView: (props: Record<string, unknown>) => <View {...props} />,
+  };
+});
 
 const url = (path: string) => `${API_BASE_URL}${path}`;
 
@@ -85,6 +101,19 @@ const CATALOG: PublicCatalogDto = {
   ],
 };
 
+// Envío "real" de la dirección (§7.12 del spec) para la pantalla de
+// checkout — no está entre las nueve rutas por defecto de `test/handlers.ts`
+// (ésas cubren `/addresses`, `/orders`, etc., pero no `/zones/resolve`), así
+// que este recorrido necesita agregarla él mismo, igual que ya hacen
+// `checkout-payment.test.tsx`/`checkout-quote.test.tsx` para la pantalla sola.
+const RESOLVED_ZONE: ResolveZoneResponse = {
+  zoneId: 'zone-1',
+  name: 'Centro',
+  deliveryFeeCents: 50_000,
+  etaMinMinutes: 20,
+  etaMaxMinutes: 35,
+};
+
 beforeEach(async () => {
   resetDismissedSuggestionsForTests();
   await AsyncStorage.clear();
@@ -107,6 +136,7 @@ beforeEach(async () => {
         opensAt: null,
       }),
     ),
+    http.get(url('/zones/resolve'), () => HttpResponse.json(RESOLVED_ZONE)),
   );
 });
 
@@ -197,5 +227,88 @@ describe('recorrido del cliente', () => {
     await press('cart-bar');
 
     expect(await screen.findByTestId('cart-combo-combo-description')).toHaveTextContent('1x Combo Familiar');
+  });
+});
+
+/**
+ * Task 16 (rebanada 2, identidad y checkout): el recorrido completo, de punta
+ * a punta — catálogo → carrito → login (camino de desarrollo, Task 5/§7.9) →
+ * dirección (Task 8) → checkout → pago en efectivo (Task 14) → pedido
+ * recibido (Task 15). Cada tramo ya tiene su propio test aislado; esto cubre
+ * lo que pasa EN LAS COSTURAS entre pantallas —sesión y carrito reales,
+ * `Stack` real— que un test aislado no puede ver.
+ *
+ * El camino de Mercado Pago (más allá de pagar en efectivo) y el login real
+ * de Google quedan fuera de este archivo a propósito — están cubiertos por
+ * `login-screen.test.tsx` y `checkout-payment.test.tsx`, y el design doc
+ * (§7.14) documenta por qué no hay credenciales para probarlos de punta a
+ * punta todavía.
+ */
+describe('recorrido completo del checkout', () => {
+  test('del carrito al pedido recibido, pagando en efectivo', async () => {
+    await openApp();
+
+    await press('home-choose-zone-button');
+    await press('zone-option-centro');
+    await press('zone-confirm-button');
+    await screen.findByTestId('home-change-zone-button');
+
+    await press('home-menu-button');
+    await press('catalog-product-pizza');
+    await press('customize-add-to-cart-button');
+
+    await press('cart-bar');
+    // Sin sesión: el checkout manda a login antes que a la dirección.
+    await press('checkout-button');
+
+    await press('login-dev-path-button');
+    await fireEvent.changeText(await screen.findByTestId('dev-token-input'), 'jwt-de-prueba');
+    await press('dev-login-button');
+
+    // Dirección nueva: el pin por defecto (centro de San Juan) alcanza, no
+    // hace falta moverlo para este recorrido.
+    await fireEvent.changeText(await screen.findByTestId('address-label-input'), 'Casa');
+    await fireEvent.changeText(await screen.findByTestId('address-formatted-input'), 'Av. Siempre Viva 742');
+    await press('address-continue-button');
+
+    // Checkout: efectivo es el método por defecto, no hace falta tocar nada más.
+    await screen.findByTestId('checkout-total');
+    await press('checkout-confirm');
+
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+  });
+
+  test('el carrito sobrevive al login', async () => {
+    await openApp();
+
+    await press('home-choose-zone-button');
+    await press('zone-option-centro');
+    await press('zone-confirm-button');
+    await screen.findByTestId('home-change-zone-button');
+
+    await press('home-menu-button');
+    await press('catalog-product-pizza');
+    await press('customize-add-to-cart-button');
+
+    await press('cart-bar');
+    await press('cart-item-0-increase');
+
+    // Dos unidades ANTES de loguearse.
+    await waitFor(async () => {
+      const stored = JSON.parse((await AsyncStorage.getItem('pizzeria-app/cart')) ?? '{}');
+      expect(stored.items?.[0]?.quantity).toBe(2);
+    });
+    expect(screen.getByTestId('cart-item-0-quantity')).toHaveTextContent('2');
+
+    await press('checkout-button');
+    await press('login-dev-path-button');
+    await fireEvent.changeText(await screen.findByTestId('dev-token-input'), 'jwt-de-prueba');
+    await press('dev-login-button');
+
+    // Ya logueado, en la dirección: dos unidades DESPUÉS de loguearse — el
+    // login nunca tocó el carrito, ni en memoria ni en lo persistido.
+    await screen.findByTestId('address-continue-button');
+    const stored = JSON.parse((await AsyncStorage.getItem('pizzeria-app/cart')) ?? '{}');
+    expect(stored.items?.[0]?.quantity).toBe(2);
   });
 });

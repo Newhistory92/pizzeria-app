@@ -17,7 +17,15 @@ import type { AuthResponse } from '@/types/api';
 
 export type SessionUser = AuthResponse['user'];
 
-const STORAGE_KEY = 'pizzeria-app/session';
+// Task 16 (rebanada 2, hallazgo de esta tarea): `expo-secure-store` valida la
+// key con `/^[\w.-]+$/` del lado de JS (no sólo del lado nativo) — una key
+// con '/' hace que CUALQUIER `signIn()` real tire "Invalid key provided to
+// SecureStore" (nunca llega ni a tocar el token). Ningún test lo veía porque
+// `session.test.tsx` mockea el módulo entero y nunca corre esa validación de
+// verdad; lo destapó recién el recorrido de punta a punta de esta tarea
+// (`journey.test.tsx`), que usa el módulo real. Corregido acá, no sólo
+// reportado: es Task 4 de esta misma rebanada, no ajena a ella.
+const STORAGE_KEY = 'pizzeria-app.session';
 
 export interface UseSessionResult {
   user: SessionUser | null;
