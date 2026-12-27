@@ -5,6 +5,7 @@ import * as SplashScreen from 'expo-splash-screen';
 
 import { useAppFonts } from '@/lib/theme/typography';
 import { CartProvider } from '@/store/cart';
+import { SessionProvider } from '@/store/session';
 
 // Mantiene la splash nativa hasta que Cormorant Garamond/Manrope estén
 // cargadas, para no mostrar un flash con la fuente de sistema.
@@ -26,9 +27,11 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <CartProvider>
-        <Stack screenOptions={{ headerShown: false }} />
-      </CartProvider>
+      <SessionProvider>
+        <CartProvider>
+          <Stack screenOptions={{ headerShown: false }} />
+        </CartProvider>
+      </SessionProvider>
     </ThemeProvider>
   );
 }

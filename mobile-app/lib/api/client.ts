@@ -23,6 +23,20 @@ export function setAuthToken(token: string | null): void {
 }
 
 /**
+ * Gancho global de "sesión invalidada" (mismo patrón módulo-con-estado-mutable
+ * que `authToken`/`API_BASE_URL` arriba). `SessionProvider` (Task 4,
+ * `store/session.tsx`) se suscribe acá con `setOnUnauthorized(signOut)`: así,
+ * un 401 que llega en cualquier llamada — hecha por cualquier pantalla, en
+ * cualquier momento, no sólo al abrir la app — cierra la sesión sin que esa
+ * pantalla tenga que conocer `SessionProvider`.
+ */
+let onUnauthorized: (() => void) | null = null;
+
+export function setOnUnauthorized(callback: (() => void) | null): void {
+  onUnauthorized = callback;
+}
+
+/**
  * Error de respuesta HTTP no-2xx. `status` deja que las pantallas
  * distingan casos esperados (404 de `resolveZone` fuera de cobertura) de
  * fallas reales (500), sin tener que parsear el mensaje.
@@ -84,6 +98,9 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
 
   if (!response.ok) {
     const message = await extractErrorMessage(response);
+    if (response.status === 401) {
+      onUnauthorized?.();
+    }
     throw new ApiError(response.status, message);
   }
 
