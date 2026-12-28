@@ -110,25 +110,53 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
     ? 'w-[var(--layout-sidebar-width-collapsed)]'
     : 'w-[var(--layout-sidebar-width)]';
 
+  /**
+   * M1, segunda vuelta (la primera no alcanzaba): con `px-4` (16px) fijo,
+   * el ancho útil colapsado es sólo 72 - 32 = 40px — más angosto que el
+   * círculo `w-fit` de `collapsibleShapeClassName` (36px de ícono + 12px de
+   * `p-1.5` + 2px de borde ≈ 50px), así que no había margen real donde
+   * `mx-auto` pudiera centrar nada: el círculo quedaba pegado al borde
+   * izquierdo, igual que antes de este segundo arreglo. Colapsado, bajar el
+   * padding horizontal del `<nav>` a `px-1` (4px) deja 64px útiles — con
+   * margen de sobra para que `mx-auto` centre el círculo de verdad.
+   */
+  const navHorizontalPadding = collapsed ? 'px-1' : 'px-4';
+
   return (
     <nav
       aria-label="Navegación principal"
-      className={`flex h-full ${widthClass} flex-shrink-0 flex-col gap-6 overflow-hidden rounded-[var(--radius-xl)] px-4 py-6 transition-[width] duration-200 ease-[var(--easing-standard)] ${SURFACE_GLASS_CHROME}`}
+      className={`flex h-full ${widthClass} flex-shrink-0 flex-col gap-6 overflow-hidden rounded-[var(--radius-xl)] ${navHorizontalPadding} py-6 transition-[width] duration-200 ease-[var(--easing-standard)] ${SURFACE_GLASS_CHROME}`}
     >
       {/*
         M1: sin `px-3` cuando está colapsado — ver el comentario de
-        `collapsibleShapeClassName` más arriba. El `px-4` del `<nav>` ya
-        acota el ancho útil; sumarle este `px-3` encima dejaba el círculo de
-        iniciales corrido del centro real de la columna colapsada.
+        `collapsibleShapeClassName` más arriba. El `px-4`/`px-1` del `<nav>`
+        ya acota el ancho útil; sumarle este `px-3` encima dejaba el círculo
+        de iniciales corrido del centro real de la columna colapsada.
+        `justify-center` colapsado: este div se estira al ancho completo
+        del `<nav>` (como cualquier hijo de un flex-col sin ancho propio),
+        e `items-center` sólo centra en el eje vertical — sin
+        `justify-center`, el avatar (único hijo visible; la etiqueta de
+        nombre/rol es `sr-only`, fuera de flujo) quedaba pegado a la
+        izquierda de ese ancho completo en vez de centrado en él.
       */}
-      <div className={`flex items-center gap-3 ${collapsed ? '' : 'px-3'}`}>
+      <div className={`flex items-center gap-3 ${collapsed ? 'justify-center' : 'px-3'}`}>
         <span
           aria-hidden="true"
           className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent-soft)] text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-accent-text)]"
         >
           {user.name.charAt(0).toUpperCase() || '?'}
         </span>
-        <div className="flex min-w-0 flex-col">
+        {/*
+          Colapsado, este wrapper pasa a ser `sr-only` ÉL MISMO (no sólo sus
+          hijos): aunque sus dos spans ya colapsaban a 0px de ancho visible,
+          el wrapper seguía siendo un hijo real del `flex` de arriba, así
+          que el `gap-3` se aplicaba igual contra él — el grupo que
+          `justify-center` centraba terminaba siendo "avatar + gap + caja
+          fantasma de 0px", corrido del centro real por la mitad de ese gap
+          extra. `sr-only` lo saca del flujo (position: absolute), nada que
+          centrar de más.
+        */}
+        <div className={collapsed ? 'sr-only' : 'flex min-w-0 flex-col'}>
           <span
             className={`truncate text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)] ${labelClassName(collapsed)}`}
           >
