@@ -32,6 +32,22 @@ function IconSlot({ collapsed, children }: { collapsed: boolean; children: React
   return <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center">{children}</span>;
 }
 
+/**
+ * Colapsado, el link en sí deja de estirarse al ancho completo de la
+ * columna (`w-fit mx-auto`) y pasa a ser un círculo (`rounded-full`) ajustado
+ * a la caja de 36px de `IconSlot` — si no, hereda el padding/radio pensados
+ * para la fila con etiqueta (un rectángulo angosto estirado a lo ancho de la
+ * columna) y el resaltado activo queda como un óvalo suelto en vez de un
+ * círculo prolijo alrededor del ícono.
+ */
+function navLinkClassName(collapsed: boolean, isActive: boolean): string {
+  const shape = collapsed ? 'w-fit mx-auto rounded-full p-1.5' : 'rounded-[var(--radius-md)] px-3 py-2';
+  const palette = isActive
+    ? 'border border-[color:var(--color-accent)] bg-[color:var(--color-accent-soft)] font-semibold text-[color:var(--color-accent-text)]'
+    : 'border border-transparent text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]';
+  return `flex items-center gap-2.5 text-[length:var(--font-size-base)] ${shape} ${palette}`;
+}
+
 /** Ícono decorativo del botón de colapsar — flecha que apunta hacia donde colapsa/expande. Mismo estilo a mano que `NavIcon` (sin dependencias nuevas). */
 function CollapseIcon({ collapsed }: { collapsed: boolean }) {
   return (
@@ -142,11 +158,7 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
                   <Link
                     href={item.href}
                     aria-current={isActive ? 'page' : undefined}
-                    className={
-                      isActive
-                        ? 'flex items-center gap-2.5 rounded-[var(--radius-md)] border border-[color:var(--color-accent)] bg-[color:var(--color-accent-soft)] px-3 py-2 text-[length:var(--font-size-base)] font-semibold text-[color:var(--color-accent-text)]'
-                        : 'flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]'
-                    }
+                    className={navLinkClassName(collapsed, isActive)}
                   >
                     <IconSlot collapsed={collapsed}>
                       <NavIcon name={item.icon} size={collapsed ? 22 : 18} />
