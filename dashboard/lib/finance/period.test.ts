@@ -112,7 +112,7 @@ describe('variation', () => {
 });
 
 describe('daysWithoutExpenses', () => {
-  it('daysWithoutExpenses cuenta los días con tieneGastos en false', () => {
+  it('cuenta los días con tieneGastos en false dentro de [from, to]', () => {
     const days: FinanceSeriesDay[] = [
       {
         date: '2026-12-01',
@@ -136,7 +136,7 @@ describe('daysWithoutExpenses', () => {
         tieneGastos: false,
       },
     ];
-    expect(daysWithoutExpenses(days)).toBe(2);
+    expect(daysWithoutExpenses(days, '2026-12-01', '2026-12-03')).toBe(2);
   });
 
   it('devuelve 0 cuando ningún día está sin gastos', () => {
@@ -149,6 +149,33 @@ describe('daysWithoutExpenses', () => {
         tieneGastos: true,
       },
     ];
-    expect(daysWithoutExpenses(days)).toBe(0);
+    expect(daysWithoutExpenses(days, '2026-12-01', '2026-12-01')).toBe(0);
+  });
+
+  // Review Focus (C2): `days` viene de la ventana del GRÁFICO (14/28/90
+  // días), que casi siempre es más ancha que el PERÍODO que se está
+  // mirando — un día sin gastos fuera de [from, to] no debe contarse.
+  it('no cuenta días fuera de [from, to], aunque les falten gastos', () => {
+    const días = (fechas: string[], tieneGastos: boolean): FinanceSeriesDay[] =>
+      fechas.map((date) => ({
+        date,
+        ventasCents: 100_000,
+        costosCents: 40_000,
+        margenCents: 60_000,
+        tieneGastos,
+      }));
+
+    // Serie de 14 días (como la que arma TrendChart para "ayer"/"semana"),
+    // con días SIN gastos tanto fuera como dentro de un período semanal de
+    // sólo 3 días ya transcurridos.
+    const series: FinanceSeriesDay[] = [
+      ...días(['2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13'], false), // fuera, antes
+      ...días(['2026-12-14'], false), // dentro, sin gastos
+      ...días(['2026-12-15'], true), // dentro, con gastos
+      ...días(['2026-12-16'], false), // dentro, sin gastos
+      ...días(['2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23'], false), // fuera, después (incluye "hoy")
+    ];
+
+    expect(daysWithoutExpenses(series, '2026-12-14', '2026-12-16')).toBe(2);
   });
 });

@@ -178,7 +178,13 @@ function provisionalMessage(partial: boolean, daysMissing: number): string | nul
  */
 export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTabProps) {
   const partial = isPartialPeriod(choice, report.period, series.currentBusinessDate);
-  const daysMissing = daysWithoutExpenses(series.days);
+  // `report.period.to` puede ser una fecha futura (semana/mes en curso): se
+  // acota contra `series.currentBusinessDate` para nunca contar un día que
+  // todavía no pasó — mismo patrón de comparación de strings `YYYY-MM-DD`
+  // que usa el resto de `lib/finance/period.ts`.
+  const daysMissingTo =
+    report.period.to < series.currentBusinessDate ? report.period.to : series.currentBusinessDate;
+  const daysMissing = daysWithoutExpenses(series.days, report.period.from, daysMissingTo);
   const provisional = provisionalMessage(partial, daysMissing);
 
   const marginVariation = variation(report.margenCents, report.previous.margenCents);

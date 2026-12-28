@@ -94,10 +94,21 @@ export function variation(
 }
 
 /**
- * Días del período sin ningún gasto cargado, a partir de la serie — un
- * conteo simple e independiente de si el período está en curso o no
- * (eso lo decide `isPartialPeriod`).
+ * Días SIN ningún gasto cargado, pero sólo los que caen dentro de
+ * `[from, to]` (el rango del PERÍODO que se está mirando, no la ventana del
+ * gráfico) — un conteo simple e independiente de si el período está en
+ * curso o no (eso lo decide `isPartialPeriod`).
+ *
+ * `days` viene de la serie que alimenta a `TrendChart` (14/28/90 días según
+ * el selector), que casi siempre es MÁS ANCHA que el período — contar todos
+ * sus días de corrido incluiría días fuera del período (y, peor, "hoy",
+ * que casi nunca tiene gastos cargados a esta hora) y dejaría el aviso de
+ * "provisional" prendido todo el tiempo. `from`/`to` son `YYYY-MM-DD`:
+ * comparables lexicográficamente sin parsear fechas, igual que el resto de
+ * este archivo. Si hace falta acotar `to` contra el día comercial de hoy
+ * (un período en curso puede traer un `to` futuro), eso es responsabilidad
+ * de quien llama — ver `summary-tab.tsx`.
  */
-export function daysWithoutExpenses(days: FinanceSeriesDay[]): number {
-  return days.filter((day) => day.tieneGastos === false).length;
+export function daysWithoutExpenses(days: FinanceSeriesDay[], from: string, to: string): number {
+  return days.filter((day) => day.date >= from && day.date <= to && day.tieneGastos === false).length;
 }
