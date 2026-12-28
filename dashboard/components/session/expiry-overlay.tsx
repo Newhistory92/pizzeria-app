@@ -29,7 +29,7 @@ export function ExpiryOverlay({ message = DEFAULT_MESSAGE }: ExpiryOverlayProps)
       <a
         href="/login"
         onClick={() => clearSession()}
-        className="rounded-[var(--radius-md)] bg-[color:var(--color-accent)] px-5 py-2.5 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-accent-text)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-accent-hover)]"
+        className="rounded-[var(--radius-md)] bg-[color:var(--color-accent)] px-5 py-2.5 text-[length:var(--font-size-base)] font-medium text-[color:var(--color-accent-text-solid)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-accent-hover)]"
       >
         Volver a entrar
       </a>

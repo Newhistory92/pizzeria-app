@@ -79,7 +79,7 @@ const TAB_BUTTON_CLASS = (active: boolean) =>
 const PERIOD_BUTTON_CLASS = (active: boolean) =>
   `rounded-[var(--radius-md)] border px-3 py-2 text-[length:var(--font-size-sm)] font-semibold ${
     active
-      ? 'border-[color:var(--color-accent-hover)] bg-[color:var(--color-accent)] text-[color:var(--color-accent-text)]'
+      ? 'border-[color:var(--color-accent-hover)] bg-[color:var(--color-accent)] text-[color:var(--color-accent-text-solid)]'
       : 'border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]'
   }`;
 
