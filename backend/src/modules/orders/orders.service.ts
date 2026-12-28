@@ -92,6 +92,12 @@ export interface OrderDto {
   discounts: AppliedDiscountDto[];
   createdAt: string;
   checkoutUrl?: string; // sólo Mercado Pago (Task 8)
+  /** Código de 4 caracteres que el cliente le dicta al repartidor en la puerta (Task 1, rebanada 3 — `orders.delivery_code`, generado por la base). */
+  deliveryCode: string;
+  /** Historial de transiciones de estado, del más viejo al más nuevo. Nunca expone quién lo movió (`changed_by_user_id`): eso es un detalle interno, no algo que el cliente necesite ver. */
+  statusHistory: Array<{ status: OrderStatus; at: string }>;
+  /** Calificación del pedido (Task 13), null si todavía no se calificó. `order_ratings.order_id` es `UNIQUE`, así que nunca hay más de una. */
+  rating: { stars: number; comment: string | null; createdAt: string } | null;
 }
 
 /**
@@ -217,6 +223,7 @@ interface OrderSnapshotRow {
   address_reference_snapshot: string | null;
   created_at: Date;
   rider_id: string | null;
+  delivery_code: string;
 }
 
 /**
@@ -500,6 +507,7 @@ export class OrdersService {
           order_number: number;
           created_at: Date;
           expires_at: Date | null;
+          delivery_code: string;
         }> =
           await manager.query(
             `insert into orders (
@@ -508,7 +516,7 @@ export class OrdersService {
                status, subtotal_cents, delivery_fee_cents, discount_total_cents, total_cents,
                payment_method, idempotency_key, quote_jti, expires_at
              ) values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,${expiresAtSql})
-             returning id, order_number, created_at, expires_at`,
+             returning id, order_number, created_at, expires_at, delivery_code`,
             [
               userId,
               address.id,
@@ -598,9 +606,10 @@ export class OrdersService {
           resolution.items,
         );
 
-        await manager.query(
+        const [historyRow]: Array<{ created_at: Date }> = await manager.query(
           `insert into order_status_history (order_id, status, changed_by_user_id)
-           values ($1, $2, null)`,
+           values ($1, $2, null)
+           returning created_at`,
           [orderRow.id, status],
         );
 
@@ -665,6 +674,9 @@ export class OrdersService {
             referenceNote: address.reference_note,
           },
           items: resolution.items,
+          deliveryCode: orderRow.delivery_code,
+          statusHistory: [{ status, at: historyRow.created_at.toISOString() }],
+          rating: null,
           discounts: discountsToApply.map((discount) => ({
             origin: discount.origin,
             labelSnapshot: discount.labelSnapshot,
@@ -1905,7 +1917,7 @@ export class OrdersService {
     const orderRows: OrderSnapshotRow[] = await this.dataSource.query(
       `select id, order_number, user_id, status, payment_method, subtotal_cents, delivery_fee_cents,
               discount_total_cents, total_cents, eta_min_minutes, eta_max_minutes,
-              address_formatted_snapshot, address_reference_snapshot, created_at, rider_id
+              address_formatted_snapshot, address_reference_snapshot, created_at, rider_id, delivery_code
        from orders
        where id = any($1)`,
       [orderIds],
@@ -2039,6 +2051,45 @@ export class OrdersService {
       discountsByOrder.set(row.order_id, list);
     }
 
+    // Task 2 (rebanada 3, seguimiento): historial de transiciones, del más
+    // viejo al más nuevo (`order by created_at asc`, igual orden que el
+    // array que espera el cliente) — mismo patrón de lote que
+    // `order_discounts` arriba, nunca una query por pedido.
+    const historyRows: Array<{
+      order_id: string;
+      status: OrderStatus;
+      created_at: Date;
+    }> = await this.dataSource.query(
+      `select order_id, status, created_at from order_status_history
+       where order_id = any($1) order by created_at asc`,
+      [foundOrderIds],
+    );
+    const historyByOrder = new Map<string, Array<{ status: OrderStatus; at: string }>>();
+    for (const row of historyRows) {
+      const list = historyByOrder.get(row.order_id) ?? [];
+      list.push({ status: row.status, at: row.created_at.toISOString() });
+      historyByOrder.set(row.order_id, list);
+    }
+
+    // `order_ratings.order_id` es `UNIQUE` (Task 13): a lo sumo una fila por
+    // pedido, así que el `Map` guarda la fila directamente, no un array.
+    const ratingRows: Array<{
+      order_id: string;
+      stars: number;
+      comment: string | null;
+      created_at: Date;
+    }> = await this.dataSource.query(
+      `select order_id, stars, comment, created_at from order_ratings
+       where order_id = any($1)`,
+      [foundOrderIds],
+    );
+    const ratingByOrder = new Map(
+      ratingRows.map((row) => [
+        row.order_id,
+        { stars: row.stars, comment: row.comment, createdAt: row.created_at.toISOString() },
+      ]),
+    );
+
     for (const orderRow of orderRows) {
       result.set(
         orderRow.id,
@@ -2047,6 +2098,8 @@ export class OrdersService {
           paymentByOrder.get(orderRow.id),
           itemsByOrder.get(orderRow.id) ?? [],
           discountsByOrder.get(orderRow.id) ?? [],
+          historyByOrder.get(orderRow.id) ?? [],
+          ratingByOrder.get(orderRow.id) ?? null,
         ),
       );
     }
@@ -2058,6 +2111,8 @@ export class OrdersService {
     paymentRow: { status: PaymentStatus; checkout_url: string | null } | undefined,
     items: PricedItem[],
     discounts: AppliedDiscountDto[],
+    statusHistory: Array<{ status: OrderStatus; at: string }>,
+    rating: { stars: number; comment: string | null; createdAt: string } | null,
   ): OrderDto & { userId: string; riderId: string | null } {
     return {
       id: orderRow.id,
@@ -2080,6 +2135,9 @@ export class OrdersService {
       items,
       discounts,
       createdAt: orderRow.created_at.toISOString(),
+      deliveryCode: orderRow.delivery_code,
+      statusHistory,
+      rating,
       // Final review, Important 3: el link guardado al crear el pedido,
       // sólo mientras todavía hay algo que pagar (`pending_payment`). Una
       // vez pagado, expirado o cancelado, el link ya no le sirve al cliente

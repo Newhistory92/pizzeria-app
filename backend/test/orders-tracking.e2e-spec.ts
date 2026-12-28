@@ -59,6 +59,10 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
   let orderSinRider: string;
   let masNuevo: string;
   let masViejo: string;
+  let enCaminoId: string;
+  let entregadoId: string;
+  let entregadoACalificarId: string;
+  let sinHistorialId: string;
 
   const createdOrderIds: string[] = [];
   const createdAddressIds: string[] = [];
@@ -172,6 +176,28 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
     );
 
     return orderId;
+  };
+
+  /**
+   * Inserta filas de `order_status_history` para `orderId`, una por cada
+   * status de `statuses`, con `created_at` estrictamente creciente (1
+   * segundo de separación) a partir de `baseTime` — así el test de orden
+   * cronológico no depende de que Postgres resuelva `now()` con suficiente
+   * resolución entre inserts consecutivos.
+   */
+  const seedStatusHistory = async (
+    orderId: string,
+    statuses: OrderStatus[],
+    baseTime: Date,
+  ): Promise<void> => {
+    for (let i = 0; i < statuses.length; i++) {
+      const at = new Date(baseTime.getTime() + i * 1000);
+      await dataSource.query(
+        `insert into order_status_history (order_id, status, changed_by_user_id, created_at)
+         values ($1, $2, null, $3)`,
+        [orderId, statuses[i], at],
+      );
+    }
   };
 
   beforeAll(async () => {
@@ -301,6 +327,66 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       createdAt: now,
       productNameSnapshot: 'Napolitana',
     });
+
+    // Task 2 (rebanada 3, seguimiento): pedido "en camino" con su historial
+    // completo, del más viejo al más nuevo, para los tests de
+    // `statusHistory` de abajo.
+    enCaminoId = await seedOrder({
+      userId: customerId,
+      address: { formattedAddress: 'Av. Libertador 1234', referenceNote: 'Timbre 2B' },
+      status: OrderStatus.ON_THE_WAY,
+      paymentStatus: PaymentStatus.PENDING,
+      idempotencyKey: 'tracking-k-en-camino',
+      createdAt: haceUnMinuto,
+      productNameSnapshot: 'Napolitana',
+    });
+    await seedStatusHistory(
+      enCaminoId,
+      [
+        OrderStatus.PENDING_ACCEPTANCE,
+        OrderStatus.ACCEPTED,
+        OrderStatus.READY,
+        OrderStatus.ON_THE_WAY,
+      ],
+      haceUnMinuto,
+    );
+
+    // Dos pedidos `delivered` DISTINTOS para los dos tests de `rating`
+    // (ruling 2 del pre-flight scan): compartir uno solo haría que el
+    // segundo test dependiera del orden de ejecución de Jest dentro del
+    // archivo.
+    entregadoId = await seedOrder({
+      userId: customerId,
+      address: { formattedAddress: 'Av. Libertador 1234', referenceNote: 'Timbre 2B' },
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.APPROVED,
+      idempotencyKey: 'tracking-k-entregado-sin-calificar',
+      createdAt: now,
+      productNameSnapshot: 'Napolitana',
+    });
+    entregadoACalificarId = await seedOrder({
+      userId: customerId,
+      address: { formattedAddress: 'Av. Libertador 1234', referenceNote: 'Timbre 2B' },
+      status: OrderStatus.DELIVERED,
+      paymentStatus: PaymentStatus.APPROVED,
+      idempotencyKey: 'tracking-k-entregado-a-calificar',
+      createdAt: now,
+      productNameSnapshot: 'Napolitana',
+    });
+
+    // Pedido sin ninguna fila en `order_status_history` — el caso del
+    // arreglo manual en la base (Task 1): `seedOrder` nunca inserta
+    // historial, así que éste queda así por omisión; se lo nombra explícito
+    // para que el test de abajo no dependa de ese detalle implícito.
+    sinHistorialId = await seedOrder({
+      userId: customerId,
+      address: { formattedAddress: 'Av. Libertador 1234', referenceNote: 'Timbre 2B' },
+      status: OrderStatus.PENDING_ACCEPTANCE,
+      paymentStatus: PaymentStatus.PENDING,
+      idempotencyKey: 'tracking-k-sin-historial',
+      createdAt: now,
+      productNameSnapshot: 'Napolitana',
+    });
   });
 
   afterAll(async () => {
@@ -401,5 +487,66 @@ describe('Seguimiento del pedido para el cliente (e2e)', () => {
       .get('/orders/00000000-0000-0000-0000-000000000000')
       .set(auth(customerToken))
       .expect(404);
+  });
+
+  it('devuelve el historial de estados con su hora, del más viejo al más nuevo', async () => {
+    const { body } = await request(server)
+      .get(`/orders/${enCaminoId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(body.statusHistory.map((e: { status: string }) => e.status)).toEqual([
+      'pending_acceptance',
+      'accepted',
+      'ready',
+      'on_the_way',
+    ]);
+    const horas = body.statusHistory.map((e: { at: string }) => Date.parse(e.at));
+    expect(horas).toEqual([...horas].sort((a, b) => a - b));
+  });
+
+  it('el historial no expone quién movió el pedido', async () => {
+    const { body } = await request(server)
+      .get(`/orders/${enCaminoId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(Object.keys(body.statusHistory[0]).sort()).toEqual(['at', 'status']);
+  });
+
+  it('devuelve el código de entrega', async () => {
+    const { body } = await request(server)
+      .get(`/orders/${enCaminoId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(body.deliveryCode).toHaveLength(4);
+  });
+
+  it('devuelve rating null si el pedido no fue calificado', async () => {
+    const { body } = await request(server)
+      .get(`/orders/${entregadoId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(body.rating).toBeNull();
+  });
+
+  it('devuelve la calificación una vez puesta', async () => {
+    await request(server)
+      .post(`/orders/${entregadoACalificarId}/rating`)
+      .set(auth(customerToken))
+      .send({ stars: 4, comment: 'muy rica' })
+      .expect(201);
+    const { body } = await request(server)
+      .get(`/orders/${entregadoACalificarId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(body.rating).toMatchObject({ stars: 4, comment: 'muy rica' });
+    expect(Date.parse(body.rating.createdAt)).not.toBeNaN();
+  });
+
+  it('un pedido sin ninguna transición registrada devuelve historial vacío, no rompe', async () => {
+    const { body } = await request(server)
+      .get(`/orders/${sinHistorialId}`)
+      .set(auth(customerToken))
+      .expect(200);
+    expect(body.statusHistory).toEqual([]);
   });
 });
