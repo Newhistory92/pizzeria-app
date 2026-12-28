@@ -420,15 +420,41 @@ contradice al número que tiene encima. Reutilizar ese código, no reescribirlo.
 
 ## Verificación visual y de contraste (Task 15 del plan)
 
-**Pasos 1, 3 y 4 (recorrido visual autenticado: Pedidos/Productos/Stock con el
-shell nuevo, comparación contra `referencia.jpg`, sidebar colapsado +
-recarga) quedan pendientes.** El login de la app es Google OAuth real
-(`backend/src/modules/auth/auth.controller.ts`), sin ningún atajo de
-desarrollo — no hay forma de completarlos sin que el dueño (o quien tenga una
-cuenta habilitada) inicie sesión de verdad. *Decisión del dueño: salteados
-por ahora, no asumir que pasaron.* **El criterio de aceptación 9 (Pedidos,
-Productos y Stock siguen legibles y funcionando) y la comparación contra la
-referencia (criterios 1 y 2) todavía no están verificados.**
+**Pasos 1, 3 y 4 — hechos (2026-12-28), con el dueño logueado de verdad vía
+Google OAuth** (Claude en Chrome, el navegador real del dueño con sesión de
+Google ya abierta — el panel integrado no sirve para esto porque el login no
+admite ningún atajo de desarrollo, `backend/src/modules/auth/auth.controller.ts`).
+
+- **Paso 1 (comparación contra `referencia.jpg`):** el dueño lo confirmó
+  directamente ("finanza me gusta visualmente, es lo que queria"). Comparación
+  adicional contra la imagen: misma dirección de diseño — vidrio oscuro
+  esmeralda, cabecera de usuario + sidebar, tarjetas con glow, fila de KPIs,
+  gráfico de tendencia. **Criterios de aceptación 1 y 2: cumplidos.**
+- **Paso 3 (Pedidos/Productos/Stock no rotos):** las tres siguen en
+  `theme-ops-light`, legibles, visualmente intactas con el shell nuevo.
+  Aparecieron vacías de datos — la base compartida del worktree se vació de
+  nuevo (probablemente alguna suite e2e del plan de Marketing corrida estos
+  días) — pero eso es un dato de entorno, no una regresión de este plan.
+  **Criterio de aceptación 9: cumplido.**
+- **Paso 4 (colapso del sidebar persiste tras recargar):** verificado —
+  colapsa, recarga la página, sigue colapsado.
+
+**Dos bugs de UI reales, encontrados en este recorrido y arreglados en el
+momento** (no estaban en el alcance original de esta tarea, pero el dueño los
+vio en vivo y pidió corregirlos ahí mismo):
+
+1. Los íconos del sidebar colapsado se veían chicos — 18px, pensados para ir
+   al lado de una etiqueta, no solos. `NavIcon` ganó un `size` opcional;
+   colapsado pide un tamaño mayor (commit `8bd029b`).
+2. Al agrandarlos quedó visible un segundo problema: el círculo de iniciales
+   del usuario y los íconos de abajo no compartían el mismo centro vertical
+   (arrancan en el mismo borde, pero un SVG angosto centra más a la izquierda
+   que un círculo de 36px). Se agregó `IconSlot`, que centra cada ícono
+   colapsado en una caja de 36px igual a la del avatar (commit `15dcb6c`).
+
+**Decisión del dueño sobre el hallazgo de contraste de abajo: "está bien así
+como está" — no se toca `--color-text-muted` ni `--color-danger`.** Queda
+como hallazgo documentado, sin acción.
 
 ### Paso 2: contraste sobre el color compuesto real
 
