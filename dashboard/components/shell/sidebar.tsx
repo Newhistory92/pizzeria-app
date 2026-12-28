@@ -33,19 +33,25 @@ function IconSlot({ collapsed, children }: { collapsed: boolean; children: React
 }
 
 /**
- * Colapsado, el link en sí deja de estirarse al ancho completo de la
- * columna (`w-fit mx-auto`) y pasa a ser un círculo (`rounded-full`) ajustado
- * a la caja de 36px de `IconSlot` — si no, hereda el padding/radio pensados
- * para la fila con etiqueta (un rectángulo angosto estirado a lo ancho de la
- * columna) y el resaltado activo queda como un óvalo suelto en vez de un
- * círculo prolijo alrededor del ícono.
+ * M1 (medición real con `getBoundingClientRect()`): colapsado, el `<nav>`
+ * tiene 72px de ancho y `px-4` (16px por lado) como ÚNICO inset horizontal
+ * — nada adentro suma su propio padding encima, para que avatar, botón de
+ * colapsar e íconos de menú queden centrados en el mismo eje. Por eso el
+ * link/botón en sí deja de estirarse al ancho completo de la columna
+ * (`w-fit mx-auto`) y pasa a ser un círculo (`rounded-full p-1.5`, sin
+ * `px-3`/`py-2`) ajustado a la caja de 36px de `IconSlot` — antes, sumar
+ * `px-3` (o `px-3 py-2`) encima de ese `mx-auto` dejaba el elemento sin
+ * margen real para centrarse, corrido contra el borde de la columna.
  */
+function collapsibleShapeClassName(collapsed: boolean): string {
+  return collapsed ? 'w-fit mx-auto rounded-full p-1.5' : 'rounded-[var(--radius-md)] px-3 py-2';
+}
+
 function navLinkClassName(collapsed: boolean, isActive: boolean): string {
-  const shape = collapsed ? 'w-fit mx-auto rounded-full p-1.5' : 'rounded-[var(--radius-md)] px-3 py-2';
   const palette = isActive
     ? 'border border-[color:var(--color-accent)] bg-[color:var(--color-accent-soft)] font-semibold text-[color:var(--color-accent-text)]'
     : 'border border-transparent text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]';
-  return `flex items-center gap-2.5 text-[length:var(--font-size-base)] ${shape} ${palette}`;
+  return `flex items-center gap-2.5 text-[length:var(--font-size-base)] ${collapsibleShapeClassName(collapsed)} ${palette}`;
 }
 
 /** Ícono decorativo del botón de colapsar — flecha que apunta hacia donde colapsa/expande. Mismo estilo a mano que `NavIcon` (sin dependencias nuevas). */
@@ -109,7 +115,13 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
       aria-label="Navegación principal"
       className={`flex h-full ${widthClass} flex-shrink-0 flex-col gap-6 overflow-hidden rounded-[var(--radius-xl)] px-4 py-6 transition-[width] duration-200 ease-[var(--easing-standard)] ${SURFACE_GLASS_CHROME}`}
     >
-      <div className="flex items-center gap-3 px-3">
+      {/*
+        M1: sin `px-3` cuando está colapsado — ver el comentario de
+        `collapsibleShapeClassName` más arriba. El `px-4` del `<nav>` ya
+        acota el ancho útil; sumarle este `px-3` encima dejaba el círculo de
+        iniciales corrido del centro real de la columna colapsada.
+      */}
+      <div className={`flex items-center gap-3 ${collapsed ? '' : 'px-3'}`}>
         <span
           aria-hidden="true"
           className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full bg-[color:var(--color-accent-soft)] text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-accent-text)]"
@@ -135,7 +147,7 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
         onClick={toggle}
         aria-expanded={!collapsed}
         aria-label={collapsed ? 'Expandir sidebar' : 'Colapsar sidebar'}
-        className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]"
+        className={`flex items-center gap-2.5 border border-transparent text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)] ${collapsibleShapeClassName(collapsed)}`}
       >
         <IconSlot collapsed={collapsed}>
           <CollapseIcon collapsed={collapsed} />

@@ -155,6 +155,40 @@ describe('Sidebar', () => {
       }
     });
 
+    // M1: avatar, botón de colapsar e íconos de menú colapsados dependen
+    // únicamente del `px-4` del `<nav>` como inset horizontal — ninguno de
+    // los tres suma su propio padding encima (jsdom no mide layout real,
+    // así que esto sólo cubre la regresión de clases; la alineación real se
+    // midió a mano con `getBoundingClientRect()` en un navegador, ver el
+    // reporte de esta tarea).
+    it('colapsado, el botón de colapsar usa el mismo tratamiento de círculo que los íconos de menú', () => {
+      render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
+
+      act(() => {
+        screen.getByRole('button', { name: /colapsar/i }).click();
+      });
+
+      const toggleButton = screen.getByRole('button', { name: /expandir/i });
+      expect(toggleButton.className).toMatch(/w-fit mx-auto rounded-full/);
+      expect(toggleButton.className).not.toMatch(/px-3/);
+
+      const pedidosLink = screen.getByRole('link', { name: 'Pedidos' });
+      expect(pedidosLink.className).toMatch(/w-fit mx-auto rounded-full/);
+    });
+
+    it('colapsado, la cabecera de usuario deja de sumar su propio padding horizontal', () => {
+      render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
+
+      const header = screen.getByText('Ana Gómez').closest('div')?.parentElement;
+      expect(header?.className).toContain('px-3');
+
+      act(() => {
+        screen.getByRole('button', { name: /colapsar/i }).click();
+      });
+
+      expect(header?.className).not.toMatch(/px-3/);
+    });
+
     it('recuerda el estado colapsado si se vuelve a montar (p. ej. tras recargar la página)', () => {
       const { unmount } = render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
       act(() => {
