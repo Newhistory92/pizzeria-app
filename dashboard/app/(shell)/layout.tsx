@@ -66,50 +66,29 @@ function ShellChrome({ children }: { children: ReactNode }) {
  * cual para `/login` y cualquier pantalla fuera de este layout).
  *
  * Fix de revisión (dos rondas) — por qué el wrapper de `ShellChrome` lleva
- * `isolate` y por qué `ShellBackdrop` SÍ usa z-index negativo (al revés de
- * lo que parecía indicar la primera ronda):
+ * `isolate` y por qué `ShellBackdrop` SÍ usa z-index negativo:
  *
- * - Un elemento NO posicionado (sin `position`) nunca entra en la
- *   comparación de z-index, tenga o no un z-index puesto en algún
- *   descendiente: su subárbol pinta siempre en el "paso 3" (contenido en
- *   flujo no posicionado) del contexto de apilamiento más cercano que lo
- *   contenga, en el orden del árbol — un z-index negativo en un hijo no
- *   cambia dónde pinta ESE elemento, solo compite localmente contra otros
- *   contextos de apilamiento dentro de ese mismo padre.
- * - `body::before` es `position: fixed` + `z-index: -1` ⇒ crea su propio
- *   contexto de apilamiento, que en su padre (el contexto raíz) cae en el
- *   "paso 2" (contextos hijos con z-index negativo) — pinta ANTES (más
- *   atrás) que el "paso 3".
- * - Sin `isolate`, el div raíz de `ShellChrome` no crea contexto propio (no
- *   tiene `position`), así que sus hijos burbujean directo al contexto
- *   raíz: `ShellBackdrop`, al ser `fixed` + z-index explícito (CUALQUIER
- *   valor, incluido `0`), SIEMPRE crea su propio contexto de apilamiento —
- *   y ese contexto compite ahí mismo contra `body::before`. Con z-index
- *   negativo (`-z-10`) pintaba en el "paso 2" pero DETRÁS de `-1` (más
- *   negativo pinta más atrás) → `body::before` (sin grano) tapaba el grano.
- *   Con `z-0` (ronda 1) pasaba al "paso 6" (contextos con stack level 0),
- *   que pinta DESPUÉS del "paso 3" — y todo el contenido en flujo de
- *   `main`/Sidebar/Topbar (no posicionado, sin z-index) vive en ESE paso 3
- *   del contexto raíz. Resultado: `ShellBackdrop` quedaba ENCIMA de todo el
- *   contenido de la página, peor que el bug original.
- * - La solución (ronda 2) es aislar el contexto, no perseguir un z-index
- *   que esté entre `-1` y `0` (no existe ninguno con z-index entero, y el
- *   problema no es solo de magnitud: `z-0` cambia de PASO, no solo de
- *   orden). `isolate` (`isolation: isolate`) en el div raíz de
- *   `ShellChrome` lo convierte en contexto de apilamiento propio SIN
- *   `position` — por eso sigue pintando en el "paso 3" de SU padre (el
- *   contexto raíz), exactamente donde pintaba antes, es decir DESPUÉS de
- *   `body::before` (paso 2) sin importar qué z-index tenga algo adentro.
- *   Adentro de este nuevo contexto aislado, `ShellBackdrop` vuelve a tener
- *   un z-index negativo (`-z-10`): ahí compite solo contra sus hermanos
- *   LOCALES (`Sidebar`, el wrapper de Topbar+main), que al no tener
- *   `position` caen en el "paso 3" de ESE contexto — y paso 2 (negativo)
- *   siempre pinta antes que paso 3. Entonces: `ShellBackdrop` pinta delante
- *   de `body::before` (porque todo el contexto aislado pinta después de
- *   `body::before`, como unidad) Y detrás de Sidebar/Topbar/main (porque
- *   dentro del contexto aislado, negativo sigue siendo "más atrás que lo no
- *   posicionado"). La magnitud exacta del negativo ya no importa: solo hay
- *   un contexto negativo local, así que cualquier valor negativo cumple.
+ * `isolate` (`isolation: isolate`) en el div raíz de `ShellChrome` crea un
+ * contexto de apilamiento propio para ese subárbol — SIN necesitar
+ * `position`, a diferencia de `body::before` (`fixed` + `z-index: -1`), que
+ * crea el suyo por esa otra vía. Esto limita la comparación de z-index de
+ * todo lo que esté DENTRO del wrapper a ESE subárbol nada más:
+ * `ShellBackdrop`, con `-z-10`, sólo compite contra sus hermanos LOCALES
+ * (`Sidebar`, el wrapper de Topbar+main) — y cualquier z-index negativo
+ * pinta detrás de contenido sin z-index, así que queda detrás de los dos.
+ * Hacia AFUERA, el wrapper aislado entero sigue pintando exactamente donde
+ * pintaba antes de la aislación respecto de su propio padre (el contexto
+ * raíz) — es decir, después de `body::before`: aislar no cambia DÓNDE pinta
+ * el wrapper puertas afuera, sólo qué compite contra qué puertas adentro.
+ *
+ * (Ronda 1 había probado `z-0` en `ShellBackdrop` sin `isolate`: sin
+ * aislar, ese `0` compite directo contra `body::before` en el contexto
+ * raíz, y ahí sí importa la regla general de "no posicionado nunca entra en
+ * la comparación de z-index" — pero esa regla sólo vale mientras nada cree
+ * su propio contexto por otra vía, como `isolation`, `backdrop-filter`,
+ * `opacity < 1` o `transform`, que es exactamente lo que hacen
+ * `Sidebar`/`Topbar` acá mismo por su propio `backdrop-blur`. `isolate` es
+ * la solución robusta: no depende de perseguir un z-index exacto.)
  *
  * Gradiente y resplandor van en una capa; el grano en otra, con
  * `mix-blend-mode: overlay` y opacity baja (como pide el comentario de
