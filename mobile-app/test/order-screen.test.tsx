@@ -56,6 +56,9 @@ const BASE_ORDER: OrderDto = {
   address: { formattedAddress: 'Av. Siempre Viva 742', referenceNote: null },
   discounts: [],
   createdAt: new Date().toISOString(),
+  deliveryCode: 'AB12',
+  statusHistory: [],
+  rating: null,
 };
 
 function syncCalls() {

@@ -254,6 +254,12 @@ export interface OrderDto {
   discounts: AppliedDiscountDto[];
   createdAt: string;
   checkoutUrl?: string; // sólo Mercado Pago
+  /** Código de 4 caracteres que el cliente le dicta al repartidor en la puerta. */
+  deliveryCode: string;
+  /** Historial de transiciones de estado, del más viejo al más nuevo. */
+  statusHistory: Array<{ status: OrderStatus; at: string }>;
+  /** Calificación del pedido, `null` si todavía no se calificó. */
+  rating: { stars: number; comment: string | null; createdAt: string } | null;
 }
 
 /**

@@ -63,6 +63,9 @@ const fakeOrder: OrderDto = {
   address: { formattedAddress: 'Av. Siempre Viva 742', referenceNote: null },
   discounts: [],
   createdAt: '2026-12-27T00:00:00.000Z',
+  deliveryCode: 'AB12',
+  statusHistory: [],
+  rating: null,
 };
 
 const fakeLoyalty: LoyaltyBalanceDto = {
