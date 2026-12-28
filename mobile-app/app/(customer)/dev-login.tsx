@@ -5,7 +5,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
-import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
+import { colors, placeholderTextOnCrema, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import { useSession } from '@/store/session';
 
 /**
@@ -80,7 +80,7 @@ export default function DevLoginScreen() {
           value={token}
           onChangeText={setToken}
           placeholder="Token de prueba"
-          placeholderTextColor={colors.oliva}
+          placeholderTextColor={placeholderTextOnCrema}
           autoCapitalize="none"
           autoCorrect={false}
           multiline

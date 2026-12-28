@@ -4,7 +4,7 @@ import { StyleSheet, TextInput, View } from 'react-native';
 import { AppButton } from '@/components/ui/button';
 import { formatPriceARS, parsePriceARSInput } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
-import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
+import { colors, placeholderTextOnCrema, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { PaymentMethod } from '@/types/api';
 
 export interface PaymentPickerProps {
@@ -78,7 +78,7 @@ export function PaymentPicker({ value, onChange, cashChangeForCents, onCashChang
             value={draftPesos}
             onChangeText={handleChangeText}
             placeholder="Ej: 10000"
-            placeholderTextColor={colors.oliva}
+            placeholderTextColor={placeholderTextOnCrema}
             keyboardType="numeric"
             style={styles.input}
           />

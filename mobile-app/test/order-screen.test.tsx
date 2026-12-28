@@ -148,6 +148,37 @@ describe('OrderScreen — pedido recibido', () => {
     expect(await screen.findByText('volver a chequear', {}, { timeout: 65_000, interval: 1_000 })).toBeEnabled();
   });
 
+  test('al apretar "volver a chequear" se nota que está chequeando', async () => {
+    // El botón reconsultaba de verdad, pero nada cambiaba en pantalla: el
+    // texto "Verificando pago…" ya estaba antes y seguía después, así que
+    // parecía que apretarlo no hacía nada.
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+
+    await render(<OrderScreen />);
+
+    const button = await screen.findByText(
+      'volver a chequear',
+      {},
+      { timeout: 65_000, interval: 1_000 },
+    );
+
+    await act(async () => {
+      fireEvent.press(button);
+    });
+
+    expect(screen.getByTestId('order-recheck')).toBeDisabled();
+    expect(screen.getByText('chequeando…')).toBeOnTheScreen();
+  });
+
   test('sin conexión distingue "no pudimos chequear" de "el pago falló"', async () => {
     (api.order as jest.Mock).mockResolvedValue({
       ...BASE_ORDER,

@@ -16,6 +16,16 @@ export const colors = {
  */
 export const disabledTextOnCrema = '#4D6126';
 
+/**
+ * Los ejemplos dentro de los campos ("ej. Casa") iban en `oliva`, el mismo
+ * color que el texto que escribe la persona: se leían como algo ya cargado en
+ * el campo y no como una ayuda. Este oliva aclarado los distingue sin bajar
+ * del mínimo de contraste (5.14:1 sobre crema, igual que `disabledTextOnCrema`
+ * — es el mismo valor, con otro nombre porque un ejemplo no es algo
+ * deshabilitado).
+ */
+export const placeholderTextOnCrema = '#4D6126';
+
 export type ColorName = keyof typeof colors;
 
 /**

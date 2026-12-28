@@ -12,7 +12,7 @@ import { useAddresses } from '@/hooks/use-addresses';
 import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
 import { ApiError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
-import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
+import { colors, placeholderTextOnCrema, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { AddressDto, ResolveZoneResponse } from '@/types/api';
 
 /** Centro de San Juan capital — fallback del pin mientras no hay GPS real o si se deniega el permiso. */
@@ -236,7 +236,7 @@ export default function AddressScreen() {
           value={label}
           onChangeText={setLabel}
           placeholder="Apodo (ej. Casa)"
-          placeholderTextColor={colors.oliva}
+          placeholderTextColor={placeholderTextOnCrema}
           autoCapitalize="none"
           style={styles.input}
         />
@@ -245,7 +245,7 @@ export default function AddressScreen() {
           value={formattedAddress}
           onChangeText={setFormattedAddress}
           placeholder="Dirección (ej. Av. Libertador 1234)"
-          placeholderTextColor={colors.oliva}
+          placeholderTextColor={placeholderTextOnCrema}
           autoCapitalize="none"
           style={styles.input}
         />
@@ -254,7 +254,7 @@ export default function AddressScreen() {
           value={referenceNote}
           onChangeText={setReferenceNote}
           placeholder="Referencia (opcional, ej. portón verde)"
-          placeholderTextColor={colors.oliva}
+          placeholderTextColor={placeholderTextOnCrema}
           autoCapitalize="none"
           style={styles.input}
         />

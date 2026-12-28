@@ -110,9 +110,15 @@ export default function OrderScreen() {
         <AppText variant="display">Pedido #{order.orderNumber}</AppText>
 
         {stillAwaitingPayment ? (
-          <AppText variant="body" testID="order-status">
-            Verificando pago…
-          </AppText>
+          /* Sin el indicador, apretar "volver a chequear" no cambiaba nada en
+             pantalla — el texto ya decía lo mismo antes y después — y el botón
+             parecía roto aunque estuviera reconsultando a Mercado Pago. */
+          <View style={styles.statusLine}>
+            {isVerifying ? <ActivityIndicator color={colors.terracota} /> : null}
+            <AppText variant="body" testID="order-status">
+              Verificando pago…
+            </AppText>
+          </View>
         ) : paymentRejected ? (
           <AppText variant="body" testID="order-status">
             Pago rechazado.
@@ -138,7 +144,7 @@ export default function OrderScreen() {
 
         {stillAwaitingPayment ? (
           <AppButton
-            label="volver a chequear"
+            label={isVerifying ? 'chequeando…' : 'volver a chequear'}
             testID="order-recheck"
             disabled={isVerifying}
             onPress={recheck}
@@ -176,5 +182,10 @@ const styles = StyleSheet.create({
   },
   totalPrice: {
     fontSize: 20,
+  },
+  statusLine: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
   },
 });
