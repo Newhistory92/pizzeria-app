@@ -1,4 +1,5 @@
 import {
+  Body,
   Controller,
   Get,
   HttpCode,
@@ -70,13 +71,26 @@ export class RiderOrdersController {
     return this.ordersService.markOnTheWay(id, request.user.sub);
   }
 
+  /**
+   * Task 3 (rebanada 3, seguimiento): a diferencia de `onTheWay`/
+   * `cashCollected`, este endpoint exige el código de 4 caracteres que el
+   * cliente le dicta al repartidor en la puerta (`orders.delivery_code`,
+   * Task 1) — `assertDeliveryCode` corre DESPUÉS de `assertRiderAssigned`,
+   * nunca antes: el orden no es decorativo (ver el comentario de la clase)
+   * — un repartidor sin el pedido asignado tiene que recibir 404 sin
+   * enterarse de si el código que mandó era el correcto. El equivalente del
+   * dashboard (`OrdersAdminController.delivered`) no pide código — sigue
+   * siendo la salida para cuando el cliente no lo tiene a mano.
+   */
   @Post(':id/delivered')
   @HttpCode(200)
   async delivered(
     @Param('id') id: string,
+    @Body() body: { code?: unknown },
     @Req() request: AuthenticatedRequest,
   ): Promise<OrderDto> {
     await this.ordersService.assertRiderAssigned(id, request.user.sub);
+    await this.ordersService.assertDeliveryCode(id, body?.code);
     return this.ordersService.markDelivered(id, request.user.sub);
   }
 

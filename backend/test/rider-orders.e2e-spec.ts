@@ -530,9 +530,96 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
     });
 
     it('marca entregado un pedido propio en camino', async () => {
+      const [{ delivery_code: deliveryCode }] = await dataSource.query(
+        `select delivery_code from orders where id = $1`,
+        [pedidoEnCamino],
+      );
       const res = await request(server)
-        .post(`/rider/orders/${pedidoEnCamino}/delivered`).set(auth(riderToken));
+        .post(`/rider/orders/${pedidoEnCamino}/delivered`)
+        .set(auth(riderToken))
+        .send({ code: deliveryCode });
       expect(res.body.status).toBe('delivered');
+    });
+
+    // Task 3: el código de entrega (`orders.delivery_code`, Task 1),
+    // exigido sólo en este endpoint del repartidor — el equivalente del
+    // dashboard (`orders-delivery.e2e-spec.ts`) sigue entregando sin pedir
+    // nada, como salida para cuando el cliente no tiene batería.
+    describe('código de entrega', () => {
+      let enCaminoId: string;
+      let otroEnCaminoId: string;
+      let terceroEnCaminoId: string;
+
+      beforeEach(async () => {
+        const unico = `${Date.now()}-${Math.random()}`;
+        const now = new Date();
+
+        enCaminoId = await seedOrder({
+          userId: customerId,
+          riderUserId: riderId,
+          status: OrderStatus.ON_THE_WAY,
+          idempotencyKey: `rider-codigo-1-${unico}`,
+          createdAt: now,
+        });
+        otroEnCaminoId = await seedOrder({
+          userId: customerId,
+          riderUserId: riderId,
+          status: OrderStatus.ON_THE_WAY,
+          idempotencyKey: `rider-codigo-2-${unico}`,
+          createdAt: now,
+        });
+        terceroEnCaminoId = await seedOrder({
+          userId: customerId,
+          riderUserId: riderId,
+          status: OrderStatus.ON_THE_WAY,
+          idempotencyKey: `rider-codigo-3-${unico}`,
+          createdAt: now,
+        });
+        await dataSource.query(
+          `insert into deliveries (order_id, rider_id, assigned_at)
+           values ($1, $2, now()), ($3, $2, now()), ($4, $2, now())`,
+          [enCaminoId, riderId, otroEnCaminoId, terceroEnCaminoId],
+        );
+      });
+
+      it('entrega el pedido con el código correcto', async () => {
+        const [{ delivery_code }] = await dataSource.query(
+          `select delivery_code from orders where id = $1`, [enCaminoId],
+        );
+        const { body } = await request(server).post(`/rider/orders/${enCaminoId}/delivered`)
+          .set(auth(riderToken)).send({ code: delivery_code }).expect(200);
+        expect(body.status).toBe('delivered');
+      });
+
+      it('acepta el código en minúscula y con espacios', async () => {
+        const [{ delivery_code }] = await dataSource.query(
+          `select delivery_code from orders where id = $1`, [otroEnCaminoId],
+        );
+        await request(server).post(`/rider/orders/${otroEnCaminoId}/delivered`)
+          .set(auth(riderToken)).send({ code: ` ${delivery_code.toLowerCase()} ` }).expect(200);
+      });
+
+      it('rechaza un código incorrecto sin entregar el pedido', async () => {
+        await request(server).post(`/rider/orders/${terceroEnCaminoId}/delivered`)
+          .set(auth(riderToken)).send({ code: 'ZZZZ' }).expect(400);
+        const [{ status }] = await dataSource.query(
+          `select status from orders where id = $1`, [terceroEnCaminoId],
+        );
+        expect(status).toBe('on_the_way');
+      });
+
+      it('rechaza la entrega sin código', async () => {
+        await request(server).post(`/rider/orders/${terceroEnCaminoId}/delivered`)
+          .set(auth(riderToken)).send({}).expect(400);
+      });
+
+      it('el repartidor equivocado sigue dando 404 aunque mande el código bien', async () => {
+        const [{ delivery_code }] = await dataSource.query(
+          `select delivery_code from orders where id = $1`, [terceroEnCaminoId],
+        );
+        await request(server).post(`/rider/orders/${terceroEnCaminoId}/delivered`)
+          .set(auth(otroRiderToken)).send({ code: delivery_code }).expect(404);
+      });
     });
 
     it('marca el efectivo cobrado de un pedido propio', async () => {
@@ -577,10 +664,18 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
       expect(after).toBe(before);
     });
 
-    // Review Focus 5
+    // Review Focus 5. Task 3: se manda el código correcto a propósito —
+    // lo que este test fija es el conflicto de ESTADO (todavía no está
+    // `on_the_way`), no el código; con un código ausente o incorrecto
+    // `assertDeliveryCode` (que corre antes que la transición) taparía ese
+    // 409 real con un 400 que no tiene nada que ver con lo que se prueba.
     it('no puede marcar entregado un pedido que todavía está en preparación', async () => {
+      const [{ delivery_code }] = await dataSource.query(
+        `select delivery_code from orders where id = $1`, [pedidoAccepted],
+      );
       await request(server)
-        .post(`/rider/orders/${pedidoAccepted}/delivered`).set(auth(riderToken)).expect(409);
+        .post(`/rider/orders/${pedidoAccepted}/delivered`)
+        .set(auth(riderToken)).send({ code: delivery_code }).expect(409);
     });
 
     // Review Focus 3

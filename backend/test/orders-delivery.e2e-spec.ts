@@ -45,6 +45,7 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
   let orderId: string;
   let orderMpId: string;
   let orderSinRepartidorId: string;
+  let orderSinCodigoId: string;
 
   const createdOrderIds: string[] = [];
   const createdAddressIds: string[] = [];
@@ -245,6 +246,14 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
       status: OrderStatus.READY,
       idempotencyKey: 'delivery-k-sin-repartidor',
     });
+    // Task 3: pedido propio para el test "el dashboard entrega sin código" —
+    // nunca reusar `orderId`/`orderSinRepartidorId` (otros tests ya los
+    // dejan en `delivered`, un estado terminal sin salida).
+    orderSinCodigoId = await seedOrder({
+      userId: customerId,
+      status: OrderStatus.READY,
+      idempotencyKey: 'delivery-k-sin-codigo',
+    });
   });
 
   afterAll(async () => {
@@ -312,6 +321,19 @@ describe('Repartidor y cobro en efectivo (e2e)', () => {
     );
     expect(d.picked_up_at).not.toBeNull();
     expect(d.delivered_at).not.toBeNull();
+  });
+
+  // Task 3 (rebanada 3, seguimiento): el código de entrega (`orders.delivery_code`,
+  // Task 1) sólo lo exige el endpoint del repartidor (`rider-orders.e2e-spec.ts`)
+  // — este fija lo contrario, el dashboard sigue entregando sin pedir nada,
+  // como salida para cuando el cliente no tiene el código a mano o se quedó
+  // sin batería.
+  it('el dashboard entrega sin código, que es la salida cuando el cliente no lo tiene', async () => {
+    await request(server).post(`/admin/orders/${orderSinCodigoId}/on-the-way`)
+      .set(auth(staffToken)).expect(200);
+    const { body } = await request(server).post(`/admin/orders/${orderSinCodigoId}/delivered`)
+      .set(auth(staffToken)).send({}).expect(200);
+    expect(body.status).toBe('delivered');
   });
 
   it('un usuario que no es repartidor no se puede asignar', async () => {

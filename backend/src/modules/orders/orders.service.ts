@@ -1254,6 +1254,46 @@ export class OrdersService {
   }
 
   /**
+   * Chequeo del código de entrega (Task 3, rebanada 3 de seguimiento), que
+   * `RiderOrdersController.delivered` llama DESPUÉS de
+   * `assertRiderAssigned` — nunca antes: un repartidor sin el pedido
+   * asignado tiene que recibir 404 sin enterarse de si el código que mandó
+   * era el correcto. El equivalente del dashboard
+   * (`OrdersAdminController.delivered`) no llama a este método: sigue
+   * entregando sin pedir nada, como salida para cuando el cliente no tiene
+   * el código a mano (sin batería, etc.) — ver el design doc de la
+   * rebanada 3.
+   *
+   * `code` es `unknown` porque viaja crudo desde el body del request (Task
+   * 3, `RiderOrdersController.delivered` lo tipa `{ code?: unknown }`): un
+   * valor que no sea string (ausente, número, objeto) tira 400 con el mismo
+   * mensaje que un código que sí es string pero no matchea, para no filtrar
+   * por qué falló. Comparación en mayúsculas y recortando espacios en
+   * ambos lados (`orders.delivery_code` ya sale en mayúsculas de la base,
+   * ver la migración de Task 1, pero igual se normaliza acá para no asumir
+   * ese detalle) — el cliente se lo dicta de palabra al repartidor en la
+   * puerta, así que minúsculas y espacios de más son el caso normal, no el
+   * de excepción.
+   */
+  async assertDeliveryCode(orderId: string, code: unknown): Promise<void> {
+    if (typeof code !== 'string') {
+      throw new BadRequestException('Código de entrega inválido');
+    }
+    const normalized = code.trim().toUpperCase();
+    if (normalized.length !== 4) {
+      throw new BadRequestException('Código de entrega inválido');
+    }
+
+    const [row]: Array<{ delivery_code: string }> = await this.dataSource.query(
+      `select delivery_code from orders where id = $1`,
+      [orderId],
+    );
+    if (!row || row.delivery_code.toUpperCase() !== normalized) {
+      throw new BadRequestException('Código de entrega inválido');
+    }
+  }
+
+  /**
    * Carga por lotes (`loadOrderDtos`) y devuelve los DTOs en el MISMO orden
    * que `orderIds`, sin `userId`. Un id que dejó de existir entre el select
    * de ids y esta carga (borrado concurrente — en la práctica, la limpieza
