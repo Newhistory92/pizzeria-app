@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { StyleSheet, TextInput, View } from 'react-native';
 
 import { AppButton } from '@/components/ui/button';
-import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
+import { colors, placeholderTextOnCrema, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 
 export interface CouponFieldProps {
   /**
@@ -30,7 +30,7 @@ export function CouponField({ value, onApply }: CouponFieldProps) {
         value={draft}
         onChangeText={setDraft}
         placeholder="Código de cupón"
-        placeholderTextColor={colors.oliva}
+        placeholderTextColor={placeholderTextOnCrema}
         autoCapitalize="characters"
         style={styles.input}
       />
