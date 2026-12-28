@@ -378,7 +378,7 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
   });
 
   describe('GET /promotions/active', () => {
-    it('devuelve las vigentes a cualquier usuario autenticado y exige token', async () => {
+    it('devuelve las vigentes sin token (Task 2 de la app móvil: pre-login)', async () => {
       const res = await request(server)
         .get('/promotions/active')
         .set(auth(clientToken));
@@ -386,7 +386,8 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
       expect(Array.isArray(res.body)).toBe(true);
 
       const unauthRes = await request(server).get('/promotions/active');
-      expect(unauthRes.status).toBe(401);
+      expect(unauthRes.status).toBe(200);
+      expect(Array.isArray(unauthRes.body)).toBe(true);
     });
   });
 });

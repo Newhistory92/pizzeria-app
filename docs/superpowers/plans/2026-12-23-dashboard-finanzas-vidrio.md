@@ -146,15 +146,15 @@ git commit -m "feat(finance): endpoint de serie diaria para el gráfico de tende
 - Modify: `dashboard/lib/ui/surface.ts`
 
 **Interfaces:**
-- Produces: tokens nuevos `--surface-glass-chrome`, `--surface-glass-card`, `--surface-glass-inset`, `--blur-card`, `--border-glass-top`, `--color-data-accent`, `--gradient-ambient-1/2/3`, `--texture-grain`; y las constantes `SURFACE_GLASS_CHROME` / `SURFACE_GLASS_CARD` en `surface.ts`.
+- Produces: tokens nuevos `--surface-glass-chrome`, `--surface-glass-card`, `--surface-glass-inset`, `--blur-card`, `--border-glass-top`, `--color-data-accent`, `--texture-grain`; `--gradient-ambient`/`--glow-ambient` (ya existentes) retintados a la paleta esmeralda/oliva; y las constantes `SURFACE_GLASS_CHROME` / `SURFACE_GLASS_CARD` en `surface.ts`.
 
 - [ ] **Step 1: Reemplazar la paleta en `:root`**
 
 Los diez valores de Global Constraints. Los tres de texto (`--color-text-primary/secondary/muted`) reemplazan a los cálidos actuales (`#f6eef0`, `#ddd0d4`, `#bba9ae`). `--color-accent` pasa a `#269B68` y `--color-accent-hover` a `#43C98A`. Los semánticos (`--color-success/danger/warning/info`) se re-templan a la paleta fría conservando nombre y rol.
 
-- [ ] **Step 2: Agregar los tokens de fondo y de vidrio**
+- [ ] **Step 2: Retintar el fondo ambiente existente y agregar el grano**
 
-Tres gradientes radiales (esmeralda arriba a la izquierda, oliva a la derecha, verde oscuro abajo) sobre `--color-bg`, un token de grano, y una jerarquía de vidrio de tres niveles: chrome (más translúcido y más blur), card (intermedio), inset (el menos). Valores exactos de opacidad, blur y sombra a criterio del implementador; el punto de partida validado está en `assets/2026-12-23-finanzas-vidrio/fondo-vidrio.html`, variante C.
+`tokens.css` ya tiene `--gradient-ambient` (el `background-image` de `<body>`, en `app/globals.css:21`) y `--glow-ambient` (el de `body::before`, `app/globals.css:53`) — son el fondo de **toda la app**, no solo del shell. No crear un sistema paralelo: **retintar esos dos** a la paleta esmeralda/oliva (tres paradas radiales — esmeralda arriba a la izquierda, oliva a la derecha, verde oscuro abajo — en vez del degradado lineal musgo actual), y agregar como token nuevo `--texture-grain` (grano fino, para que el blur tenga algo irregular que desenfocar) más la jerarquía de vidrio de tres niveles: chrome (más translúcido y más blur), card (intermedio), inset (el menos). Valores exactos de opacidad, blur y sombra a criterio del implementador; el punto de partida validado está en `assets/2026-12-23-finanzas-vidrio/fondo-vidrio.html`, variante C. `/login` y cualquier pantalla fuera del shell heredan el retinte sin cambio de código — es esperado, el cambio de paleta en `:root` ya era global.
 
 - [ ] **Step 3: Definir `--color-data-accent` (naranja) y ajustar `--color-series-1/2/3`**
 
@@ -185,9 +185,9 @@ git commit -m "feat(dashboard): paleta esmeralda/oliva y tokens de vidrio premiu
 - Test: `dashboard/app/(shell)/layout.test.tsx` (crear)
 
 **Interfaces:**
-- Consumes: los tokens `--gradient-ambient-*` y `--texture-grain` de la Task 2.
+- Consumes: `--gradient-ambient`/`--glow-ambient` (ya retintados en la Task 2) y `--texture-grain` (nuevo en la Task 2).
 
-El fondo va en un elemento propio detrás del contenido (`aria-hidden`, `fixed inset-0`, `pointer-events-none`), no como `background` del contenedor: los paneles de vidrio necesitan algo que quede *debajo* para desenfocar.
+Hoy el fondo ambiente vive en `app/globals.css` como `background-image` de `<body>` más un `body::before` — ninguno de los dos es un nodo del DOM que un test de React Testing Library pueda consultar (son CSS puro). Esta tarea agrega, SOLO dentro de `ShellChrome`, un elemento propio detrás del contenido (`aria-hidden`, `fixed inset-0`, `pointer-events-none`) que pinta esos mismos gradientes ya retintados más la capa de grano — cubre visualmente al fondo de `<body>` en toda página que cuelgue del shell (no hace falta tocarlo ni retirarlo); fuera del shell (`/login`) sigue el fondo de `<body>` solo, ya retintado por la Task 2.
 
 - [ ] **Step 1: Escribir el test que falla**
 
@@ -202,7 +202,7 @@ Run: `cd dashboard && npx vitest run "app/(shell)/layout.test.tsx"`
 
 - [ ] **Step 3: Agregar la capa en `ShellChrome`**
 
-Gradientes y grano en capas separadas; el grano es lo que le da al blur algo irregular que desenfocar y es la razón de ser de la variante elegida.
+Gradientes y grano en capas separadas, dentro de ese único elemento `fixed inset-0`; el grano es lo que le da al blur algo irregular que desenfocar y es la razón de ser de la variante elegida.
 
 - [ ] **Step 4: Correr y verificar que pasa**
 
@@ -351,7 +351,7 @@ git commit -m "feat(dashboard): barra superior de vidrio y estado real del local
 - Create: `dashboard/lib/finance/types.ts`, `dashboard/lib/finance/api.ts`, `dashboard/lib/finance/api.test.ts`
 
 **Interfaces:**
-- Consumes: `apiFetch` de `lib/api/client.ts`; `FinanceSeries` de la Task 1.
+- Consumes: `apiFetch` de `lib/api/client.ts`; la forma de `FinanceSeries`/`FinanceSeriesDay` que expone la Task 1 (`backend/src/modules/finance/finance.service.ts`).
 - Produces:
 ```ts
 export type ReportPeriod = 'daily' | 'weekly' | 'monthly';
@@ -360,8 +360,20 @@ export type ExpenseCategory = 'alquiler' | 'sueldos' | 'repartidores' | 'servici
 export interface Expense { id: string; category: ExpenseCategory; amountCents: number; description: string; date: string; }
 /** La ventana que el backend devuelve dentro del reporte (`report.period`). */
 export interface BusinessDayWindow { kind: ReportPeriod; from: string; to: string; }
+/** Espejan backend/src/modules/finance/finance.service.ts (Task 1) — mismos nombres de campo. */
+export interface FinanceSeriesDay {
+  date: string;
+  ventasCents: number;
+  costosCents: number;
+  margenCents: number;
+  tieneGastos: boolean;
+}
+export interface FinanceSeries {
+  days: FinanceSeriesDay[];
+  currentBusinessDate: string;
+}
 // FinanceReport / FinanceReportPeriod / SalesLine / ExpenseByCategory / DiscountByCause
-// espejan backend/src/modules/finance/finance.service.ts — mismos nombres de campo.
+// también espejan finance.service.ts — mismos nombres de campo.
 
 fetchFinanceReport(token: string, period: ReportPeriod, date?: string): Promise<FinanceReport>
 fetchFinanceSeries(token: string, from: string, to: string): Promise<FinanceSeries>

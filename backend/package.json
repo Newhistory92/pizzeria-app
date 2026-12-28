@@ -16,7 +16,8 @@
     "migration:generate": "npm run typeorm -- migration:generate -d src/database/data-source.ts",
     "migration:run": "npm run typeorm -- migration:run -d src/database/data-source.ts",
     "migration:revert": "npm run typeorm -- migration:revert -d src/database/data-source.ts",
-    "seed:dev": "ts-node src/database/seeds/dev-seed.ts"
+    "seed:dev": "ts-node src/database/seeds/dev-seed.ts",
+    "dev:token": "ts-node src/scripts/dev-token.ts"
   },
   "dependencies": {
     "@fastify/multipart": "^10.1.9",

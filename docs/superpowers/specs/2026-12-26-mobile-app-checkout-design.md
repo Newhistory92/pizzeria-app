@@ -172,6 +172,21 @@ impedimento.
 | **Emulador de Android** | También soporta las tres piezas | Exige instalar y configurar Android Studio: una tarea de entorno entera antes de empezar |
 | **El navegador, como la rebanada 1** | Lo más barato, y ya está andando | Obliga a inventar tres reemplazos sólo para poder probar —otro almacenamiento para el JWT (que contradice de frente §7.10), mapa por iframe, retorno por http— y aun así el mapa y el pago quedarían sin probar en serio |
 
+> **Corrección (hallazgo de documentación de la revisión final, Task 16):**
+> la fila de Expo Go de arriba es imprecisa para la tercera pieza. Verificado
+> contra la documentación oficial de Expo (`docs.expo.dev/guides/linking`,
+> `docs.expo.dev/linking/into-your-app`): Expo Go usa su propio esquema
+> `exp://` para los enlaces entrantes, no el esquema propio de la app
+> (`pizzeria://...`, declarado en `app.json`) — ese esquema sólo lo capta un
+> *development build* (`npx expo run:android`/`run:ios`, o un build con EAS).
+> El guardado seguro del token y el mapa SÍ funcionan de verdad en Expo Go;
+> la vuelta de Checkout Pro por deep link NO. Esto no afectó el cierre de
+> esta rebanada (§9.1: el 502 sin credenciales corta antes de llegar a abrir
+> ningún link), pero hace falta un development build, no Expo Go, para
+> probar ese tramo de punta a punta el día que haya credenciales reales.
+
+
+
 ### Dónde cae el cliente después de pagar
 
 El seguimiento es la rebanada 3, pero el flujo no puede terminar en el aire
@@ -435,7 +450,7 @@ en absoluto (necesita código nativo), mientras que `expo-auth-session` sí
 carga ahí — construye la pantalla entera sin romper nada — aunque tampoco
 pueda completar el intercambio real dentro de Expo Go, por la razón de arriba.
 Es la elección correcta igual: dejar construido y revisable todo el camino
-real sin bloquear el desarrollo de lo que sigue, que si depende del camino de
+real sin bloquear el desarrollo de lo que sigue, que sí depende del camino de
 desarrollo de abajo.
 
 **El camino de desarrollo (decisión mía).** Para poder probar todo lo que
@@ -675,10 +690,23 @@ Honesto y acotado, para que nadie lo descubra después:
    mano— desde el carrito hasta "pedido recibido" **pagando en efectivo**: el
    pedido queda en `pending_acceptance` y aparece en el dashboard de cocina.
    Expo Go es el entorno de verificación porque es el único donde funcionan de
-   verdad las tres piezas nativas de esta rebanada: el guardado seguro del
-   token, el WebView del mapa y la vuelta por deep link. Elegir Mercado Pago
-   muestra un mensaje claro de que el pago no está disponible (el 502 de
-   §7.14), no una pantalla rota.
+   verdad **dos** de las tres piezas nativas de esta rebanada sin instalar
+   nada: el guardado seguro del token y el WebView del mapa. Elegir Mercado
+   Pago muestra un mensaje claro de que el pago no está disponible (el 502 de
+   §7.14), no una pantalla rota — y, al cortar ahí, este recorrido nunca llega
+   a necesitar la tercera pieza.
+   >
+   > **Corrección (hallazgo de documentación de la revisión final, Task 16):**
+   > la vuelta por deep link de Checkout Pro **no** es de las piezas que
+   > funcionan de verdad en Expo Go — verificado contra la documentación
+   > oficial de Expo (`docs.expo.dev/guides/linking`,
+   > `docs.expo.dev/linking/into-your-app`): Expo Go sólo capta su propio
+   > esquema `exp://`, nunca el esquema propio de la app (`pizzeria://...`)
+   > que usa ese retorno; hace falta un *development build* para eso. No
+   > cambia el criterio de cierre de este punto (que paga en efectivo y nunca
+   > llega a abrir ningún link), pero si el día de mañana hay credenciales
+   > reales de Mercado Pago y se quiere probar la vuelta por deep link de
+   > punta a punta, va a hacer falta un development build, no Expo Go.
 3. Un cupón válido y uno rechazado se ven distinto, y el rechazado dice por
    qué.
 4. Un premio por sellos alcanzable se puede canjear y aparece en el desglose.
@@ -709,6 +737,135 @@ A diferencia de la rebanada 1, acá el recorrido en un teléfono real **sí** es
 el criterio de cierre. En la rebanada 1 no lo era porque no había forma de
 loguearse; el camino de desarrollo de §7.9 elimina ese impedimento, y las tres
 piezas nativas de esta rebanada no se pueden dar por buenas de otra forma.
+
+### 9.1. Resultados de la verificación final (Task 16)
+
+Corrido el 2026-12-27 sobre el worktree `mobile-app-checkout`, con Postgres +
+PostGIS real en Docker (`backend-postgres-1`, `127.0.0.1:55432`) y la semilla
+de desarrollo (`npm run seed:dev`) aplicada.
+
+**1. Las dos suites completas, en verde (con un fallo pre-existente y ajeno
+documentado abajo), y `tsc --noEmit` limpio.**
+
+- `mobile-app/` (`npx jest`, 2 nuevos tests en `test/journey.test.tsx`):
+  **28 suites, 223 tests, todos verdes.** `npx tsc --noEmit` termina en
+  **exit 0**, sin errores.
+- `backend/` (`npx jest --runInBand`): **66 de 67 suites, 660 de 662 tests
+  verdes.** Fallan los 2 tests de
+  `test/stock-consumption.e2e-spec.ts` ("el consumo congela el costo del
+  insumo al aceptar el pedido" / "cambiar el costo del insumo no mueve el
+  costo ya congelado"), con `unit_cost_cents` esperado `1200` y recibido `0`.
+  Confirmado con `git log --oneline main..HEAD -- test/stock-consumption.e2e-spec.ts`
+  que esta rama no tocó ese archivo ni ningún código de inventario/stock — es
+  ajeno a esta rebanada (zona de Finanzas), no se investigó ni se corrigió acá.
+
+**Hallazgo y corrección durante esta tarea: la key de `SecureStore` era
+inválida.** `store/session.tsx` (Task 4) usaba
+`STORAGE_KEY = 'pizzeria-app/session'`. `expo-secure-store` valida la key con
+`/^[\w.-]+$/` **del lado de JS**, no sólo en el módulo nativo — una key con
+`/` hace que **cualquier `signIn()` real tire `"Invalid key provided to
+SecureStore..."` antes de guardar nada**, en cualquier plataforma, con
+cualquier token (dev o Google). Ningún test existente lo veía porque
+`session.test.tsx` reemplaza el módulo entero con `jest.fn()` y nunca corre
+esa validación real; lo destapó el `journey.test.tsx` de esta tarea, que usa
+el módulo real end-to-end (es Task 4 de esta misma rebanada, no ajena a ella,
+así que se corrigió, no sólo se documentó). Corregido a
+`'pizzeria-app.session'` en `store/session.tsx` y `test/session.test.tsx`.
+Sin este arreglo, el login real (nativo o de desarrollo) no funcionaría en
+ningún dispositivo.
+
+**2. Recorrido de punta a punta, automatizado (`journey.test.tsx`) — SÍ se
+corrió.** Dos tests nuevos sobre el `_layout` real, el carrito real y MSW,
+mismo patrón que la rebanada 1:
+
+- *"del carrito al pedido recibido, pagando en efectivo"*: zona → catálogo →
+  agregar al carrito → "Ir al checkout" (sin sesión, cae en login) → camino de
+  desarrollo → dirección nueva → checkout con efectivo por defecto → confirma
+  → `"Pedido #1043"` en pantalla.
+- *"el carrito sobrevive al login"*: dos unidades en el carrito, confirmadas
+  por `AsyncStorage` antes de loguearse; mismo carrito, mismas dos unidades,
+  confirmadas por `AsyncStorage` después de loguearse (en la pantalla de
+  dirección) — el login nunca lo tocó.
+
+**3. Recorrido físico en Expo Go, en un teléfono real — NO se corrió.** Ver
+nota grande más abajo: es el único paso de este plan que requiere al dueño en
+persona (mismo motivo que la rebanada 1 marcó la decisión de login como del
+dueño, y que el plan de Finanzas marcó el login de Google de esa forma). El
+instructivo exacto para que el dueño lo haga queda en `mobile-app/README.md`.
+
+**4. Capturas de las cuatro pantallas nuevas, con datos reales de la
+semilla.** Mismo método que la rebanada 1: render web de Expo
+(`npx expo start --web`), con el backend real de este worktree y la semilla
+cargada, navegando con toques dentro de la SPA. Tres hallazgos no obvios de
+esta verificación, documentados acá para quien la repita:
+
+  - **El login real no se puede ejercitar en el render web.**
+    `expo-secure-store` no tiene implementación en absoluto para web (su
+    build `ExpoSecureStore.web.js` exporta `{}`) — `signIn()` tira
+    inmediatamente al llamar a un método que no existe. Esto es evidencia
+    adicional, no sólo teórica, de por qué §9 exige Expo Go en un teléfono
+    real: ni siquiera el login de desarrollo funciona en un navegador. Para
+    poder capturar `address.jpg`/`checkout.jpg`/`order.jpg` con datos reales
+    de todas formas, se inyectó temporalmente un `Authorization: Bearer
+    <token>` a nivel de `window.fetch` del propio navegador (token emitido
+    con `npm run dev:token -- cliente.demo@pizzeria-app.test`, el cliente de
+    prueba de la semilla) — un parche de la página en el navegador, no un
+    cambio de código de la app, y sólo para esta verificación manual.
+  - **El mapa de `address.tsx` tampoco renderiza en web.** `OsmMap` monta
+    `react-native-webview`, que no soporta la plataforma web — la captura
+    `address.jpg` muestra, sin editar, el mensaje real
+    "React Native WebView does not support this platform." en el lugar del
+    mapa. Otra pieza nativa que esta verificación no puede ejercitar, por lo
+    mismo que el login.
+  - **El local estaba cerrado en el momento de la verificación** (hoy abre a
+    las 12:00, según `business_hours`) — confirmar en efectivo devolvía
+    primero 409 ("El local acaba de cerrar."). Para capturar `order.jpg` con
+    un pedido real se amplió temporalmente la fila de `business_hours` de hoy
+    a `00:00–23:59` directo en la base de este worktree (`UPDATE
+    business_hours ...`), se confirmó el pedido, y se restauró el horario
+    original (`12:00–22:00`) inmediatamente después. El pedido de prueba
+    creado (`#24046`, efectivo, `pending_acceptance`) queda en la base de
+    desarrollo de este worktree como dato de semilla/prueba más.
+  - **Housekeeping no planeado:** el puerto 4000 estaba ocupado por un
+    proceso Node (`PID 7132`) de pie desde el 24/12, tres días antes de esta
+    tarea — de una sesión anterior, no de ésta. Servía `/health` y
+    `/catalog/*` pero no tenía `ZonesController` mapeado (`GET /zones`
+    devolvía 404 real, confirmado con `curl`), lo que además rompía la
+    pantalla de personalización en el render web. Se terminó ese proceso y se
+    levantó un backend nuevo desde el código de este worktree antes de seguir
+    con las capturas — sin este paso, `zone.tsx`/`customize.tsx` hubieran
+    fallado con datos viejos, no con un bug de esta rebanada.
+
+  Capturas guardadas en `mobile-app/docs/screenshots/`:
+  - `login.jpg` — pantalla de login: botón de Google deshabilitado con el
+    motivo a la vista (sin client ID configurado, §7.14) y el enlace al
+    camino de desarrollo.
+  - `address.jpg` — dirección guardada de la semilla ("Casa — Av. Libertador
+    1200, San Juan") y el formulario de dirección nueva, con el mensaje real
+    de WebView sin soporte en vez del mapa (ver arriba).
+  - `checkout.jpg` — checkout real con datos de la semilla: efectivo
+    seleccionado, vuelto calculado ("Tu vuelto: $3.700" sobre un pago de
+    $10.000), sellos del cliente de prueba (12) y su premio canjeable
+    ("Porción de postre"), y el desglose Subtotal/Envío/Total ($4.700 +
+    $1.600 = $6.300).
+  - `order.jpg` — "Pedido #24046", "Esperando que el local lo acepte.",
+    $6.300, "Llega en 20–35 min" — el pedido real creado durante esta
+    verificación, confirmado además con `GET /orders/:id` por API
+    (`status: "pending_acceptance"`, `paymentMethod: "cash"`).
+
+**5. Contraste WCAG AA: ningún par nuevo.** Revisados todos los `color:` /
+`backgroundColor:` de las pantallas de esta rebanada (`login.tsx`,
+`dev-login.tsx`, `address.tsx`, `checkout.tsx`, `order/[id].tsx`,
+`components/checkout/*`, `components/address/*`): ninguna introduce un color
+que no esté ya en `lib/theme/tokens.ts`, y todos los pares texto/fondo que
+usan ya están verificados en §9.1 del design doc de la rebanada 1 (vitrina):
+terracota sobre crema (errores), `disabledTextOnCrema` sobre crema (motivo de
+Google deshabilitado), oliva sobre dorado tostado vía `textOnBackground.onDoradoTostado`
+(inputs de token/dirección/cupón/vuelto, premio no alcanzable en
+`loyalty-section.tsx` — ese archivo incluso trae su propio comentario
+distinguiendo ese par del `disabledTextOnCrema` de crema, para no repetir el
+error que la rebanada 1 tuvo que corregir), y oliva sobre crema (total del
+checkout). No hizo falta recalcular ningún contraste nuevo.
 
 ## 10. Lo que esta rebanada deja pendiente, a propósito
 

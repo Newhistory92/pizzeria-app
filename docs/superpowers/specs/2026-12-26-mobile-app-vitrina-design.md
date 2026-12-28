@@ -523,7 +523,12 @@ entorno. Correrla es parte del arranque del plan, no una tarea aparte.
   pelearse con el runtime de Expo.
 - Cómo se presenta visualmente el selector de mitad y mitad: es la interacción
   menos obvia de la pantalla de personalización y conviene resolverla con un
-  boceto antes de codearla.
+  boceto antes de codearla. **Resuelto así:** la primera mitad es el producto de
+  la pantalla; al activar el interruptor aparece "Elegir sabor", que abre a
+  pantalla completa las tarjetas del catálogo de los otros productos que admiten
+  mitades. Tamaño y masa se eligen una vez y son de los dos; cada mitad tiene sus
+  ingredientes y extras. Un texto avisa que se cobra la mitad más cara, y hasta
+  elegir el segundo sabor no se puede agregar.
 - La forma exacta en que el DTO de ingredientes expresa los tamaños a los que
   aplica cada uno (§7.1): una entrada por ingrediente con lista de tamaños, o una
   por par. Cualquiera sirve mientras la app pueda filtrar por tamaño elegido.
@@ -552,6 +557,111 @@ la condición de cierre.** La rebanada se da por terminada cuando:
 Lo que el dueño vea después y quiera cambiar entra como ajuste, no deja la
 rebanada abierta. Así la rebanada 2 puede arrancar aunque él mire la app una
 semana más tarde.
+
+### 9.1. Resultados de la verificación final (Task 17 y revisión final)
+
+Corrido el 2026-12-26 sobre el worktree `mobile-app-vitrina`, con Postgres +
+PostGIS real en Docker (`backend-postgres-1`, `127.0.0.1:55432`) y la semilla
+de desarrollo (`npm run seed:dev`) aplicada.
+
+**1. Las dos suites pasan.**
+
+- `mobile-app/` (`npm test`): **14 suites, 147 tests, todos verdes**, con los
+  arreglos de la revisión final incluidos. `npx tsc --noEmit` sin errores.
+- `backend/` (`npx jest --maxWorkers=1`): **65 de 65 suites y 657 de 657 tests
+  verdes.** Es una corrida completa, con el cambio de backend de la revisión
+  final incluido, sobre una base recién creada y migrada
+  (`pizzeria_fixwave`) que ningún otro proceso usaba.
+- Una corrida anterior de la Task 17, sobre la base de desarrollo compartida
+  (`pizzeria`), había dado 654 de 656: fallaban 2 tests de
+  `test/stock-consumption.e2e-spec.ts`, con `unit_cost_cents` esperado `1200` y
+  recibido `0`. En la base aislada ese archivo pasa. **No se determinó la causa
+  de aquella falla**: entre las dos corridas cambiaron la base y parte del
+  código, y no se investigó cuál importó.
+
+**2. El motor de precios del cliente coincide con los casos del backend.**
+No se re-derivó desde cero: las Tasks 8 y 9 (motor de precio por línea y por
+pedido de `mobile-app/lib/pricing/`) ya lo verificaron exhaustivamente durante
+su revisión, línea por línea contra `backend/src/modules/pricing/pricing.service.ts`
+y `backend/src/modules/promotions/discount-evaluator.service.ts` reales —
+mitades asimétricas, extras repetidos en ambas mitades, masa con recargo
+distinto por tamaño, las cuatro reglas de descuento (`free_delivery`,
+`percent` con tope, `fixed` con tope, combos fuera de la base) — con rounds de
+fix cuando hubo desvíos. Ambas tareas quedaron cerradas sin desvíos
+pendientes. Como verificación adicional de esta Task 17: `npx tsc --noEmit`
+en `mobile-app/` termina con **exit 0** (sin errores), y la corrida manual del
+flujo completo (zona → catálogo → personalización → carrito) sobre datos
+reales de la semilla reprodujo la aritmética esperada (mitad Fugazzeta
+clásica y mitad Jamón y Morrones, Individual, masa Tradicional = $5.000, el
+precio de la mitad más cara; + agua mineral $1.000 + combo $9.800 = $15.800 de
+subtotal; + envío de Capital - Centro $1.600 = $17.400 de total estimado), consistente con la fórmula
+de §7.3.
+
+**3. Capturas de las cinco pantallas, con la semilla cargada.**
+Este sandbox **no tiene simulador/emulador nativo de iOS/Android** (confirmado
+también por los implementadores de Tasks 11-16). Se usó en su lugar el soporte
+web de Expo ya configurado en el proyecto (`react-native-web`, `npm run web` →
+`expo start --web`), con el backend real (el de este
+worktree, en el puerto 4101, sobre la base aislada) y la semilla cargada atrás.
+Se rehicieron después de los arreglos de la revisión final, en un viewport de
+375x812 y **navegando sólo con toques** desde Inicio: al carrito se llega por la
+barra "Ver carrito", sin escribir ninguna URL. Es una decisión
+tomada para esta verificación: el render web de `react-native-web` es la
+aproximación más fiel disponible en este entorno a un simulador real, pero
+sigue siendo un navegador, no un dispositivo móvil nativo — no valida gestos
+táctiles, comportamiento específico de iOS/Android, ni el bundle que corre
+dentro de Expo Go. Capturas guardadas en `mobile-app/docs/screenshots/`:
+
+- `01-inicio.jpg` — estado de apertura ("Abierto hasta las 23:30"), la zona ya
+  confirmada (Capital - Centro, 20–35 min, $1.600) y la barra del carrito, vacío.
+- `02-zona.jpg` — las dos zonas de la semilla (Capital - Centro $1.600,
+  Rivadavia $1.900), con la primera seleccionada.
+- `03-catalogo.jpg` — las primeras tarjetas del catálogo, con el placeholder de
+  marca a todo el ancho (la semilla no carga fotos) y la barra del carrito.
+- `04-personalizacion.jpg` — "Fugazzeta clásica": foto grande (placeholder),
+  tamaño, masa con la más barata preseleccionada, mitad y mitad, y precio.
+- `05-carrito.jpg` — una pizza mitad y mitad sin cebolla en una de las mitades,
+  la bebida aceptada en la venta cruzada y un combo, con subtotal, envío y total.
+
+**Hallazgo no obvio durante esta verificación:** `npm run seed:dev` corrida
+*antes* de la suite de backend queda en una base vacía al terminar — varias
+suites `.e2e-spec.ts` limpian las tablas compartidas (categorías, productos,
+zonas, horarios) en su propio `afterEach`/`afterAll`, así que correr la suite
+completa después de sembrar deja la base como estaba antes de sembrar. El
+orden correcto para esta verificación (y para cualquier recorrido manual
+posterior) es: primero las suites, **después** `npm run seed:dev`, recién
+ahí levantar el backend para mirar la app. El brief de esta tarea lista los
+pasos en el otro orden; quedó corregido acá para quien repita este
+procedimiento.
+
+**4. Instructivo de Expo Go.** Escrito en `mobile-app/README.md`: qué poner en
+`PUBLIC_BASE_URL` (backend) y `EXPO_PUBLIC_API_BASE_URL` (app) para que el
+teléfono llegue por red local, con la advertencia de que las URLs de fotos se
+arman a partir de `PUBLIC_BASE_URL` en el momento de subir la imagen (no en
+cada pedido), así que una foto subida con `PUBLIC_BASE_URL=localhost` queda
+con esa URL grabada y no carga desde el teléfono hasta volver a subirla.
+
+**Contraste WCAG AA (paleta de `mobile-app/lib/theme/tokens.ts`).** Recalculado
+con la fórmula de luminancia relativa de WCAG 2.x (no sólo citado el archivo):
+
+| Texto sobre fondo | Contraste calculado | AA (≥4.5:1) |
+|---|---|---|
+| terracota (#A01005) sobre crema (#F4DCAE) | 6.10:1 | sí |
+| oliva (#2F4B0E) sobre crema (#F4DCAE) | 7.36:1 | sí |
+| crema (#F4DCAE) sobre terracota (#A01005) | 6.10:1 | sí |
+| crema (#F4DCAE) sobre oliva (#2F4B0E) | 7.36:1 | sí |
+| oliva (#2F4B0E) sobre ámbar (#F99F24) | 4.69:1 | sí |
+| oliva (#2F4B0E) sobre dorado tostado (#EEBF79) | 5.79:1 | sí |
+| terracota (#A01005) sobre dorado tostado (#EEBF79) | 4.81:1 | sí |
+| oliva aclarada (#4D6126) sobre crema (#F4DCAE), extra deshabilitado | 5.14:1 | sí |
+
+La oliva aclarada reemplaza a la opacidad 0.5 que tenían los extras
+deshabilitados: con esa opacidad el texto quedaba en 2.37:1 y el motivo, en
+terracota, en 2.51:1. El motivo ahora va en terracota pleno (6.10:1).
+
+`colors.ambar` y `colors.doradoTostado` se usan sólo como fondo o borde, nunca
+como color de texto (verificado con grep sobre `mobile-app/app/` y
+`mobile-app/components/`).
 
 ## 10. Lo que esta rebanada deja pendiente, a propósito
 

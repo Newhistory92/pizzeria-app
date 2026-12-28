@@ -1,0 +1,250 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react-native';
+
+import { NetworkError } from '@/lib/api/client';
+import { api } from '@/lib/api/endpoints';
+import type { OrderDto } from '@/types/api';
+
+/**
+ * Task 15 de la rebanada 2 (identidad y checkout): "pedido recibido" y
+ * verificación del pago (§7.8/§7.13 del spec). Mockeamos `api.order`/
+ * `api.syncPayment` directo (en vez de MSW) por el mismo motivo que
+ * `checkout-quote.test.tsx` usa ese patrón para su sub-suite de
+ * vencimiento: la escala de espera de `useOrder` corre bajo fake timers, y
+ * avanzar el reloj simulado mientras una petición de red real está en vuelo
+ * es frágil — mockeando `api` directo, la resolución es una promesa pura.
+ */
+
+let mockSearchParams: Record<string, string> = { id: 'ord-1' };
+const mockReplace = jest.fn();
+jest.mock('expo-router', () => ({
+  useRouter: () => ({ push: jest.fn(), replace: mockReplace }),
+  useLocalSearchParams: () => mockSearchParams,
+}));
+
+const mockRestoreLastOrder = jest.fn().mockReturnValue(true);
+jest.mock('@/store/cart', () => ({
+  useCart: () => ({ restoreLastOrder: mockRestoreLastOrder }),
+}));
+
+// Hallazgo I2 de la revisión final — ver el mismo mock en
+// `checkout-payment.test.tsx`: `order/[id].tsx` ahora necesita `useSession()`.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({
+    user: { id: 'user-1', email: 'cliente@example.com', name: 'Cliente', role: 'customer' },
+    isHydrated: true,
+    signIn: jest.fn(),
+    signOut: jest.fn(),
+  }),
+}));
+
+// Importado después de los jest.mock de arriba.
+// eslint-disable-next-line import/first
+import OrderScreen from '@/app/(customer)/order/[id]';
+
+const BASE_ORDER: OrderDto = {
+  id: 'ord-1',
+  orderNumber: 1043,
+  status: 'pending_acceptance',
+  paymentMethod: 'cash',
+  paymentStatus: 'pending',
+  subtotalCents: 572000,
+  deliveryFeeCents: 160000,
+  discountTotalCents: 0,
+  totalCents: 632000,
+  etaMinMinutes: 35,
+  etaMaxMinutes: 50,
+  address: { formattedAddress: 'Av. Siempre Viva 742', referenceNote: null },
+  discounts: [],
+  createdAt: new Date().toISOString(),
+};
+
+function syncCalls() {
+  return (api.syncPayment as jest.Mock).mock.calls;
+}
+
+beforeEach(() => {
+  mockSearchParams = { id: 'ord-1' };
+  mockReplace.mockClear();
+  mockRestoreLastOrder.mockClear();
+  jest.spyOn(api, 'order');
+  jest.spyOn(api, 'syncPayment');
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
+
+describe('OrderScreen — pedido recibido', () => {
+  test('muestra número, estado y total', async () => {
+    (api.order as jest.Mock).mockResolvedValue({ ...BASE_ORDER });
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+    expect(screen.getByText(/llega en 35–50 min/i)).toBeOnTheScreen();
+
+    // Hallazgo del brief (Fallo 1): un pedido en efectivo nace en
+    // `pending_acceptance`, nunca en `pending_payment` — este hook jamás
+    // debería llamar a `syncPayment` para él.
+    expect(api.syncPayment).not.toHaveBeenCalled();
+  });
+
+  test('con el pago sin confirmar dice verificando y consulta al servidor', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText(/verificando pago/i)).toBeOnTheScreen();
+    await waitFor(() => expect(syncCalls().length).toBeGreaterThan(0));
+  });
+
+  test('nunca dice pagado sin que el servidor lo confirme', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+    // sync devuelve pending: la pantalla sigue en verificando.
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText(/verificando pago/i)).toBeOnTheScreen();
+    expect(screen.queryByText(/pago confirmado/i)).toBeNull();
+  });
+
+  test('deja de reintentar al llegar al tope y ofrece volver a chequear', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+    // Siempre pending: agota el tope de reintentos sin resolverse nunca.
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+
+    await render(<OrderScreen />);
+
+    // La escala de espera suma ~60s hasta agotar el tope (ver
+    // `hooks/use-order.ts`) — bajo fake timers, `findByText` los avanza sola.
+    expect(await screen.findByText('volver a chequear', {}, { timeout: 65_000, interval: 1_000 })).toBeEnabled();
+  });
+
+  test('sin conexión distingue "no pudimos chequear" de "el pago falló"', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+    });
+    // Review Focus 4: syncPayment rechaza con NetworkError (sin conexión).
+    (api.syncPayment as jest.Mock).mockRejectedValue(new NetworkError());
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText(/no pudimos verificar el pago/i)).toBeOnTheScreen();
+    expect(screen.queryByText(/el pago fue rechazado/i)).toBeNull();
+  });
+
+  test('con el pago rechazado de verdad deja de reintentar sin esperar al cron de expiración', async () => {
+    // Fix round 1 (revisión, hallazgo Important confirmado contra el
+    // backend): `confirmFromProvider` sólo avanza `status` cuando Mercado
+    // Pago aprueba — si rechaza, `status` se queda en `'pending_payment'` y
+    // sólo el cron de expiración lo mueve, hasta 30 minutos después.
+    // `paymentStatus` sí refleja el rechazo de inmediato, así que la
+    // pantalla tiene que mirarlo y no quedarse "verificando" ni reintentando.
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+      paymentStatus: 'pending',
+    });
+    (api.syncPayment as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'pending_payment',
+      paymentStatus: 'rejected',
+    });
+
+    await render(<OrderScreen />);
+
+    expect(await screen.findByText(/el pago fue rechazado/i)).toBeOnTheScreen();
+    expect(screen.queryByText(/verificando pago/i)).toBeNull();
+
+    // No debería seguir reintentando solo: avanzamos bastante más que el
+    // primer reintento (2s) y seguimos viendo un único llamado a sync.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    expect(syncCalls().length).toBe(1);
+
+    // Tampoco se queda sin salida: ofrece devolver el pedido al carrito,
+    // igual que un pedido vencido/rechazado por el local.
+    expect(screen.getByText(/volver al carrito/i)).toBeOnTheScreen();
+
+    // Hallazgo Important de la revisión del PR #27: antes de este arreglo
+    // ninguna rama de la línea de estado se cumplía con un pago rechazado
+    // (`order.status` sigue en `'pending_payment'`), así que no quedaba
+    // ningún texto en `order-status`, y el ETA seguía mostrándose junto al
+    // error como si el pedido fuera a llegar igual.
+    expect(screen.getByTestId('order-status')).toHaveTextContent(/rechazado/i);
+    expect(screen.queryByText(/llega en/i)).toBeNull();
+  });
+
+  test('un pedido vencido ofrece devolver todo al carrito', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'expired',
+    });
+
+    await render(<OrderScreen />);
+
+    fireEvent.press(await screen.findByText(/volver al carrito/i));
+
+    expect(mockRestoreLastOrder).toHaveBeenCalled();
+  });
+
+  test('un pedido vencido no muestra la ventana de ETA (Minor de la revisión final)', async () => {
+    (api.order as jest.Mock).mockResolvedValue({
+      ...BASE_ORDER,
+      paymentMethod: 'mercadopago',
+      status: 'expired',
+    });
+
+    await render(<OrderScreen />);
+
+    await screen.findByText('Pedido #1043');
+    expect(screen.queryByText(/llega en/i)).toBeNull();
+  });
+
+  test('Minor de la revisión final: si no se pudo cargar el pedido, ofrece reintentar', async () => {
+    (api.order as jest.Mock).mockRejectedValue(new NetworkError());
+
+    await render(<OrderScreen />);
+
+    const retryButton = await screen.findByTestId('order-load-retry');
+
+    (api.order as jest.Mock).mockResolvedValue({ ...BASE_ORDER });
+    await fireEvent.press(retryButton);
+
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+  });
+});

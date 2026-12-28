@@ -10,10 +10,14 @@
 
 export type NavRole = 'admin' | 'staff';
 
+/** Nombre de ícono por item — ver `dashboard/components/shell/nav-icon.tsx`. */
+export type NavIconName = 'pedidos' | 'productos' | 'stock' | 'finanzas' | 'marketing' | 'configuracion';
+
 export interface NavItem {
   href: string;
   label: string;
   roles: NavRole[];
+  icon: NavIconName;
 }
 
 export interface NavSection {
@@ -25,20 +29,20 @@ export const NAV_SECTIONS: NavSection[] = [
   {
     label: 'Operación',
     items: [
-      { href: '/pedidos', label: 'Pedidos', roles: ['admin', 'staff'] },
-      { href: '/productos', label: 'Productos', roles: ['admin', 'staff'] },
-      { href: '/stock', label: 'Stock', roles: ['admin'] },
+      { href: '/pedidos', label: 'Pedidos', roles: ['admin', 'staff'], icon: 'pedidos' },
+      { href: '/productos', label: 'Productos', roles: ['admin', 'staff'], icon: 'productos' },
+      { href: '/stock', label: 'Stock', roles: ['admin'], icon: 'stock' },
     ],
   },
   {
     label: 'Negocio',
     items: [
-      { href: '/finanzas', label: 'Finanzas', roles: ['admin'] },
-      { href: '/marketing', label: 'Marketing', roles: ['admin'] },
+      { href: '/finanzas', label: 'Finanzas', roles: ['admin'], icon: 'finanzas' },
+      { href: '/marketing', label: 'Marketing', roles: ['admin'], icon: 'marketing' },
     ],
   },
   {
     label: 'Sistema',
-    items: [{ href: '/configuracion', label: 'Configuración', roles: ['admin'] }],
+    items: [{ href: '/configuracion', label: 'Configuración', roles: ['admin'], icon: 'configuracion' }],
   },
 ];

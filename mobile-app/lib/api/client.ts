@@ -1,0 +1,112 @@
+/**
+ * Cliente HTTP base para pegarle al backend. La URL sale de
+ * `EXPO_PUBLIC_API_BASE_URL` (Expo sólo expone al bundle las env vars que
+ * empiezan con `EXPO_PUBLIC_`) para que una tarea futura (Task 17) pueda
+ * apuntar el teléfono al backend por red local sin tocar código.
+ */
+
+const DEFAULT_API_BASE_URL = 'http://localhost:3000';
+
+export const API_BASE_URL =
+  process.env.EXPO_PUBLIC_API_BASE_URL?.trim() || DEFAULT_API_BASE_URL;
+
+/**
+ * JWT de la sesión actual, a nivel de módulo (mismo patrón que
+ * `API_BASE_URL`). `apiFetch` lo manda como `Authorization: Bearer <token>`
+ * sólo cuando no es `null` — las pantallas de catálogo/vitrina (rebanada 1)
+ * nunca lo necesitan, así que nunca llaman a `setAuthToken`.
+ */
+let authToken: string | null = null;
+
+export function setAuthToken(token: string | null): void {
+  authToken = token;
+}
+
+/**
+ * Gancho global de "sesión invalidada" (mismo patrón módulo-con-estado-mutable
+ * que `authToken`/`API_BASE_URL` arriba). `SessionProvider` (Task 4,
+ * `store/session.tsx`) se suscribe acá con `setOnUnauthorized(signOut)`: así,
+ * un 401 que llega en cualquier llamada — hecha por cualquier pantalla, en
+ * cualquier momento, no sólo al abrir la app — cierra la sesión sin que esa
+ * pantalla tenga que conocer `SessionProvider`.
+ */
+let onUnauthorized: (() => void) | null = null;
+
+export function setOnUnauthorized(callback: (() => void) | null): void {
+  onUnauthorized = callback;
+}
+
+/**
+ * Error de respuesta HTTP no-2xx. `status` deja que las pantallas
+ * distingan casos esperados (404 de `resolveZone` fuera de cobertura) de
+ * fallas reales (500), sin tener que parsear el mensaje.
+ */
+export class ApiError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+  }
+}
+
+/**
+ * El `fetch` rechazó antes de llegar a una respuesta (sin red, backend
+ * caído, timeout del sistema). Distinto de `ApiError`: no hay nada que
+ * mostrar del backend, sólo ofrecer reintentar.
+ */
+export class NetworkError extends Error {
+  constructor(message = 'No se pudo conectar con el servidor.', options?: ErrorOptions) {
+    super(message, options);
+    this.name = 'NetworkError';
+  }
+}
+
+async function extractErrorMessage(response: Response): Promise<string> {
+  try {
+    const body: unknown = await response.json();
+    if (body && typeof body === 'object') {
+      const message = (body as { message?: unknown }).message;
+      if (typeof message === 'string' && message.length > 0) {
+        return message;
+      }
+      if (Array.isArray(message) && message.every((m) => typeof m === 'string')) {
+        return (message as string[]).join(', ');
+      }
+    }
+  } catch {
+    // Cuerpo vacío o no-JSON: usamos el fallback de abajo.
+  }
+  return `Error ${response.status}`;
+}
+
+export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        Accept: 'application/json',
+        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+        ...init?.headers,
+      },
+    });
+  } catch (cause) {
+    throw new NetworkError(undefined, { cause });
+  }
+
+  if (!response.ok) {
+    const message = await extractErrorMessage(response);
+    if (response.status === 401) {
+      onUnauthorized?.();
+    }
+    throw new ApiError(response.status, message);
+  }
+
+  if (response.status === 204) {
+    return undefined as T;
+  }
+
+  return (await response.json()) as T;
+}

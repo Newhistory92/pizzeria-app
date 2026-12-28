@@ -77,8 +77,7 @@ export interface ProductCustomizationCrustDto {
 export interface ProductCustomizationIngredientDto {
   id: string;
   name: string;
-  sizeId: string | null;
-  removable: boolean;
+  perSize: Array<{ sizeId: string; removable: boolean }>;
 }
 
 export interface ProductCustomizationOptionRuleDto {
@@ -367,10 +366,13 @@ export interface AdminModifierOptionDto {
  * ningún tamaño con precio activo no se lista, porque ofrecerlo llevaría al
  * cliente a una pantalla donde no puede elegir nada que pueda comprar.
  *
- * `getProductForCustomization` NO filtra `deleted_at`: pedidos históricos y
- * links viejos necesitan poder seguir resolviendo un producto borrado
- * lógicamente por id. Sí filtra los tamaños/opciones inactivos de lo que
- * devuelve, para no ofrecer algo que ya no está a la venta.
+ * `getProductForCustomization` aplica el mismo filtro al producto: uno
+ * borrado o inactivo responde 404, igual que uno que no existe. Es la
+ * pantalla de compra, y `PricingService` rechaza esos productos de todos
+ * modos; devolverlos acá dejaba al carrito de la app ofreciendo algo que el
+ * pedido después no iba a aceptar. También filtra los tamaños inactivos.
+ * Los pedidos históricos no dependen de esta lectura: guardan su propio
+ * snapshot de nombres y precios.
  */
 @Injectable()
 export class CatalogService {
@@ -752,7 +754,7 @@ export class CatalogService {
     const [product] = await this.dataSource.query(
       `select id, name, description, image_url, image_thumb_url, allows_halves
        from products
-       where id = $1`,
+       where id = $1 and active = true and deleted_at is null`,
       [id],
     );
     if (!product) {
@@ -846,7 +848,8 @@ export class CatalogService {
   }
 
   /**
-   * Ingredientes visibles de la receta, uno por ingrediente.
+   * Ingredientes visibles de la receta, uno por ingrediente, con `perSize`
+   * resuelto por tamaño activo (Task 4 de la rebanada de la app móvil).
    *
    * Revisión de la ronda final (Important 2): ANTES de aplicar el filtro de
    * visibilidad, cada fila se resuelve por el mismo patrón de OVERRIDE que
@@ -860,10 +863,12 @@ export class CatalogService {
    * insumo que había quedado en `true`, y esta función encontraba esa fila
    * vieja y seguía mostrando el insumo al cliente.
    *
-   * Después de resolver, se colapsa a una entrada por ingrediente: incluido
-   * si es visible en al menos uno de sus tamaños activos resueltos, con
-   * `removable` en `true` sólo si lo es en TODOS los tamaños incluidos (AND,
-   * no OR) — mismo criterio que `loadRecipeForAdmin`.
+   * Después de resolver, se agrupa por ingrediente (una entrada por
+   * ingrediente) pero YA NO se colapsa a un solo `removable`: cada entrada
+   * de `perSize` lleva el `removable` real resuelto para ese tamaño, sin
+   * combinar por AND ni por OR. Un ingrediente sólo tiene entrada en
+   * `perSize` para los tamaños activos donde, resuelto el override, quedó
+   * visible al cliente.
    */
   private async loadIngredients(
     productId: string,
@@ -888,6 +893,7 @@ export class CatalogService {
     interface ResolvedRow {
       ingredientId: string;
       ingredientName: string;
+      sizeId: string;
       removable: boolean;
       visibleToCustomer: boolean;
     }
@@ -898,6 +904,7 @@ export class CatalogService {
       resolvedBySizeKey.set(`${row.ingredient_id}:${sizeId}`, {
         ingredientId: row.ingredient_id,
         ingredientName: row.ingredient_name,
+        sizeId,
         removable: row.removable,
         visibleToCustomer: row.visible_to_customer,
       });
@@ -927,13 +934,15 @@ export class CatalogService {
       }
       const existing = ingredientsById.get(resolved.ingredientId);
       if (existing) {
-        existing.removable = existing.removable && resolved.removable;
+        existing.perSize.push({
+          sizeId: resolved.sizeId,
+          removable: resolved.removable,
+        });
       } else {
         ingredientsById.set(resolved.ingredientId, {
           id: resolved.ingredientId,
           name: resolved.ingredientName,
-          sizeId: null,
-          removable: resolved.removable,
+          perSize: [{ sizeId: resolved.sizeId, removable: resolved.removable }],
         });
       }
     }
@@ -1555,8 +1564,7 @@ export class CatalogService {
 
   /**
    * `DELETE /admin/products/:id` (solo admin): borrado lógico. Nunca borra
-   * la fila — pedidos pasados y `getProductForCustomization` (Task 8)
-   * necesitan seguir resolviendo el producto por id después de esto.
+   * la fila: los pedidos pasados la siguen referenciando.
    * Idempotente: si ya estaba borrado, no es un error.
    */
   async softDeleteProduct(id: string): Promise<void> {

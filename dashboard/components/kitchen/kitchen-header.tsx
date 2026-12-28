@@ -4,15 +4,13 @@ import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { fetchStoreStatus, pauseOrders, resumeOrders } from '../../lib/orders/api';
+import { STORE_STATUS_KEY } from '../../lib/orders/keys';
 import { clearSession } from '../../lib/auth/session';
 import type { Role } from '../../lib/auth/session';
 import type { ConnectionState } from '../../lib/realtime/socket';
 
-/** Clave única de React Query para el estado de la tienda — la comparte este header con cualquier otra pantalla que la necesite. */
-const STORE_STATUS_KEY = ['store-status'] as const;
-
-/** Mismos dos roles que el backend deja pausar/reanudar (`@Roles(ADMIN, STAFF)` en `POST /admin/orders/pause`/`resume`) — ver "Huecos y supuestos" del plan: la UI sigue lo que el backend permite. */
-const CAN_TOGGLE_ACCEPTING: ReadonlySet<Role> = new Set(['admin', 'staff']);
+/** Decisión del dueño del 2026-12-24: pausar/reanudar la toma de pedidos pasó a ser admin-only (antes también podía staff) — la UI sigue lo que el backend permite en `POST /admin/orders/pause`/`resume`. */
+const CAN_TOGGLE_ACCEPTING: ReadonlySet<Role> = new Set(['admin']);
 
 interface KitchenHeaderProps {
   token: string;

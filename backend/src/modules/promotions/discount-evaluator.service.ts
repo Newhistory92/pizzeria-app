@@ -44,6 +44,12 @@ export interface ActivePromotionDto {
   discountType: DiscountType;
   discountPercent: number | null;
   discountAmountCents: number | null;
+  // `promotions` no tiene columna `max_discount_amount_cents` (sólo
+  // `coupons` la tiene — ver `CouponRow` y `computeAmountCents`, que ya
+  // pasa `null` a propósito para toda promoción). Siempre `null` acá; el
+  // campo existe en el DTO para que el cliente (app móvil) pueda tratar
+  // promociones y cupones con la misma forma sin un `if` por tipo.
+  maxDiscountAmountCents: number | null;
 }
 
 /** Fila cruda de `promotions`, tal como vuelve de `dataSource.query`. */
@@ -270,6 +276,7 @@ export class DiscountEvaluatorService {
         discountType: row.discount_type,
         discountPercent: row.discount_percent,
         discountAmountCents: row.discount_amount_cents,
+        maxDiscountAmountCents: null,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }

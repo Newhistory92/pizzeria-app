@@ -15,6 +15,14 @@ export interface ResolveZoneResponse {
   etaMaxMinutes: number;
 }
 
+export interface PublicZoneDto {
+  id: string;
+  name: string;
+  deliveryFeeCents: number;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+}
+
 /**
  * Resolución de zona de entrega por punto. Endpoint público (sin JWT): el
  * paso de "¿a qué zona pertenece esta dirección?" ocurre en la app antes
@@ -23,6 +31,22 @@ export interface ResolveZoneResponse {
 @Controller('zones')
 export class ZonesController {
   constructor(private readonly zoneResolver: ZoneResolverService) {}
+
+  /**
+   * Lista pública de zonas activas (sin JWT), ordenadas por nombre. No
+   * expone el polígono: eso sólo se usa en el ABM de admin.
+   */
+  @Get()
+  async list(): Promise<PublicZoneDto[]> {
+    const zones = await this.zoneResolver.listActiveZones();
+    return zones.map((zone) => ({
+      id: zone.id,
+      name: zone.name,
+      deliveryFeeCents: zone.deliveryFeeCents,
+      etaMinMinutes: zone.etaMinMinutes,
+      etaMaxMinutes: zone.etaMaxMinutes,
+    }));
+  }
 
   @Get('resolve')
   async resolve(
