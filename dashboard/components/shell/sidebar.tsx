@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
+import type { ReactNode } from 'react';
 import type { SessionUser } from '../../lib/auth/session';
 import { SURFACE_GLASS_CHROME } from '../../lib/ui/surface';
 import { useSidebarCollapsed } from '../../lib/ui/use-sidebar-collapsed';
@@ -16,6 +17,19 @@ import { NAV_SECTIONS, type NavRole } from './nav-items';
  */
 function labelClassName(collapsed: boolean): string {
   return collapsed ? 'sr-only' : '';
+}
+
+/**
+ * Colapsado, cada ícono se centra en una caja de 36px (`h-9 w-9`) — el mismo
+ * tamaño que el círculo de iniciales del usuario — para que los dos queden
+ * alineados verticalmente sin importar el ancho real del SVG. Sin esto, un
+ * ícono más angosto que el círculo queda corrido a la izquierda respecto a
+ * él (ambos arrancan en el mismo borde, pero un SVG angosto centra más a la
+ * izquierda que un círculo de 36px).
+ */
+function IconSlot({ collapsed, children }: { collapsed: boolean; children: ReactNode }) {
+  if (!collapsed) return <>{children}</>;
+  return <span className="flex h-9 w-9 flex-shrink-0 items-center justify-center">{children}</span>;
 }
 
 /** Ícono decorativo del botón de colapsar — flecha que apunta hacia donde colapsa/expande. Mismo estilo a mano que `NavIcon` (sin dependencias nuevas). */
@@ -107,7 +121,9 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
         aria-label={collapsed ? 'Expandir sidebar' : 'Colapsar sidebar'}
         className="flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]"
       >
-        <CollapseIcon collapsed={collapsed} />
+        <IconSlot collapsed={collapsed}>
+          <CollapseIcon collapsed={collapsed} />
+        </IconSlot>
         <span className={labelClassName(collapsed)}>{collapsed ? 'Expandir' : 'Colapsar'}</span>
       </button>
 
@@ -132,7 +148,9 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
                         : 'flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]'
                     }
                   >
-                    <NavIcon name={item.icon} size={collapsed ? 26 : 18} />
+                    <IconSlot collapsed={collapsed}>
+                      <NavIcon name={item.icon} size={collapsed ? 22 : 18} />
+                    </IconSlot>
                     <span className={labelClassName(collapsed)}>{item.label}</span>
                   </Link>
                 </li>
