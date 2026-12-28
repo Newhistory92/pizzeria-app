@@ -160,6 +160,25 @@ describe('SummaryTab', () => {
     expect(screen.getAllByText(/parcial/).length).toBeGreaterThan(0);
   });
 
+  // Important finding 1 (reviewer): las 4 tarjetas de KPI (Ventas, Costo de
+  // insumos, Gastos, Pedidos), no sólo el margen principal, tienen que
+  // avisar que están comparando contra un período parcial.
+  it('en un período en curso, al menos una tarjeta de KPI muestra el sufijo de comparación parcial', () => {
+    render(
+      <SummaryTab
+        report={reporte({
+          period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-27' },
+        })}
+        series={serie([diaSerie()], '2026-12-23')}
+        choice="semana"
+        onLoadExpense={vi.fn()}
+      />,
+    );
+
+    // Ventas: 184.250 vs. 170.000 -> +8,4%, delta de KPI que marca "parcial".
+    expect(screen.getByText(/\+8,4%.*comparación parcial/)).toBeInTheDocument();
+  });
+
   // Review Focus 3
   it('un margen negativo se muestra con su signo y no se lee como ganancia', () => {
     const base = reporte();

@@ -84,15 +84,23 @@ function colorFor(direction: 'up' | 'down', polarity: Polarity): string {
   return isGoodNews ? UP_CLASS : DOWN_CLASS;
 }
 
-/** Delta porcentual genérico (ventas, costo de insumos, gastos) — `null` si no hay base honesta para comparar. */
+/**
+ * Delta porcentual genérico (ventas, costo de insumos, gastos) — `null` si
+ * no hay base honesta para comparar. `partial` agrega el mismo sufijo
+ * "· comparación parcial" que ya usa `marginDelta` (Review Focus 1): si el
+ * período está en curso, las 4 tarjetas de KPI tienen que leerse igual que
+ * el margen principal, no sólo éste.
+ */
 function PercentDelta({
   currentCents,
   previousCents,
   polarity,
+  partial,
 }: {
   currentCents: number;
   previousCents: number;
   polarity: Polarity;
+  partial: boolean;
 }) {
   const result = variation(currentCents, previousCents);
   if (result === null) {
@@ -102,12 +110,17 @@ function PercentDelta({
   return (
     <span className={colorFor(result.direction, polarity)}>
       {arrow} {formatPercent(result.pct)}
+      {partial ? ' · comparación parcial' : ''}
     </span>
   );
 }
 
-/** Delta de un conteo simple (pedidos) — la diferencia absoluta, nunca un porcentaje. Pedidos: subir siempre es buena noticia. */
-function CountDelta({ current, previous }: { current: number; previous: number }) {
+/**
+ * Delta de un conteo simple (pedidos) — la diferencia absoluta, nunca un
+ * porcentaje. Pedidos: subir siempre es buena noticia. Mismo `partial` que
+ * `PercentDelta`.
+ */
+function CountDelta({ current, previous, partial }: { current: number; previous: number; partial: boolean }) {
   const result = variation(current, previous);
   if (result === null) {
     return null;
@@ -119,6 +132,7 @@ function CountDelta({ current, previous }: { current: number; previous: number }
     <span className={colorFor(result.direction, 'higherIsBetter')}>
       {arrow} {sign}
       {diff}
+      {partial ? ' · comparación parcial' : ''}
     </span>
   );
 }
@@ -269,6 +283,7 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
               currentCents={report.ventas.totalCents}
               previousCents={report.previous.ventas.totalCents}
               polarity="higherIsBetter"
+              partial={partial}
             />
           }
         />
@@ -280,6 +295,7 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
               currentCents={report.costoInsumosCents}
               previousCents={report.previous.costoInsumosCents}
               polarity="higherIsWorse"
+              partial={partial}
             />
           }
         />
@@ -292,6 +308,7 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
                 currentCents={report.gastosCents}
                 previousCents={report.previous.gastosCents}
                 polarity="higherIsWorse"
+                partial={partial}
               />
             )
           }
@@ -299,7 +316,13 @@ export function SummaryTab({ report, series, choice, onLoadExpense }: SummaryTab
         <KpiCard
           label="Pedidos"
           valueText={String(report.ventas.pedidos)}
-          delta={<CountDelta current={report.ventas.pedidos} previous={report.previous.ventas.pedidos} />}
+          delta={
+            <CountDelta
+              current={report.ventas.pedidos}
+              previous={report.previous.ventas.pedidos}
+              partial={partial}
+            />
+          }
         />
       </div>
     </div>
