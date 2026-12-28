@@ -122,9 +122,12 @@ Con el backend y la app ya corriendo como en los pasos 1–4 de arriba:
    npm run dev:token -- cliente.demo@pizzeria-app.test
    ```
    imprime un JWT — pegalo en el campo "Token de prueba" del teléfono y tocá
-   "Entrar como cliente de prueba". (El login real con Google todavía no
-   funciona en ningún entorno: no hay client ID de la app móvil configurado
-   todavía — §7.14 del design doc.)
+   "Entrar como cliente de prueba". (El login real con Google no se puede
+   probar en Expo Go, tenga o no client ID configurado: Expo Go no permite
+   personalizar el esquema de la app, que es justo lo que necesita el
+   intercambio de OAuth — hace falta un *development build* para probarlo de
+   verdad. Verificado contra la documentación oficial de Expo, no es un
+   supuesto — ver §7.9 del design doc.)
 
 3. **Cargá una dirección.** Ya en la pantalla de dirección, arrastrá el pin
    del mapa (WebView con Leaflet + tiles de OpenStreetMap, sin ninguna clave)
