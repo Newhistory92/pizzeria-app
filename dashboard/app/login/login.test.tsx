@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { server } from '../../test/msw/server';
 import { clearSession, loadSession } from '../../lib/auth/session';
+import type { GoogleIdentityServices } from '../../lib/auth/google';
 import LoginPage from './page';
 
 /**
@@ -32,7 +33,15 @@ let capturedCallback: CapturedCallback | null = null;
 
 beforeEach(() => {
   capturedCallback = null;
-  window.google = {
+  // Cast explícito (Task 12): instalar `@types/google.maps` para
+  // `zone-map.tsx` agrega la namespace ambiente `google.maps` al scope
+  // global. Como `google.maps` tiene miembros con valor (clases como
+  // `Map`), TypeScript suma `google` a `typeof globalThis`, y el tipo de
+  // `window.google` pasa a ser la intersección `GoogleIdentityServices &
+  // typeof google` — exige una propiedad `maps` que este doble de prueba de
+  // Identity Services (sin Maps) no tiene ni necesita. Mismo cast que ya
+  // usa el `afterEach` de acá abajo para `delete`.
+  const fakeGoogleIdentityServices: GoogleIdentityServices = {
     accounts: {
       id: {
         initialize: (config) => {
@@ -42,6 +51,7 @@ beforeEach(() => {
       },
     },
   };
+  window.google = fakeGoogleIdentityServices as unknown as typeof window.google;
 });
 
 afterEach(() => {
