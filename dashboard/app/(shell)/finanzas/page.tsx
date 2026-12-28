@@ -198,7 +198,7 @@ function FinanzasScreen() {
   const error = seriesError ?? reportError;
 
   return (
-    <div className="flex min-h-full flex-col gap-4 bg-[color:var(--color-bg)] px-4 py-4">
+    <div className="flex min-h-full flex-col gap-4 px-4 py-4">
       <div className="flex items-center justify-between gap-2">
         <h1 className="text-[length:var(--font-size-xl)] font-semibold text-[color:var(--color-text-primary)]">
           Finanzas
