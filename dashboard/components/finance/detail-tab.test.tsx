@@ -118,13 +118,41 @@ describe('DetailTab', () => {
     expect(insumosLinea?.textContent).toMatch(/1 pedido sin consumo/);
   });
 
+  // Important finding 2 (reviewer): costoInsumosSinDato (movimientos sin
+  // costo cargado: pedidos, mermas y compras) no aparecía en ningún lado de
+  // la pantalla, así que un insumo sin costo inflaba el margen en silencio.
+  it('el aviso de movimientos sin costo aparece junto a la línea de costo de insumos', () => {
+    render(<DetailTab report={reporte({ costoInsumosSinDato: 3 })} />);
+
+    const insumosLinea = screen.getByText('Costo de insumos').closest('div');
+    expect(insumosLinea?.textContent).toMatch(/3 movimientos sin costo/);
+  });
+
+  it('un único movimiento sin costo usa el singular', () => {
+    render(<DetailTab report={reporte({ costoInsumosSinDato: 1 })} />);
+
+    const insumosLinea = screen.getByText('Costo de insumos').closest('div');
+    expect(insumosLinea?.textContent).toMatch(/1 movimiento sin costo/);
+  });
+
+  it('cuando pedidosSinConsumo y costoInsumosSinDato son ambos > 0, aparecen los dos avisos juntos', () => {
+    render(<DetailTab report={reporte({ pedidosSinConsumo: 1, costoInsumosSinDato: 2 })} />);
+
+    const insumosLinea = screen.getByText('Costo de insumos').closest('div');
+    expect(insumosLinea?.textContent).toMatch(/1 pedido sin consumo · 2 movimientos sin costo/);
+  });
+
   it('no muestra aviso cuando no falta ningún dato', () => {
-    render(<DetailTab report={reporte({ comisionSinDato: 0, pedidosSinConsumo: 0 })} />);
+    render(
+      <DetailTab report={reporte({ comisionSinDato: 0, pedidosSinConsumo: 0, costoInsumosSinDato: 0 })} />,
+    );
 
     expect(screen.queryByText(/sin dato/)).not.toBeInTheDocument();
     expect(screen.queryByText(/sin consumo/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/sin costo/)).not.toBeInTheDocument();
     expect(screen.queryByText('0 pagos sin dato')).not.toBeInTheDocument();
     expect(screen.queryByText('0 pedidos sin consumo')).not.toBeInTheDocument();
+    expect(screen.queryByText('0 movimientos sin costo')).not.toBeInTheDocument();
   });
 
   it('marca reembolsos y compras como informativos, fuera del margen', () => {

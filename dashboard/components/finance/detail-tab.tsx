@@ -97,6 +97,33 @@ function insumosFlag(count: number): string | undefined {
   return `${count} ${word} sin consumo`;
 }
 
+/**
+ * "1 movimiento sin costo" / "3 movimientos sin costo" — ausente por
+ * completo cuando count === 0. Deliberadamente "movimientos", no "pedidos":
+ * `report.costoInsumosSinDato` cuenta cualquier movimiento sin costo
+ * cargado (pedidos, pero también mermas y compras), a diferencia de
+ * `pedidosSinConsumo` arriba, que sólo cuenta pedidos.
+ */
+function costoSinDatoFlag(count: number): string | undefined {
+  if (count === 0) return undefined;
+  const word = count === 1 ? 'movimiento' : 'movimientos';
+  return `${count} ${word} sin costo`;
+}
+
+/**
+ * Combina `insumosFlag` y `costoSinDatoFlag` en un único aviso junto a la
+ * línea de "Costo de insumos" — un insumo sin costo infla el margen en
+ * silencio si este aviso no aparece en ningún lado de la pantalla (Important
+ * finding 2 del revisor). Si los dos aplican a la vez, aparecen ambos,
+ * separados por " · ".
+ */
+function costoInsumosFlag(pedidosSinConsumo: number, costoInsumosSinDato: number): string | undefined {
+  const partes = [insumosFlag(pedidosSinConsumo), costoSinDatoFlag(costoInsumosSinDato)].filter(
+    (parte): parte is string => parte !== undefined,
+  );
+  return partes.length > 0 ? partes.join(' · ') : undefined;
+}
+
 function ExpenseCategoryPanel({ items }: { items: ExpenseByCategory[] }) {
   if (items.length === 0) {
     return (
@@ -184,7 +211,7 @@ export function DetailTab({ report }: DetailTabProps) {
             label="Costo de insumos"
             valueText={`−${formatMoneyFromCents(report.costoInsumosCents)}`}
             negative
-            flag={insumosFlag(report.pedidosSinConsumo)}
+            flag={costoInsumosFlag(report.pedidosSinConsumo, report.costoInsumosSinDato)}
           />
           <Line label="Merma" valueText={`−${formatMoneyFromCents(report.mermaCents)}`} negative />
           <Line label="Gastos" valueText={`−${formatMoneyFromCents(report.gastosCents)}`} negative noBorder />
