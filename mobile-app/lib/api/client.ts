@@ -23,6 +23,15 @@ export function setAuthToken(token: string | null): void {
 }
 
 /**
+ * Lectura del mismo `authToken` de arriba. La usa `order-socket.ts` (Task 5)
+ * para mandar el JWT en el handshake de Socket.IO (`auth.token`), que no pasa
+ * por `apiFetch` y por eso no lo ve como header `Authorization`.
+ */
+export function getAuthToken(): string | null {
+  return authToken;
+}
+
+/**
  * Gancho global de "sesión invalidada" (mismo patrón módulo-con-estado-mutable
  * que `authToken`/`API_BASE_URL` arriba). `SessionProvider` (Task 4,
  * `store/session.tsx`) se suscribe acá con `setOnUnauthorized(signOut)`: así,
