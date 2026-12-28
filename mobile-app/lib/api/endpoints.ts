@@ -1,13 +1,22 @@
 import type {
   ActivePromotionDto,
+  AddressDto,
+  AuthResponse,
+  CreateOrderBody,
+  LoyaltyBalanceDto,
+  OrderDto,
+  OrderQuoteDto,
   ProductCustomizationDto,
   PublicCatalogDto,
   PublicZoneDto,
+  QuoteOrderBody,
   ResolveZoneResponse,
   StoreStatusResponse,
 } from '@/types/api';
 
 import { apiFetch } from './client';
+
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export const api = {
   zones(): Promise<PublicZoneDto[]> {
@@ -33,5 +42,65 @@ export const api = {
 
   product(id: string): Promise<ProductCustomizationDto> {
     return apiFetch<ProductCustomizationDto>(`/catalog/products/${encodeURIComponent(id)}`);
+  },
+
+  loginWithGoogle(idToken: string): Promise<AuthResponse> {
+    return apiFetch<AuthResponse>('/auth/google', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ idToken }),
+    });
+  },
+
+  me(): Promise<AuthResponse['user']> {
+    return apiFetch<AuthResponse['user']>('/auth/me');
+  },
+
+  addresses(): Promise<AddressDto[]> {
+    return apiFetch<AddressDto[]>('/addresses');
+  },
+
+  createAddress(body: {
+    label: string;
+    lat: number;
+    lng: number;
+    formattedAddress: string;
+    referenceNote?: string;
+  }): Promise<AddressDto> {
+    return apiFetch<AddressDto>('/addresses', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(body),
+    });
+  },
+
+  quoteOrder(body: QuoteOrderBody): Promise<OrderQuoteDto> {
+    return apiFetch<OrderQuoteDto>('/orders/quote', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(body),
+    });
+  },
+
+  createOrder(body: CreateOrderBody): Promise<OrderDto> {
+    return apiFetch<OrderDto>('/orders', {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify(body),
+    });
+  },
+
+  order(id: string): Promise<OrderDto> {
+    return apiFetch<OrderDto>(`/orders/${encodeURIComponent(id)}`);
+  },
+
+  syncPayment(id: string): Promise<OrderDto> {
+    return apiFetch<OrderDto>(`/orders/${encodeURIComponent(id)}/payment/sync`, {
+      method: 'POST',
+    });
+  },
+
+  loyalty(): Promise<LoyaltyBalanceDto> {
+    return apiFetch<LoyaltyBalanceDto>('/loyalty/me');
   },
 };

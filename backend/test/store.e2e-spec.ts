@@ -467,6 +467,12 @@ describe('Semilla de desarrollo (e2e)', () => {
   // en `cleanUpSeededIds`, o el `delete from products`/`delete from crusts`
   // de abajo viola esa FK.
   const seededComboIds = new Set<string>();
+  // Task 3 (mobile-app-checkout): la semilla también siembra un premio de
+  // fidelidad (`loyalty_rewards`) que apunta a un producto/tamaño/masa reales
+  // del catálogo — mismo motivo y mismo riesgo que `seededComboIds`: su FK a
+  // `products`/`crusts` también es `ON DELETE NO ACTION`, así que el premio
+  // tiene que borrarse ANTES que esos productos/masas acá abajo.
+  const seededRewardIds = new Set<string>();
 
   /**
    * Acumula los ids que `runDevSeed` devuelve. Nunca se buscan ids por
@@ -495,6 +501,7 @@ describe('Semilla de desarrollo (e2e)', () => {
     result.zoneIds.forEach((id) => seededZoneIds.add(id));
     result.businessHourIds.forEach((id) => seededBusinessHourIds.add(id));
     result.comboIds.forEach((id) => seededComboIds.add(id));
+    result.rewardIds.forEach((id) => seededRewardIds.add(id));
   };
 
   const cleanUpSeededIds = async (): Promise<void> => {
@@ -507,6 +514,15 @@ describe('Semilla de desarrollo (e2e)', () => {
         Array.from(seededComboIds),
       ]);
       seededComboIds.clear();
+    }
+    if (seededRewardIds.size > 0) {
+      // Mismo motivo que el borrado de `seededComboIds` de arriba: tiene que
+      // correr ANTES de borrar productos/masas más abajo (ver el comentario
+      // de `seededRewardIds`).
+      await dataSource.query(`delete from loyalty_rewards where id = any($1)`, [
+        Array.from(seededRewardIds),
+      ]);
+      seededRewardIds.clear();
     }
     if (seededProductIds.size > 0) {
       // Cascada: `product_sizes`, `product_ingredients`, `modifier_groups`

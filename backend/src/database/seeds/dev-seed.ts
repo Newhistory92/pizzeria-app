@@ -28,6 +28,19 @@ export interface DevSeedOptions {
   adminEmail: string;
 }
 
+/**
+ * Email fijo del cliente de prueba que esta semilla deja con cupones y
+ * sellos cargados (Task 3, mobile-app-checkout). A diferencia de
+ * `adminEmail`, este SÍ está hardcodeado — a propósito, porque es la misma
+ * dirección que después se usa con `npm run dev:token -- <email>` (Task 2)
+ * para loguearse como ese cliente desde la app móvil y ver estos mismos
+ * datos de fidelidad/cupones durante la prueba manual en el teléfono (Task
+ * 16): tiene que ser un valor conocido de antemano, no uno que varíe por
+ * quién invoca `runDevSeed`. Dominio `.test` (reservado por la IANA para
+ * pruebas): nunca resuelve a un email real alcanzable.
+ */
+export const DEV_CUSTOMER_EMAIL = 'cliente.demo@pizzeria-app.test';
+
 // --- Definición de datos (única fuente de verdad) -----------------------
 
 interface SizeSeed {
@@ -381,6 +394,68 @@ const BUSINESS_HOURS: BusinessHoursSeed[] = [
   { dayOfWeek: 6, openTime: '11:00:00', closeTime: '23:30:00' },
 ];
 
+interface CouponSeed {
+  code: string;
+  discountPercent: number;
+  active: boolean;
+  /** Omitido = sin vencimiento (vigente); fecha fija en el pasado = vencido. */
+  validTo?: Date;
+}
+
+/**
+ * Task 3 (mobile-app-checkout): un cupón vigente y uno vencido, para que la
+ * app móvil (Task 16) pueda mostrar los dos caminos reales de
+ * `DiscountEvaluatorService` al aplicar un código — aceptado, y rechazado
+ * con motivo `'expired'` — sin tener que fabricar un cupón a mano durante la
+ * prueba. Ambos de tipo `percent`: ningún consumidor de esta semilla
+ * necesita cubrir también `fixed`/`free_delivery`.
+ */
+const COUPONS: CouponSeed[] = [
+  { code: 'VERANO20', discountPercent: 20, active: true },
+  {
+    code: 'VENCIDO10',
+    discountPercent: 10,
+    active: true,
+    // Fecha fija en el pasado, no relativa a `new Date()`: vencido hoy y
+    // va a seguir estándolo sin que la semilla tenga que recalcular nada.
+    validTo: new Date('2020-01-01T00:00:00Z'),
+  },
+];
+
+interface LoyaltyRewardSeed {
+  name: string;
+  stampsRequired: number;
+  description: string;
+  /** Nombres de catálogo (ver `PRODUCTS`/`SIZES`/`CRUSTS`), no ids. */
+  product: string;
+  size: string;
+  crust: string;
+}
+
+/**
+ * Premio canjeable del programa de sellos (Task 3). Apunta a un producto,
+ * tamaño y masa reales del catálogo que esta misma semilla crea más arriba
+ * en `runDevSeed` — "Flan casero"/"Única"/"Sin masa" se usan por ser los que
+ * ya existen (evita dar de alta un producto nuevo sólo para este premio),
+ * no porque el premio tenga que ser literalmente un postre en porciones.
+ */
+const LOYALTY_REWARD: LoyaltyRewardSeed = {
+  name: 'Porción de postre',
+  stampsRequired: 10,
+  description: 'Un postre gratis al juntar 10 sellos.',
+  product: 'Flan casero',
+  size: 'Única',
+  crust: 'Sin masa',
+};
+
+/**
+ * Sellos que esta semilla le deja al cliente de prueba (Task 3): por encima
+ * de `LOYALTY_REWARD.stampsRequired` para que ese premio salga `affordable:
+ * true` en `LoyaltyService.balanceDto` apenas se corre la semilla, sin
+ * depender de pedidos entregados.
+ */
+const DEV_CUSTOMER_STAMPS = 12;
+
 /** Nombres sembrados, exportados para que los tests puedan limpiar por clave natural. */
 export const DEV_SEED_NAMES = {
   categories: CATEGORIES.map((c) => c.name),
@@ -390,6 +465,8 @@ export const DEV_SEED_NAMES = {
   ingredients: INGREDIENTS.map((i) => i.name),
   zones: ZONES.map((z) => z.name),
   combos: COMBOS.map((c) => c.name),
+  coupons: COUPONS.map((c) => c.code),
+  loyaltyRewards: [LOYALTY_REWARD.name],
 };
 
 // --- Upserts por clave natural --------------------------------------------
@@ -770,6 +847,106 @@ async function upsertAdminWhitelist(email: string): Promise<void> {
   );
 }
 
+/** `coupons` tiene `UQ_coupons_code` (constraint explícita sobre `code`): `ON CONFLICT` es seguro acá. */
+async function upsertCoupon(coupon: CouponSeed): Promise<void> {
+  await dataSource.query(
+    `insert into coupons (code, discount_type, discount_percent, valid_to, active)
+     values ($1, 'percent', $2, $3, $4)
+     on conflict (code) do update
+       set discount_percent = excluded.discount_percent,
+           valid_to = excluded.valid_to,
+           active = excluded.active`,
+    [coupon.code, coupon.discountPercent, coupon.validTo ?? null, coupon.active],
+  );
+}
+
+/** Sin constraint de unicidad en la base: se busca a mano por nombre, igual que `upsertCategory`. */
+async function upsertLoyaltyReward(
+  reward: LoyaltyRewardSeed,
+  productId: string,
+  sizeId: string,
+  crustId: string,
+): Promise<string> {
+  const [existing] = await dataSource.query(
+    `select id from loyalty_rewards where name = $1`,
+    [reward.name],
+  );
+  if (existing) {
+    await dataSource.query(
+      `update loyalty_rewards
+       set stamps_required = $2, description = $3,
+           product_id = $4, size_id = $5, crust_id = $6, active = true
+       where id = $1`,
+      [existing.id, reward.stampsRequired, reward.description, productId, sizeId, crustId],
+    );
+    return existing.id;
+  }
+  const [row] = await dataSource.query(
+    `insert into loyalty_rewards
+       (name, stamps_required, description, product_id, size_id, crust_id, active)
+     values ($1, $2, $3, $4, $5, $6, true)
+     returning id`,
+    [reward.name, reward.stampsRequired, reward.description, productId, sizeId, crustId],
+  );
+  return row.id;
+}
+
+/**
+ * Cliente de prueba (Task 3, Corrección 3 del plan): no hay ningún usuario
+ * de prueba todavía en la semilla, y Tasks 2/16 (`npm run dev:token`, la
+ * prueba en la app móvil) necesitan uno real al que atarle cupones y
+ * sellos. `google_id` es `NOT NULL UNIQUE` en la entidad real; acá no hace
+ * falta pasar por `AuthService` (no hay login de por medio), así que alcanza
+ * con un valor determinístico sintético — mismo espíritu que el
+ * `sub: 'dev-token:<email>'` que arma `AuthService.issueDevToken` (Task 2)
+ * para su propia identidad de Google sintética.
+ */
+async function upsertDevCustomer(email: string): Promise<string> {
+  const [existing] = await dataSource.query(
+    `select id from users where email = $1`,
+    [email],
+  );
+  if (existing) {
+    // Ya existe con rol `customer`: nada que sincronizar (Corrección 3).
+    return existing.id;
+  }
+  const [row] = await dataSource.query(
+    `insert into users (role, email, google_id, name)
+     values ('customer', $1, $2, $3)
+     returning id`,
+    [email, 'seed:dev-customer', 'Cliente de prueba'],
+  );
+  return row.id;
+}
+
+/**
+ * `loyalty_stamp_events` es un ledger sin ninguna clave natural ni `UNIQUE`
+ * que sirva de `ON CONFLICT`, a diferencia del resto de los upserts de este
+ * archivo: insertar sin chequear antes duplicaría el ajuste en cada corrida
+ * de `runDevSeed`, rompiendo la garantía de idempotencia que promete el
+ * comentario de cabecera. `order_id is null` es el marcador de "ajuste
+ * manual" que ya documenta la entidad `LoyaltyStampEvent` — un solo ajuste
+ * por usuario alcanza para dejar siempre el mismo saldo, sin importar
+ * cuántas veces se corra la semilla.
+ */
+async function ensureDevCustomerStamps(
+  userId: string,
+  stamps: number,
+): Promise<void> {
+  const [existing] = await dataSource.query(
+    `select id from loyalty_stamp_events where user_id = $1 and order_id is null`,
+    [userId],
+  );
+  if (existing) {
+    return;
+  }
+  await dataSource.query(
+    `insert into loyalty_stamp_events (user_id, delta, order_id)
+     values ($1, $2, null)`,
+    [userId, stamps],
+  );
+}
+
 // --- Orquestación ----------------------------------------------------------
 
 /**
@@ -791,6 +968,14 @@ export interface DevSeedResult {
   zoneIds: string[];
   businessHourIds: string[];
   comboIds: string[];
+  /**
+   * Ids de `loyalty_rewards` (Task 3). Igual que `comboIds`: referencian
+   * producto/tamaño/masa por FK `ON DELETE NO ACTION`, así que quien borre
+   * esos ids por su cuenta tiene que borrar estos primero.
+   */
+  rewardIds: string[];
+  /** Id real del cliente de prueba (`DEV_CUSTOMER_EMAIL`, Task 3). */
+  customerId: string;
 }
 
 /**
@@ -918,6 +1103,30 @@ export async function runDevSeed(
 
   await upsertAdminWhitelist(options.adminEmail);
 
+  // --- Cupones, premio y sellos del cliente de prueba (Task 3) ------------
+  const customerId = await upsertDevCustomer(DEV_CUSTOMER_EMAIL);
+
+  for (const coupon of COUPONS) {
+    await upsertCoupon(coupon);
+  }
+
+  const rewardProductId = productIdByName.get(LOYALTY_REWARD.product);
+  const rewardSizeId = sizeIdByName.get(LOYALTY_REWARD.size);
+  const rewardCrustId = crustIdByName.get(LOYALTY_REWARD.crust);
+  if (!rewardProductId || !rewardSizeId || !rewardCrustId) {
+    throw new Error(
+      `Producto/tamaño/masa desconocido en LOYALTY_REWARD: ${JSON.stringify(LOYALTY_REWARD)}`,
+    );
+  }
+  const rewardId = await upsertLoyaltyReward(
+    LOYALTY_REWARD,
+    rewardProductId,
+    rewardSizeId,
+    rewardCrustId,
+  );
+
+  await ensureDevCustomerStamps(customerId, DEV_CUSTOMER_STAMPS);
+
   return {
     productIds,
     categoryIds: Array.from(categoryIdByName.values()),
@@ -927,6 +1136,8 @@ export async function runDevSeed(
     zoneIds,
     businessHourIds,
     comboIds,
+    rewardIds: [rewardId],
+    customerId,
   };
 }
 

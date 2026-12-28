@@ -154,3 +154,164 @@ export interface ProductCustomizationDto {
   ingredients: ProductCustomizationIngredientDto[];
   modifierGroups: ProductCustomizationModifierGroupDto[];
 }
+
+// ---------------------------------------------------------------------------
+// backend/src/modules/auth/auth.controller.ts
+// backend/src/modules/auth/auth.service.ts (LoginResult/UserDto)
+// ---------------------------------------------------------------------------
+
+export interface AuthResponse {
+  accessToken: string;
+  user: { id: string; email: string; name: string | null; role: string };
+}
+
+// ---------------------------------------------------------------------------
+// backend/src/modules/delivery/addresses.controller.ts
+// ---------------------------------------------------------------------------
+
+/**
+ * No trae el nombre de la zona (`deliveryZoneId` solo) — para mostrarlo hay
+ * que cruzarla contra `useZones()` (rebanada 1), que sí devuelve `name`.
+ */
+export interface AddressDto {
+  id: string;
+  label: string;
+  lat: number;
+  lng: number;
+  formattedAddress: string;
+  referenceNote: string | null;
+  deliveryZoneId: string;
+  deliveryFeeCents: number;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+}
+
+// ---------------------------------------------------------------------------
+// backend/src/modules/promotions/discount-evaluator.service.ts
+// backend/src/modules/orders/orders.service.ts (AppliedDiscountDto/OrderQuoteDto)
+// ---------------------------------------------------------------------------
+
+export type CouponRejectionReason =
+  | 'not_found'
+  | 'inactive'
+  | 'not_yet_valid'
+  | 'expired'
+  | 'min_order_not_met'
+  | 'usage_limit_total_reached'
+  | 'usage_limit_per_user_reached'
+  | 'no_discount';
+
+export interface AppliedDiscountDto {
+  origin: string;
+  labelSnapshot: string;
+  amountCents: number;
+}
+
+export interface OrderQuoteDto {
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  discounts: AppliedDiscountDto[];
+  discountTotalCents: number;
+  totalCents: number;
+  couponRejectionReason: CouponRejectionReason | null;
+  quoteToken: string;
+  quoteExpiresAt: string; // ISO
+}
+
+// ---------------------------------------------------------------------------
+// backend/src/modules/orders/entities/order.entity.ts (OrderStatus/PaymentMethod)
+// backend/src/modules/orders/orders.service.ts (OrderDto)
+// backend/src/modules/pricing/pricing.service.ts (forma de los ítems del body)
+// ---------------------------------------------------------------------------
+
+export type OrderStatus =
+  | 'pending_payment'
+  | 'pending_acceptance'
+  | 'accepted'
+  | 'ready'
+  | 'on_the_way'
+  | 'delivered'
+  | 'rejected'
+  | 'cancelled'
+  | 'expired';
+
+export type PaymentMethod = 'mercadopago' | 'cash';
+
+export interface OrderDto {
+  id: string;
+  /** Número correlativo legible, p. ej. para mostrar "#1043". */
+  orderNumber: number;
+  status: OrderStatus;
+  paymentMethod: PaymentMethod;
+  paymentStatus: string;
+  subtotalCents: number;
+  deliveryFeeCents: number;
+  discountTotalCents: number;
+  totalCents: number;
+  etaMinMinutes: number;
+  etaMaxMinutes: number;
+  address: { formattedAddress: string; referenceNote: string | null };
+  discounts: AppliedDiscountDto[];
+  createdAt: string;
+  checkoutUrl?: string; // sólo Mercado Pago
+}
+
+/**
+ * Forma de un ítem del carrito tal cual la exige el backend al cotizar o
+ * pedir (`PriceItemInput`/`PriceHalfInput` en `pricing.service.ts`). Según
+ * §7.2 del spec de esta rebanada, `CartItem`/`CartHalf`
+ * (`lib/pricing/item.ts`, alias de `EstimateItem`/`EstimateHalf`) no
+ * necesitan traducción: son esta misma forma, así que el carrito se manda
+ * tal cual en `items`.
+ */
+interface OrderItemBody {
+  sizeId: string;
+  crustId: string;
+  quantity: number;
+  halves: Array<{
+    productId: string;
+    removedIngredientIds: string[];
+    addedOptionIds: string[];
+  }>;
+}
+
+/** Body de `POST /orders/quote`. */
+export interface QuoteOrderBody {
+  addressId: string;
+  items: OrderItemBody[];
+  comboIds?: string[];
+  couponCode?: string;
+  loyaltyRewardId?: string;
+  /** Lo que el cliente vio en un paso previo del checkout. */
+  quotedDeliveryFeeCents?: number;
+}
+
+/** Body de `POST /orders`. */
+export interface CreateOrderBody {
+  idempotencyKey: string;
+  addressId: string;
+  paymentMethod: PaymentMethod;
+  /** Sólo aplica con `paymentMethod = 'cash'`. */
+  cashChangeForCents?: number;
+  quotedDeliveryFeeCents?: number;
+  items: OrderItemBody[];
+  comboIds?: string[];
+  couponCode?: string;
+  loyaltyRewardId?: string;
+  quoteToken?: string;
+}
+
+// ---------------------------------------------------------------------------
+// backend/src/modules/promotions/loyalty.service.ts
+// ---------------------------------------------------------------------------
+
+export interface LoyaltyBalanceDto {
+  stamps: number;
+  rewards: Array<{
+    id: string;
+    name: string;
+    description: string;
+    stampsRequired: number;
+    affordable: boolean;
+  }>;
+}

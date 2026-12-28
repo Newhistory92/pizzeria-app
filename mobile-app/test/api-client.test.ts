@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw';
 
-import { ApiError, API_BASE_URL, NetworkError } from '@/lib/api/client';
+import { apiFetch, ApiError, API_BASE_URL, NetworkError, setAuthToken } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import type {
   ActivePromotionDto,
@@ -11,6 +11,7 @@ import type {
   StoreStatusResponse,
 } from '@/types/api';
 
+import { lastRequest, recordRequest } from './request-log';
 import { server } from './server';
 
 function url(path: string): string {
@@ -170,5 +171,29 @@ describe('api client', () => {
       expect((error as ApiError).status).toBe(404);
       expect((error as ApiError).message).toBe('Ninguna zona de entrega cubre ese punto');
     }
+  });
+
+  afterEach(() => setAuthToken(null));
+
+  it('manda Authorization cuando hay token de sesión', async () => {
+    setAuthToken('jwt-de-prueba');
+
+    await apiFetch('/auth/me');
+
+    expect(lastRequest().headers.get('authorization')).toBe('Bearer jwt-de-prueba');
+  });
+
+  it('no manda Authorization cuando no hay sesión', async () => {
+    server.use(
+      http.get(url('/catalog'), ({ request }) => {
+        recordRequest(request);
+        return HttpResponse.json({ categories: [], combos: [] });
+      }),
+    );
+    setAuthToken(null);
+
+    await apiFetch('/catalog');
+
+    expect(lastRequest().headers.get('authorization')).toBeNull();
   });
 });

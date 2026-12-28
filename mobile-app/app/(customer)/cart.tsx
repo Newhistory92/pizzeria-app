@@ -5,21 +5,23 @@ import { useRouter } from 'expo-router';
 
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
-import { Price } from '@/components/ui/price';
+import { Price, formatPriceARS } from '@/components/ui/price';
 import { ApiError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import { describeLine } from '@/lib/cart/describe';
 import { estimateLineTotalCents } from '@/lib/pricing/item';
 import { estimateOrder } from '@/lib/pricing/order';
-import { colors, radii, spacing } from '@/lib/theme/tokens';
+import { colors, disabledTextOnCrema, radii, spacing } from '@/lib/theme/tokens';
 import { reconcileCart, useCart } from '@/store/cart';
 import type { Cart, CartItem, RemovedEntry } from '@/store/cart';
+import { useSession } from '@/store/session';
 import type {
   ActivePromotionDto,
   ProductCustomizationDto,
   PublicCatalogDto,
   PublicComboDto,
   PublicZoneDto,
+  StoreStatusResponse,
 } from '@/types/api';
 
 interface CartData {
@@ -29,6 +31,7 @@ interface CartData {
   requestedIds: Set<string>;
   promotions: ActivePromotionDto[];
   zones: PublicZoneDto[];
+  storeStatus: StoreStatusResponse;
 }
 
 function productIdsIn(cart: Cart): string[] {
@@ -73,6 +76,7 @@ async function loadProductOrNull(id: string): Promise<ProductCustomizationDto | 
  */
 export default function CartScreen() {
   const router = useRouter();
+  const { user } = useSession();
   const { cart, isHydrated, removeItem, setItemQuantity, addCombo, removeCombo, reconcile } = useCart();
 
   const [data, setData] = useState<CartData | null>(null);
@@ -102,14 +106,16 @@ export default function CartScreen() {
       api.catalog(),
       api.activePromotions(),
       api.zones(),
+      api.storeStatus(),
       Promise.all(productIds.map(loadProductOrNull)),
     ])
-      .then(([catalog, promotions, zones, details]) => {
+      .then(([catalog, promotions, zones, storeStatus, details]) => {
         if (!cancelled) {
           setData({
             catalog,
             promotions,
             zones,
+            storeStatus,
             products: details.filter((detail) => detail !== null),
             requestedIds: new Set(productIds),
           });
@@ -314,6 +320,14 @@ export default function CartScreen() {
                 emphasized
               />
             </View>
+
+            {data ? (
+              <CheckoutGate
+                storeStatus={data.storeStatus}
+                subtotalCents={estimate.subtotalCents}
+                onPress={() => router.push(user ? '/(customer)/address' : '/(customer)/login')}
+              />
+            ) : null}
           </>
         ) : null}
       </ScrollView>
@@ -446,6 +460,62 @@ function BreakdownRow({
   );
 }
 
+/**
+ * La puerta del checkout (Task 6, §7.11 del spec): el corte va acá, antes
+ * del login, porque es el primer lugar donde la pantalla ya tiene tanto el
+ * estado del local como el subtotal estimado.
+ *
+ * Los tres motivos de bloqueo son independientes entre sí y pueden darse a
+ * la vez (local cerrado Y pausado Y bajo el mínimo) — por eso se evalúan en
+ * este orden de prioridad fijo, nunca combinados: local cerrado primero
+ * (ni "no se están tomando pedidos" ni el de mínimo tienen sentido mostrar
+ * si ni siquiera es horario de atención), pausado manualmente segundo, y
+ * recién al final, si el local está abierto y tomando pedidos, el mínimo.
+ *
+ * El mínimo se compara contra `subtotalCents` (lo que ya calculó
+ * `estimateOrder`), nunca contra el total con envío — el envío no cuenta
+ * para el pedido mínimo.
+ */
+function CheckoutGate({
+  storeStatus,
+  subtotalCents,
+  onPress,
+}: {
+  storeStatus: StoreStatusResponse;
+  subtotalCents: number;
+  onPress: () => void;
+}) {
+  const missingCents = storeStatus.minOrderAmountCents - subtotalCents;
+
+  let blockedReason: string | null = null;
+  if (!storeStatus.open) {
+    blockedReason = storeStatus.opensAt
+      ? `Cerrado por ahora. Abre a las ${storeStatus.opensAt}.`
+      : 'Cerrado por ahora.';
+  } else if (!storeStatus.acceptingOrders) {
+    blockedReason = 'No estamos tomando pedidos en este momento.';
+  } else if (missingCents > 0) {
+    blockedReason = `Te faltan ${formatPriceARS(missingCents)} para el pedido mínimo.`;
+  }
+
+  return (
+    <View style={styles.checkoutGate}>
+      <AppButton
+        label="Ir al checkout"
+        variant="primary"
+        testID="checkout-button"
+        disabled={blockedReason !== null}
+        onPress={onPress}
+      />
+      {blockedReason ? (
+        <AppText variant="label" style={styles.checkoutBlockedReason} testID="cart-checkout-blocked-reason">
+          {blockedReason}
+        </AppText>
+      ) : null}
+    </View>
+  );
+}
+
 const REMOVAL_MESSAGES: Record<RemovedEntry['reason'], string> = {
   producto: 'Un producto de tu pedido ya no está disponible y lo sacamos del carrito.',
   tamaño: 'Un tamaño que habías elegido ya no está disponible y sacamos esa línea del carrito.',
@@ -521,5 +591,12 @@ const styles = StyleSheet.create({
   },
   totalPrice: {
     fontSize: 20,
+  },
+  checkoutGate: {
+    gap: spacing.xs,
+  },
+  checkoutBlockedReason: {
+    color: disabledTextOnCrema,
+    textAlign: 'center',
   },
 });

@@ -46,6 +46,7 @@ export interface RemovedEntry {
 }
 
 const STORAGE_KEY = 'pizzeria-app/cart';
+const LAST_ORDER_STORAGE_KEY = 'pizzeria-app/last-order';
 
 export function emptyCart(): Cart {
   return { items: [], comboIds: [], zoneId: null };
@@ -127,6 +128,17 @@ export interface UseCartResult {
   clear: () => void;
   /** Aplica `reconcileCart` y reemplaza el carrito por el resultado. */
   reconcile: (catalog: PublicCatalogDto, products: ProductCustomizationDto[]) => RemovedEntry[];
+  /**
+   * Guarda el carrito actual como "último pedido" (recuperable con
+   * `restoreLastOrder`) y lo vacía — Task 14 la llama al crear el pedido.
+   */
+  checkout: () => void;
+  /**
+   * Devuelve al carrito el último pedido guardado por `checkout`. `false` si
+   * no había nada guardado (y en ese caso no toca el carrito). Task 15 la usa
+   * para recuperar el pedido si expiró o lo rechazaron.
+   */
+  restoreLastOrder: () => boolean;
 }
 
 /**
@@ -158,6 +170,7 @@ export function CartProvider({ children }: { children: ReactNode }) {
   const [cart, setCart] = useState<Cart>(emptyCart());
   const [isHydrated, setIsHydrated] = useState(false);
   const [lastAdded, setLastAdded] = useState<LastAdded | null>(null);
+  const [lastOrder, setLastOrder] = useState<Cart | null>(null);
   const lastSeq = useRef(0);
 
   const announce = useCallback((name: string | undefined) => {
@@ -173,20 +186,31 @@ export function CartProvider({ children }: { children: ReactNode }) {
 
     (async () => {
       let restored: Cart | null = null;
+      let restoredLastOrder: Cart | null = null;
       try {
-        const raw = await AsyncStorage.getItem(STORAGE_KEY);
+        const [raw, rawLastOrder] = await Promise.all([
+          AsyncStorage.getItem(STORAGE_KEY),
+          AsyncStorage.getItem(LAST_ORDER_STORAGE_KEY),
+        ]);
         if (raw) {
           restored = JSON.parse(raw) as Cart;
+        }
+        if (rawLastOrder) {
+          restoredLastOrder = JSON.parse(rawLastOrder) as Cart;
         }
       } catch {
         // Almacenamiento corrupto o inaccesible: seguimos con el carrito vacío.
         restored = null;
+        restoredLastOrder = null;
       }
 
       if (!cancelled) {
         if (restored) {
           const restoredCart = restored;
           setCart((current) => mergeHydratedCart(restoredCart, current));
+        }
+        if (restoredLastOrder) {
+          setLastOrder(restoredLastOrder);
         }
         setIsHydrated(true);
       }
@@ -208,6 +232,22 @@ export function CartProvider({ children }: { children: ReactNode }) {
       // sesión; simplemente no sobrevive a cerrar la app.
     });
   }, [cart, isHydrated]);
+
+  useEffect(() => {
+    if (!isHydrated) {
+      // Mismo motivo que el efecto de arriba: no pisar lo guardado antes de
+      // terminar de leerlo.
+      return;
+    }
+    if (lastOrder === null) {
+      // `restoreLastOrder` lo consume (ver su comentario) — reflejamos eso
+      // también en el almacenamiento, si no, reabrir la app lo volvería a
+      // traer aunque ya se haya devuelto al carrito.
+      AsyncStorage.removeItem(LAST_ORDER_STORAGE_KEY).catch(() => {});
+      return;
+    }
+    AsyncStorage.setItem(LAST_ORDER_STORAGE_KEY, JSON.stringify(lastOrder)).catch(() => {});
+  }, [lastOrder, isHydrated]);
 
   const addItem = useCallback(
     (item: CartItem, name?: string) => {
@@ -265,6 +305,31 @@ export function CartProvider({ children }: { children: ReactNode }) {
     [cart],
   );
 
+  const checkout = useCallback(() => {
+    setLastOrder(cart);
+    setCart(emptyCart());
+  }, [cart]);
+
+  /**
+   * Síncrona a propósito (ver `UseCartResult`): `lastOrder` ya está en
+   * estado de React, hidratado de antemano, así que no hace falta esperar
+   * ninguna lectura async para devolver el resultado.
+   *
+   * Consume `lastOrder` al restaurarlo (lo deja en `null`, lo que también
+   * borra `pizzeria-app/last-order` — ver el efecto de persistencia de
+   * arriba): una vez que su contenido volvió al carrito, dejarlo además en
+   * "último pedido" sería mostrar como recuperable algo que ya se está
+   * editando de nuevo.
+   */
+  const restoreLastOrder = useCallback((): boolean => {
+    if (lastOrder === null) {
+      return false;
+    }
+    setCart(lastOrder);
+    setLastOrder(null);
+    return true;
+  }, [lastOrder]);
+
   const value = useMemo(
     () => ({
       cart,
@@ -279,6 +344,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setZoneId,
       clear,
       reconcile,
+      checkout,
+      restoreLastOrder,
     }),
     [
       cart,
@@ -293,6 +360,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
       setZoneId,
       clear,
       reconcile,
+      checkout,
+      restoreLastOrder,
     ],
   );
 
