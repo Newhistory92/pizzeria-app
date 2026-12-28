@@ -131,11 +131,11 @@ function fillFee(value: string) {
 }
 
 function fillEtaMin(value: string) {
-  fireEvent.change(screen.getByLabelText(/eta mínimo/i), { target: { value } });
+  fireEvent.change(screen.getByLabelText(/tiempo estimado mínimo/i), { target: { value } });
 }
 
 function fillEtaMax(value: string) {
-  fireEvent.change(screen.getByLabelText(/eta máximo/i), { target: { value } });
+  fireEvent.change(screen.getByLabelText(/tiempo estimado máximo/i), { target: { value } });
 }
 
 afterEach(() => {

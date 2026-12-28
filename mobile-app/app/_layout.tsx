@@ -11,6 +11,13 @@ import { SessionProvider } from '@/store/session';
 // cargadas, para no mostrar un flash con la fuente de sistema.
 SplashScreen.preventAutoHideAsync();
 
+/**
+ * Expo Go abre la app con `exp://<ip>:<puerto>`, sin path. Esa URL no resuelve
+ * a ninguna ruta, y sin ancla el Stack cae en la primera pantalla que registra
+ * el bundler — que no es `index` y ni siquiera tiene un orden estable.
+ */
+export const unstable_settings = { anchor: '(customer)/index' };
+
 export default function RootLayout() {
   const colorScheme = useColorScheme();
   const [fontsLoaded, fontError] = useAppFonts();
