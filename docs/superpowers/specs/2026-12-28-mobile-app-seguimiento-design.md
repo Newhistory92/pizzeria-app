@@ -278,7 +278,16 @@ dice al repartidor.
 - Columna nueva `orders.delivery_code varchar(4) not null`. La migración la
   agrega nullable, rellena los pedidos existentes con un código generado, y
   recién después la pone `not null`.
-- Se genera al crear el pedido, dentro de la misma transacción que lo inserta.
+- **Lo genera la base, con una función y un `default` en la columna**, no el
+  código de la aplicación. Dos razones. La primera es práctica: veinte
+  archivos de test e2e insertan pedidos directo por SQL con su snapshot
+  armado a mano, y una columna obligatoria sin valor por defecto los rompe a
+  los veinte de una. La segunda es mejor: así "todo pedido tiene código" es
+  cierto **en la base**, no sólo en el único camino de código que hoy inserta
+  pedidos — cualquier inserción futura, venga de donde venga, nace con código.
+  `createOrder` no se toca; el `default` corre dentro de la misma transacción
+  que inserta el pedido, y el DTO lo lee de vuelta como cualquier otra
+  columna.
 - Alfabeto: **`ABCDEFGHJKMNPQRSTUVWXYZ23456789`** — mayúsculas y dígitos, sin
   `I`, `L`, `O`, `0` ni `1`, que son los que se confunden al deletrear por
   teléfono o al leer de una pantalla con sol encima. 31⁴ ≈ 923.000
