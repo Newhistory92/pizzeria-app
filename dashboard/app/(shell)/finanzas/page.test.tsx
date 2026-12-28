@@ -179,22 +179,37 @@ describe('/finanzas', () => {
   });
 
   it('cambiar de pestaña no dispara una segunda llamada al reporte', async () => {
-    saveSession(aSession('admin'));
-    mockSeries(serie('2026-12-23'));
-    const reportSpy = mockReport(() => reporte());
+    // La pantalla arranca `seriesRange` con el reloj del navegador (ver el
+    // comentario grande de `page.tsx` sobre el chicken-and-egg de
+    // `currentBusinessDate`) y lo corrige en cuanto el servidor contesta con
+    // el día comercial real. Si el reloj real del test runner no coincide
+    // con el `currentBusinessDate` fijo de este fixture ('2026-12-23'), esa
+    // corrección dispara un refetch de la serie — y, de paso, un refetch del
+    // reporte por el ciclo enabled→disabled→enabled del query (ver abajo) —
+    // antes de que el test llegue a cambiar de pestaña, rompiendo la cuenta
+    // que este test quiere verificar. Fijar el reloj evita esa corrección y
+    // deja el escenario en el caso común que el test realmente ejercita.
+    vi.useFakeTimers({ now: new Date('2026-12-23T12:00:00.000Z') });
+    try {
+      saveSession(aSession('admin'));
+      mockSeries(serie('2026-12-23'));
+      const reportSpy = mockReport(() => reporte());
 
-    renderPage();
+      renderPage();
 
-    await screen.findByText('$ 62.400');
-    expect(reportSpy).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(screen.getByText('$ 62.400')).toBeInTheDocument());
+      expect(reportSpy).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Detalle' }));
-    await screen.findByText('Cómo se arma el margen');
+      fireEvent.click(screen.getByRole('tab', { name: 'Detalle' }));
+      await vi.waitFor(() => expect(screen.getByText('Cómo se arma el margen')).toBeInTheDocument());
 
-    fireEvent.click(screen.getByRole('tab', { name: 'Resumen' }));
-    await screen.findByText('$ 62.400');
+      fireEvent.click(screen.getByRole('tab', { name: 'Resumen' }));
+      await vi.waitFor(() => expect(screen.getByText('$ 62.400')).toBeInTheDocument());
 
-    expect(reportSpy).toHaveBeenCalledTimes(1);
+      expect(reportSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('cambiar de período pide el reporte de ese período', async () => {
