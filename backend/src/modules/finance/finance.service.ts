@@ -61,6 +61,28 @@ export interface FinanceReport extends FinanceReportPeriod {
   previous: FinanceReportPeriod;
 }
 
+/**
+ * Task 1 del plan de Finanzas en el dashboard: una fila por día comercial del
+ * gráfico de tendencia. `costosCents` es la suma de las cuatro líneas de
+ * costo del reporte (comisión + costo de insumos + merma + gastos) — nunca
+ * incluye reembolsos ni compras (regla 7 del brief del reporte, misma
+ * exclusión). `tieneGastos` distingue "sin gastos" de "un gasto de $0"
+ * (regla del brief de esta task): es sobre la EXISTENCIA de una fila en
+ * `expenses`, no sobre si su suma da positiva.
+ */
+export interface FinanceSeriesDay {
+  date: string; // YYYY-MM-DD, día comercial
+  ventasCents: number;
+  costosCents: number; // comisión + costo insumos + merma + gastos
+  margenCents: number; // ventasCents - costosCents
+  tieneGastos: boolean; // si ese día tiene al menos un gasto cargado
+}
+
+export interface FinanceSeries {
+  days: FinanceSeriesDay[];
+  currentBusinessDate: string; // YYYY-MM-DD según el servidor
+}
+
 /** `store_settings` es un singleton (ver entidad de Task 4/`StoreHoursService`): siempre id = 1. */
 const STORE_SETTINGS_ID = 1;
 
@@ -115,6 +137,196 @@ export class FinanceService {
       period: window,
       previous: { ...priorLines, period: previous },
     };
+  }
+
+  /**
+   * Task 1 del plan de Finanzas en el dashboard: serie diaria para el
+   * gráfico de tendencia. Deliberadamente NO reusa `reportForWindow` por
+   * día (brief: "son 10 consultas por día; 14 días serían 140") — en vez de
+   * eso, cada línea es UNA consulta agrupada por día comercial para todo el
+   * rango (`gruposPorDia`), con el mismo `cutoffHour`/`timezone` de
+   * `loadSettings()` y el mismo `SALE_STATUSES_SQL` que `ventasLine` del
+   * reporte. La consistencia entre este endpoint y `report()` para un mismo
+   * día no la garantiza compartir código (la agregación es intencionalmente
+   * distinta) sino el test dedicado del plan.
+   *
+   * Los días del rango sin ninguna fila en una consulta agrupada no
+   * aparecen en su `Map` — se rellenan en cero acá, del lado de TypeScript
+   * (brief: "para que el rango salga completo"), iterando día a día con
+   * Luxon en UTC (son sólo etiquetas `YYYY-MM-DD`, no instantes: no hay
+   * aritmética de huso horario que hacer en este paso).
+   */
+  async series(from: string, to: string): Promise<FinanceSeries> {
+    const { timezone, cutoffHour } = await this.loadSettings();
+    const { start, end } = this.windowBounds(
+      { kind: 'daily', from, to },
+      timezone,
+      cutoffHour,
+    );
+
+    const [ventasPorDia, comisionPorDia, costoInsumosPorDia, mermaPorDia, gastosPorDia] =
+      await Promise.all([
+        this.ventasPorDiaLine(start, end, timezone, cutoffHour),
+        this.comisionPorDiaLine(start, end, timezone, cutoffHour),
+        this.costoInsumosPorDiaLine(start, end, timezone, cutoffHour),
+        this.mermaPorDiaLine(start, end, timezone, cutoffHour),
+        this.gastosPorDiaLine(from, to),
+      ]);
+
+    const days: FinanceSeriesDay[] = [];
+    let cursor = DateTime.fromISO(from, { zone: 'utc' });
+    const last = DateTime.fromISO(to, { zone: 'utc' });
+    while (cursor <= last) {
+      const date = cursor.toISODate() as string;
+      const ventasCents = ventasPorDia.get(date) ?? 0;
+      const costosCents =
+        (comisionPorDia.get(date) ?? 0) +
+        (costoInsumosPorDia.get(date) ?? 0) +
+        (mermaPorDia.get(date) ?? 0) +
+        (gastosPorDia.get(date)?.gastosCents ?? 0);
+      days.push({
+        date,
+        ventasCents,
+        costosCents,
+        margenCents: ventasCents - costosCents,
+        tieneGastos: gastosPorDia.has(date),
+      });
+      cursor = cursor.plus({ days: 1 });
+    }
+
+    return {
+      days,
+      currentBusinessDate: currentBusinessDate(new Date(), timezone, cutoffHour),
+    };
+  }
+
+  /**
+   * Expresión SQL del día comercial de un instante (`col`): se le restan
+   * `cutoffHour` horas en `timezone` antes de truncar al día — misma regla
+   * que `currentBusinessDate` (Task 4), aplicada por fila en vez de una sola
+   * vez. Devuelta como texto (`to_char`) a propósito: el parser default de
+   * `pg` para columnas `date` las devuelve como `Date` de JS en medianoche
+   * UTC, una fuente de errores de un día si se las compara o formatea mal;
+   * un `string YYYY-MM-DD` crudo no tiene esa trampa.
+   */
+  private businessDateExpr(column: string): string {
+    return `to_char((${column} AT TIME ZONE $3) - make_interval(hours => $4::int), 'YYYY-MM-DD')`;
+  }
+
+  /** Regla 1 del reporte (`ventasLine`), agrupado por día comercial en vez de por ventana. */
+  private async ventasPorDiaLine(
+    start: Date,
+    end: Date,
+    timezone: string,
+    cutoffHour: number,
+  ): Promise<Map<string, number>> {
+    const rows: Array<{ business_date: string; ventas_cents: string }> =
+      await this.dataSource.query(
+        `select
+           ${this.businessDateExpr('created_at')} as business_date,
+           coalesce(round(sum(total_cents)::numeric), 0)::bigint as ventas_cents
+         from orders
+         where created_at >= $1 and created_at < $2
+           and status in ${SALE_STATUSES_SQL}
+         group by business_date`,
+        [start, end, timezone, cutoffHour],
+      );
+    return new Map(rows.map((row) => [row.business_date, Number(row.ventas_cents)]));
+  }
+
+  /** Regla 2 del reporte (`comisionLine`), agrupado por día comercial del PEDIDO (no del pago). */
+  private async comisionPorDiaLine(
+    start: Date,
+    end: Date,
+    timezone: string,
+    cutoffHour: number,
+  ): Promise<Map<string, number>> {
+    const rows: Array<{ business_date: string; comision_cents: string }> =
+      await this.dataSource.query(
+        `select
+           ${this.businessDateExpr('o.created_at')} as business_date,
+           coalesce(round(sum(p.fee_cents)::numeric), 0)::bigint as comision_cents
+         from payments p
+         join orders o on o.id = p.order_id
+         where o.created_at >= $1 and o.created_at < $2
+           and o.status in ${SALE_STATUSES_SQL}
+         group by business_date`,
+        [start, end, timezone, cutoffHour],
+      );
+    return new Map(rows.map((row) => [row.business_date, Number(row.comision_cents)]));
+  }
+
+  /** Regla 3 del reporte (`costoInsumosLine`), agrupado por día comercial DEL PEDIDO — sin filtro de estado, igual que el original. */
+  private async costoInsumosPorDiaLine(
+    start: Date,
+    end: Date,
+    timezone: string,
+    cutoffHour: number,
+  ): Promise<Map<string, number>> {
+    const rows: Array<{ business_date: string; costo_insumos_cents: string }> =
+      await this.dataSource.query(
+        `select
+           ${this.businessDateExpr('o.created_at')} as business_date,
+           coalesce(round(sum(-sm.quantity * sm.unit_cost_cents)::numeric), 0)::bigint as costo_insumos_cents
+         from stock_movements sm
+         join orders o on o.id = sm.order_id
+         where sm.type = 'consumption'
+           and o.created_at >= $1 and o.created_at < $2
+         group by business_date`,
+        [start, end, timezone, cutoffHour],
+      );
+    return new Map(
+      rows.map((row) => [row.business_date, Number(row.costo_insumos_cents)]),
+    );
+  }
+
+  /** Mitad "merma" de la regla 4 del reporte (`mermaCompraLine`), agrupada por el PROPIO día comercial del movimiento — las compras quedan fuera (no entran a `costosCents`, igual que no entran a `margenCents`). */
+  private async mermaPorDiaLine(
+    start: Date,
+    end: Date,
+    timezone: string,
+    cutoffHour: number,
+  ): Promise<Map<string, number>> {
+    const rows: Array<{ business_date: string; merma_cents: string }> =
+      await this.dataSource.query(
+        `select
+           ${this.businessDateExpr('created_at')} as business_date,
+           coalesce(round(sum(abs(quantity) * unit_cost_cents)::numeric), 0)::bigint as merma_cents
+         from stock_movements
+         where type = 'waste'
+           and created_at >= $1 and created_at < $2
+         group by business_date`,
+        [start, end, timezone, cutoffHour],
+      );
+    return new Map(rows.map((row) => [row.business_date, Number(row.merma_cents)]));
+  }
+
+  /**
+   * Regla de `gastosLine`: `expenses.date` es un día calendario puro, sin
+   * corte de las 06:00 — se agrupa directo por esa columna, nunca por la
+   * expresión de día comercial de arriba. El `Map` sirve también para
+   * `tieneGastos` (`.has(date)`): una fila con `amount_cents = 0` sigue
+   * estando en el `group by`, así que un gasto de $0 queda indistinguible
+   * de "sin gastos" sólo si se mirara la SUMA — acá se mira la presencia de
+   * la clave.
+   */
+  private async gastosPorDiaLine(
+    from: string,
+    to: string,
+  ): Promise<Map<string, { gastosCents: number }>> {
+    const rows: Array<{ business_date: string; gastos_cents: string }> =
+      await this.dataSource.query(
+        `select
+           to_char(date, 'YYYY-MM-DD') as business_date,
+           coalesce(round(sum(amount_cents)::numeric), 0)::bigint as gastos_cents
+         from expenses
+         where date >= $1 and date <= $2
+         group by business_date`,
+        [from, to],
+      );
+    return new Map(
+      rows.map((row) => [row.business_date, { gastosCents: Number(row.gastos_cents) }]),
+    );
   }
 
   private async loadSettings(): Promise<{

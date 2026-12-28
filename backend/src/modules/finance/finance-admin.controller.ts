@@ -22,7 +22,7 @@ import {
   ExpensesService,
   UpdateExpenseInput,
 } from './expenses.service';
-import { FinanceReport, FinanceService } from './finance.service';
+import { FinanceReport, FinanceSeries, FinanceService } from './finance.service';
 
 interface ExpenseRequestBody {
   category?: unknown;
@@ -36,6 +36,9 @@ const UPDATE_FIELDS = ['category', 'amountCents', 'description', 'date'] as cons
 
 /** Catálogo cerrado de `period` para `GET report` (Task 6), igual que `ReportPeriod` de `business-day.ts`. */
 const REPORT_PERIODS: readonly ReportPeriod[] = ['daily', 'weekly', 'monthly'];
+
+/** Tope de días de `GET series` (Task 1 del plan de Finanzas en el dashboard): un rango mayor es 400, nunca una consulta sin límite. */
+const MAX_SERIES_DAYS = 92;
 
 /**
  * Task 5 del plan de reportes financieros: ABM de gastos. A diferencia de
@@ -75,6 +78,33 @@ export class FinanceAdminController {
       this.parsePeriod(period),
       this.parseReportDate(date),
     );
+  }
+
+  /**
+   * Task 1 del plan de Finanzas en el dashboard: serie diaria para el
+   * gráfico de tendencia (consumida recién en las Tasks 9-11). `from`/`to`
+   * son obligatorios (a diferencia de `parseOptionalDate` de `GET expenses`,
+   * acá un extremo ausente es 400, no "sin filtrar por ese lado") y se
+   * validan con el mismo `isIsoDate` que el resto del controller. El tope de
+   * `MAX_SERIES_DAYS` se chequea ACÁ, antes de tocar el service: un rango
+   * fuera de catálogo nunca debería disparar la consulta agrupada.
+   */
+  @Get('series')
+  async series(
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+  ): Promise<FinanceSeries> {
+    const parsedFrom = this.parseSeriesDate(from, 'from');
+    const parsedTo = this.parseSeriesDate(to, 'to');
+    if (parsedFrom > parsedTo) {
+      throw new BadRequestException('from no puede ser posterior a to');
+    }
+    if (this.seriesDayCount(parsedFrom, parsedTo) > MAX_SERIES_DAYS) {
+      throw new BadRequestException(
+        `El rango entre from y to no puede exceder ${MAX_SERIES_DAYS} días`,
+      );
+    }
+    return this.financeService.series(parsedFrom, parsedTo);
   }
 
   @Post('expenses')
@@ -145,6 +175,24 @@ export class FinanceAdminController {
       );
     }
     return raw;
+  }
+
+  /** `from`/`to` de `GET series`: a diferencia de `parseOptionalDate`, acá un extremo ausente (o vacío, o mal formado) es 400 — nunca "sin filtrar por ese lado". */
+  private parseSeriesDate(raw: string | undefined, field: 'from' | 'to'): string {
+    if (typeof raw !== 'string' || !isIsoDate(raw)) {
+      throw new BadRequestException(
+        `${field} debe tener el formato YYYY-MM-DD y ser una fecha calendario válida`,
+      );
+    }
+    return raw;
+  }
+
+  /** Cantidad de días del rango `[from, to]`, inclusive — ambos ya validados como `YYYY-MM-DD` por `parseSeriesDate`, así que `Date.parse` sobre el ISO a medianoche UTC no tiene ambigüedad de huso horario. */
+  private seriesDayCount(from: string, to: string): number {
+    const msPerDay = 24 * 60 * 60 * 1000;
+    const fromMs = Date.parse(`${from}T00:00:00Z`);
+    const toMs = Date.parse(`${to}T00:00:00Z`);
+    return Math.round((toMs - fromMs) / msPerDay) + 1;
   }
 
   private parseCategory(raw: unknown): ExpenseCategory {
