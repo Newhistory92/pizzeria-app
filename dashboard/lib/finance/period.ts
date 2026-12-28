@@ -48,11 +48,16 @@ export function periodKindFor(choice: PeriodChoice): ReportPeriod {
  * acumulando días, así que su comparación contra el período anterior no es
  * pareja y su margen es, por definición, provisional.
  *
- * "En curso" se detecta porque la ventana que devolvió el backend todavía
- * llega hasta el día comercial de hoy (`period.to === currentBusinessDate`).
- * Una ventana cuyo `to` quedó estrictamente antes de hoy ya cerró y no es
- * parcial, sea cual sea su `kind`. `'ayer'` es siempre un único día ya
- * completo, así que nunca es parcial.
+ * "En curso" se detecta porque hoy (`currentBusinessDate`) cae DENTRO de la
+ * ventana que devolvió el backend (`period.from <= hoy <= period.to`) — el
+ * backend siempre manda la ventana COMPLETA de la semana/mes (lunes a
+ * domingo, día 1 al último día), nunca cortada en el día de hoy, así que
+ * comparar sólo `period.to === currentBusinessDate` (la versión vieja de
+ * este chequeo) sólo daba `true` los domingos o el último día del mes:
+ * cualquier otro día de una semana/mes en curso quedaba marcado como si ya
+ * hubiera cerrado. Una ventana cuyo `to` quedó estrictamente antes de hoy ya
+ * cerró y no es parcial, sea cual sea su `kind`. `'ayer'` es siempre un
+ * único día ya completo, así que nunca es parcial.
  */
 export function isPartialPeriod(
   choice: PeriodChoice,
@@ -63,7 +68,7 @@ export function isPartialPeriod(
     return false;
   }
 
-  return period.to === currentBusinessDate;
+  return period.from <= currentBusinessDate && currentBusinessDate <= period.to;
 }
 
 /**

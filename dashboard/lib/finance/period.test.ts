@@ -38,12 +38,16 @@ describe('periodKindFor', () => {
 });
 
 describe('isPartialPeriod', () => {
-  // Review Focus 1: período en curso
+  // Review Focus 1: período en curso. El backend manda la ventana COMPLETA
+  // de la semana/mes (lunes a domingo, día 1 al último día) — nunca cortada
+  // en "hoy" — así que estos fixtures usan ventanas reales, no un `to`
+  // igual a `currentBusinessDate` (eso sólo pasa, de casualidad, los
+  // domingos o el último día del mes).
   it('la semana en curso es parcial', () => {
     const period: BusinessDayWindow = {
       kind: 'weekly',
       from: '2026-12-21',
-      to: '2026-12-23',
+      to: '2026-12-27',
     };
     expect(isPartialPeriod('semana', period, '2026-12-23')).toBe(true);
   });
@@ -52,9 +56,20 @@ describe('isPartialPeriod', () => {
     const period: BusinessDayWindow = {
       kind: 'monthly',
       from: '2026-12-01',
-      to: '2026-12-23',
+      to: '2026-12-31',
     };
     expect(isPartialPeriod('mes', period, '2026-12-23')).toBe(true);
+  });
+
+  // Caso explícito del bug: un día a mitad de semana/mes (no el último día
+  // de la ventana) también tiene que dar parcial — el fixture viejo, con
+  // `to` igual a `currentBusinessDate`, nunca ejercitaba esto.
+  it('un día a mitad de la ventana (no el último día) también es parcial', () => {
+    const semana: BusinessDayWindow = { kind: 'weekly', from: '2026-12-21', to: '2026-12-27' };
+    expect(isPartialPeriod('semana', semana, '2026-12-22')).toBe(true);
+
+    const mes: BusinessDayWindow = { kind: 'monthly', from: '2026-12-01', to: '2026-12-31' };
+    expect(isPartialPeriod('mes', mes, '2026-12-05')).toBe(true);
   });
 
   it('una semana ya terminada no es parcial', () => {

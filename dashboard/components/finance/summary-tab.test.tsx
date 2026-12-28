@@ -144,7 +144,10 @@ describe('SummaryTab', () => {
     render(
       <SummaryTab
         report={reporte({
-          period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-23' },
+          // Ventana real de semana completa (lunes a domingo) que CONTIENE
+          // a currentBusinessDate a mitad de semana — el backend nunca
+          // corta la ventana en "hoy" (ver C1 en period.ts).
+          period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-27' },
         })}
         series={serie([diaSerie()], '2026-12-23')}
         choice="semana"
@@ -234,7 +237,8 @@ describe('SummaryTab', () => {
       render(
         <SummaryTab
           report={reporte({
-            period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-23' },
+            // Mismo motivo que arriba: ventana real de semana completa.
+            period: { kind: 'weekly', from: '2026-12-21', to: '2026-12-27' },
           })}
           series={serie([diaSerie()], '2026-12-23')}
           choice="semana"
