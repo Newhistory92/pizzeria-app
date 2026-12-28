@@ -18,6 +18,15 @@ export interface ExpenseListProps {
    * `useExpenseMutations(token).remove`).
    */
   onDelete: (id: string) => void;
+  /**
+   * `true` mientras hay un borrado en vuelo (`useExpenseMutations(token).
+   * isPending` en quien monta esta lista, `app/(shell)/finanzas/page.tsx`)
+   * — deshabilita "Confirmar eliminación" en TODAS las filas, para que un
+   * doble click no dispare un segundo DELETE mientras el primero todavía
+   * no resolvió. Por defecto `false`: los tests que no mandan esta prop (ni
+   * les importa) siguen viendo el botón habilitado, igual que antes.
+   */
+  disabled?: boolean;
 }
 
 /** Primera letra en mayúscula — mismo criterio que `expense-form.tsx`/`detail-tab.tsx`. */
@@ -43,6 +52,7 @@ interface ExpenseRowProps {
   expense: Expense;
   onEdit: (expense: Expense) => void;
   onDelete: (id: string) => void;
+  disabled?: boolean;
 }
 
 /**
@@ -52,7 +62,7 @@ interface ExpenseRowProps {
  * el usuario puede tener varias filas mostrando el panel de aviso a la vez
  * sin que se pisen entre sí.
  */
-function ExpenseRow({ expense, onEdit, onDelete }: ExpenseRowProps) {
+function ExpenseRow({ expense, onEdit, onDelete, disabled }: ExpenseRowProps) {
   const [confirmingDelete, setConfirmingDelete] = useState(false);
 
   return (
@@ -90,7 +100,12 @@ function ExpenseRow({ expense, onEdit, onDelete }: ExpenseRowProps) {
             ¿Eliminar este gasto? No se puede deshacer.
           </p>
           <div className="flex gap-2">
-            <button type="button" className={BUTTON_DANGER} onClick={() => onDelete(expense.id)}>
+            <button
+              type="button"
+              className={BUTTON_DANGER}
+              disabled={disabled}
+              onClick={() => onDelete(expense.id)}
+            >
               Confirmar eliminación
             </button>
             <button type="button" className={BUTTON_SECONDARY} onClick={() => setConfirmingDelete(false)}>
@@ -111,7 +126,7 @@ function ExpenseRow({ expense, onEdit, onDelete }: ExpenseRowProps) {
  * `ProductEditor`/`IngredientEditor` (nunca `window.confirm`, nunca un modal
  * separado) — ver `ExpenseRow`.
  */
-export function ExpenseList({ expenses, onEdit, onDelete }: ExpenseListProps) {
+export function ExpenseList({ expenses, onEdit, onDelete, disabled }: ExpenseListProps) {
   if (expenses.length === 0) {
     return (
       <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
@@ -123,7 +138,7 @@ export function ExpenseList({ expenses, onEdit, onDelete }: ExpenseListProps) {
   return (
     <ul className="flex flex-col gap-2">
       {expenses.map((expense) => (
-        <ExpenseRow key={expense.id} expense={expense} onEdit={onEdit} onDelete={onDelete} />
+        <ExpenseRow key={expense.id} expense={expense} onEdit={onEdit} onDelete={onDelete} disabled={disabled} />
       ))}
     </ul>
   );

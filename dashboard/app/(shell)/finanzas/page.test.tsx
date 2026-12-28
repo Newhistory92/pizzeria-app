@@ -264,4 +264,128 @@ describe('/finanzas', () => {
     expect(await screen.findByRole('alert')).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByText('$ 62.400')).not.toBeInTheDocument());
   });
+
+  // Important finding 3 (reviewer): alta, edición y borrado de un gasto
+  // desde la pantalla, incluyendo un DELETE que falla.
+  describe('alta, edición y borrado de un gasto', () => {
+    function unGasto(overrides: Record<string, unknown> = {}) {
+      return {
+        id: 'expense-1',
+        category: 'alquiler',
+        amountCents: 50_000,
+        description: 'Alquiler de enero',
+        date: '2026-12-22',
+        ...overrides,
+      };
+    }
+
+    it('permite cargar un gasto nuevo desde el botón global', async () => {
+      saveSession(aSession('admin'));
+      mockSeries(serie('2026-12-23'));
+      mockReport(() => reporte());
+      mockExpenses([]);
+
+      let createdBody: unknown = null;
+      server.use(
+        http.post('*/admin/finance/expenses', async ({ request }) => {
+          createdBody = await request.json();
+          return HttpResponse.json({ id: 'new-1', ...(createdBody as object) });
+        }),
+      );
+
+      renderPage();
+
+      await screen.findByText('$ 62.400');
+      fireEvent.click(screen.getByRole('button', { name: 'Cargar gasto' }));
+
+      fireEvent.change(await screen.findByLabelText('Monto'), { target: { value: '500' } });
+      fireEvent.change(screen.getByLabelText('Descripción'), { target: { value: 'Factura de luz' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(createdBody).toMatchObject({ amountCents: 50_000, description: 'Factura de luz' });
+    });
+
+    it('permite editar un gasto existente desde la lista de Detalle', async () => {
+      saveSession(aSession('admin'));
+      mockSeries(serie('2026-12-23'));
+      mockReport(() => reporte());
+      mockExpenses([unGasto()]);
+
+      let patchedBody: unknown = null;
+      server.use(
+        http.patch('*/admin/finance/expenses/:id', async ({ request }) => {
+          patchedBody = await request.json();
+          return HttpResponse.json({ ...unGasto(), ...(patchedBody as object) });
+        }),
+      );
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Detalle' }));
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Editar' }));
+      fireEvent.change(await screen.findByLabelText('Descripción'), {
+        target: { value: 'Alquiler actualizado' },
+      });
+      fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+      expect(patchedBody).toMatchObject({ description: 'Alquiler actualizado' });
+    });
+
+    it('permite borrar un gasto existente', async () => {
+      saveSession(aSession('admin'));
+      mockSeries(serie('2026-12-23'));
+      mockReport(() => reporte());
+      mockExpenses([unGasto()]);
+      server.use(http.delete('*/admin/finance/expenses/:id', () => HttpResponse.json({ ok: true })));
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Detalle' }));
+      await screen.findByText(/Alquiler de enero/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Eliminar' }));
+      // Tras la baja, el refetch de la lista (disparado por la invalidación
+      // por prefijo de `useExpenseMutations`) trae la ventana ya sin el
+      // gasto borrado.
+      mockExpenses([]);
+      fireEvent.click(screen.getByRole('button', { name: 'Confirmar eliminación' }));
+
+      await waitFor(() => expect(screen.queryByText(/Alquiler de enero/)).not.toBeInTheDocument());
+      expect(await screen.findByText(/no hay gastos cargados/i)).toBeInTheDocument();
+    });
+
+    it('un DELETE que falla muestra el error y no deja duplicar el pedido', async () => {
+      saveSession(aSession('admin'));
+      mockSeries(serie('2026-12-23'));
+      mockReport(() => reporte());
+      mockExpenses([unGasto()]);
+
+      let deleteCalls = 0;
+      server.use(
+        http.delete('*/admin/finance/expenses/:id', async () => {
+          deleteCalls += 1;
+          await delay(20);
+          return HttpResponse.json({ message: 'boom' }, { status: 500 });
+        }),
+      );
+
+      renderPage();
+      fireEvent.click(await screen.findByRole('tab', { name: 'Detalle' }));
+      await screen.findByText(/Alquiler de enero/);
+
+      fireEvent.click(screen.getByRole('button', { name: 'Eliminar' }));
+      const confirmButton = screen.getByRole('button', { name: 'Confirmar eliminación' });
+      fireEvent.click(confirmButton);
+
+      // Mientras el DELETE está en vuelo, el botón de confirmar queda
+      // deshabilitado: un doble click no dispara un segundo DELETE.
+      await waitFor(() => expect(confirmButton).toBeDisabled());
+
+      expect(await screen.findByRole('alert')).toHaveTextContent(/no se pudo eliminar/i);
+      // El gasto sigue en la lista: un DELETE fallido no lo da de baja en silencio.
+      expect(screen.getByText(/Alquiler de enero/)).toBeInTheDocument();
+      expect(deleteCalls).toBe(1);
+    });
+  });
 });

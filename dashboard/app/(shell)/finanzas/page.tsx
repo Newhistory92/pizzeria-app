@@ -157,7 +157,13 @@ function FinanzasScreen() {
   const report = reportQuery.data;
   const reportError = reportQuery.error;
 
-  const { remove } = useExpenseMutations(token);
+  // `remove` comparte la misma mutación (y por lo tanto `error`/`isPending`)
+  // que `create`/`update` — ver `useExpenseMutations`. Sin esto, un DELETE
+  // fallido no se enteraba a nadie (nada cambiaba en pantalla) y el botón
+  // "Confirmar eliminación" de `ExpenseRow` seguía habilitado mientras el
+  // borrado seguía en vuelo, permitiendo un doble click (Important finding
+  // 3 del revisor).
+  const { remove, error: removeError, isPending: removePending } = useExpenseMutations(token);
 
   // La lista itemizada de gastos de Detalle: sólo se pide con esa pestaña
   // activa y con el reporte ya resuelto (de ahí sale la ventana `from`/`to`).
@@ -169,6 +175,12 @@ function FinanzasScreen() {
     enabled: report !== undefined && tab === 'detalle',
   });
   const expenses = expensesQuery.data ?? [];
+  // Mientras `expensesQuery` está cargando o falló, `data` también es
+  // `undefined` (acá, `[]` vía `??`) — sin esto, la pantalla mostraba "no
+  // hay gastos cargados" tanto para un período genuinamente vacío como para
+  // una carga en curso o un error (Important finding 3 del revisor).
+  const expensesLoading = expensesQuery.isLoading;
+  const expensesError = expensesQuery.error;
 
   if (!session) {
     return null;
@@ -262,11 +274,39 @@ function FinanzasScreen() {
           {tab === 'detalle' && (
             <div className="flex flex-col gap-4">
               <DetailTab report={report} />
-              <ExpenseList
-                expenses={expenses}
-                onEdit={(expense) => setEditorTarget({ expenseId: expense.id })}
-                onDelete={(id) => remove(id)}
-              />
+
+              {removeError && (
+                <p
+                  role="alert"
+                  className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]"
+                >
+                  No se pudo eliminar el gasto.
+                </p>
+              )}
+
+              {expensesError && (
+                <p
+                  role="alert"
+                  className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]"
+                >
+                  No se pudo cargar la lista de gastos.
+                </p>
+              )}
+
+              {!expensesError && expensesLoading && (
+                <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-text-secondary)]">
+                  Cargando gastos…
+                </p>
+              )}
+
+              {!expensesError && !expensesLoading && (
+                <ExpenseList
+                  expenses={expenses}
+                  onEdit={(expense) => setEditorTarget({ expenseId: expense.id })}
+                  onDelete={(id) => remove(id)}
+                  disabled={removePending}
+                />
+              )}
             </div>
           )}
         </>
