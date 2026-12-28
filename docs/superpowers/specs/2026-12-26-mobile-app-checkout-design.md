@@ -416,19 +416,27 @@ Pago y devuelve el pedido actualizado.
 
 **El camino real** es el del spec padre: login nativo de Google en el
 dispositivo, que devuelve un `idToken`, que la app manda a `POST /auth/google`.
-Ese camino se construye entero. Lo que no se puede hacer hoy es **probarlo**:
-el login nativo necesita un client ID de Google de tipo móvil (Android/iOS),
-que todavía no existe. El único client ID configurado es el del dashboard web.
+Ese camino se construye entero. Lo que no se puede hacer hoy es **probarlo**,
+y no es sólo cuestión de credenciales: **Expo Go no puede probar OAuth,
+tenga o no un client ID configurado.** Verificado contra la documentación
+oficial de Expo (no supuesto): *"Expo Go cannot be used for local development
+and testing of OAuth or OpenID Connect-enabled apps due to the inability to
+customize your app scheme."* La propia librería instalada lo confirma —
+`Google.useIdTokenAuthRequest` arma su `redirectUri` con `makeRedirectUri()`,
+que en Expo Go devuelve un `exp://...` dinámico, y ningún tipo de credencial
+de Google (Web, Android o iOS) acepta ese esquema como redirect autorizado.
+Hace falta un **development build** (EAS build o `npx expo run:android` /
+`run:ios`) para probarlo de verdad, algo que §3 pone como no-objetivo de esta
+rebanada.
 
 **Con qué librería (decisión mía): `expo-auth-session`, no
-`@react-native-google-signin/google-signin`.** La segunda es la más cómoda pero
-no funciona en Expo Go: exige un development build con EAS, que §3 pone como
-no-objetivo. Como el único entorno donde el dueño puede abrir la app hoy es
-Expo Go, elegir esa librería sería escribir código imposible de probar en el
-único lugar donde se puede probar, y descubrirlo recién cuando llegue el client
-ID. Consecuencia para la lista de credenciales pendientes: el flujo de
-`expo-auth-session` en Expo Go suele necesitar además un client ID de tipo web,
-así que el trámite de Google puede terminar siendo dos client IDs, no uno.
+`@react-native-google-signin/google-signin`.** La segunda no carga en Expo Go
+en absoluto (necesita código nativo), mientras que `expo-auth-session` sí
+carga ahí — construye la pantalla entera sin romper nada — aunque tampoco
+pueda completar el intercambio real dentro de Expo Go, por la razón de arriba.
+Es la elección correcta igual: dejar construido y revisable todo el camino
+real sin bloquear el desarrollo de lo que sigue, que si depende del camino de
+desarrollo de abajo.
 
 **El camino de desarrollo (decisión mía).** Para poder probar todo lo que
 viene después del login sin depender de Google, se agrega:
@@ -447,7 +455,10 @@ ejecución. El costo es pegar un token a mano cada tanto, que para una
 afordancia de desarrollo es barato.
 
 Este camino **no se puede alcanzar en una build de producción** (la pantalla
-vive detrás de `__DEV__`) y desaparece solo cuando llegue el client ID real.
+vive detrás de `__DEV__`) y es, hoy, la única forma de probar lo que sigue al
+login en el único entorno disponible (Expo Go) — no desaparece cuando llegue
+el client ID de Google, sino recién cuando exista un development build que
+pueda ejercitar el camino real.
 
 ### 7.10. Sesión: dónde vive el token
 
@@ -616,9 +627,10 @@ cupón, sellos, método de pago y total cotizado.
 
 Honesto y acotado, para que nadie lo descubra después:
 
-- **El login nativo de Google.** Construido, no probado: necesita el client ID
-  móvil (y, por §7.9, probablemente también uno de tipo web). Todo lo que viene
-  después se prueba con el camino de desarrollo.
+- **El login nativo de Google.** Construido, no probado: Expo Go no puede
+  probar OAuth con ninguna credencial (§7.9), así que hace falta un
+  development build, no sólo el client ID. Todo lo que viene después se
+  prueba con el camino de desarrollo.
 - **Todo el camino de Mercado Pago** (decisión del dueño: se construye ahora y
   se verifica cuando haya credenciales). El token del backend es un placeholder
   falso, y verifiqué qué significa eso exactamente: la preferencia de Checkout
@@ -703,7 +715,8 @@ piezas nativas de esta rebanada no se pueden dar por buenas de otra forma.
 - **Reemplazar el mapa del WebView** por el nativo con autocompletado, cuando
   haya clave de Maps.
 - **Conectar el login real de Google** y borrar la pantalla de desarrollo,
-  cuando haya client ID móvil (y el de tipo web, si hace falta — §7.9).
+  cuando haya client ID y, sobre todo, un development build para probarlo
+  (Expo Go no alcanza — §7.9).
 - **Verificar todo el camino de Mercado Pago**, cuando haya credenciales de
   prueba: es lo listado en §7.14, y es una pasada de verificación, no de
   construcción.
