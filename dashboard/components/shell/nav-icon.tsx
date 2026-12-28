@@ -49,14 +49,16 @@ const ICON_PATHS: Record<NavIconName, ReactElement> = {
 
 interface NavIconProps {
   name: NavIconName;
+  /** Lado del ícono en px. Default 18 (sidebar expandido, al lado de la etiqueta). */
+  size?: number;
 }
 
-export function NavIcon({ name }: NavIconProps) {
+export function NavIcon({ name, size = 18 }: NavIconProps) {
   return (
     <svg
       viewBox="0 0 20 20"
-      width="18"
-      height="18"
+      width={size}
+      height={size}
       fill="none"
       stroke="currentColor"
       strokeWidth="1.5"

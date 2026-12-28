@@ -132,7 +132,7 @@ export function Sidebar({ role, pathname, user }: SidebarProps) {
                         : 'flex items-center gap-2.5 rounded-[var(--radius-md)] border border-transparent px-3 py-2 text-[length:var(--font-size-base)] text-[color:var(--color-text-secondary)] transition-colors duration-200 ease-[var(--easing-standard)] hover:bg-[color:var(--color-card-overlay-soft)] hover:text-[color:var(--color-text-primary)]'
                     }
                   >
-                    <NavIcon name={item.icon} />
+                    <NavIcon name={item.icon} size={collapsed ? 26 : 18} />
                     <span className={labelClassName(collapsed)}>{item.label}</span>
                   </Link>
                 </li>
