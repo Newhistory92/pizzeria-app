@@ -156,11 +156,13 @@ describe('Sidebar', () => {
     });
 
     // M1: avatar, botón de colapsar e íconos de menú colapsados dependen
-    // únicamente del `px-4` del `<nav>` como inset horizontal — ninguno de
-    // los tres suma su propio padding encima (jsdom no mide layout real,
-    // así que esto sólo cubre la regresión de clases; la alineación real se
-    // midió a mano con `getBoundingClientRect()` en un navegador, ver el
-    // reporte de esta tarea).
+    // únicamente del `px-1` del `<nav>` como inset horizontal (segunda
+    // vuelta — la primera, con `px-4`, no dejaba margen real para que
+    // `mx-auto` centrara el círculo contra un contenedor más angosto que
+    // él) — ninguno de los tres suma su propio padding encima (jsdom no
+    // mide layout real, así que esto sólo cubre la regresión de clases; la
+    // alineación real se midió a mano con `getBoundingClientRect()` en un
+    // navegador, ver el reporte de esta tarea).
     it('colapsado, el botón de colapsar usa el mismo tratamiento de círculo que los íconos de menú', () => {
       render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
 
@@ -174,19 +176,46 @@ describe('Sidebar', () => {
 
       const pedidosLink = screen.getByRole('link', { name: 'Pedidos' });
       expect(pedidosLink.className).toMatch(/w-fit mx-auto rounded-full/);
+
+      const nav = screen.getByRole('navigation', { name: 'Navegación principal' });
+      expect(nav.className).toMatch(/px-1/);
+      expect(nav.className).not.toMatch(/px-4/);
     });
 
-    it('colapsado, la cabecera de usuario deja de sumar su propio padding horizontal', () => {
+    it('expandido, el `<nav>` conserva el padding horizontal ancho', () => {
+      render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
+
+      const nav = screen.getByRole('navigation', { name: 'Navegación principal' });
+      expect(nav.className).toMatch(/px-4/);
+      expect(nav.className).not.toMatch(/px-1\b/);
+    });
+
+    it('colapsado, la cabecera de usuario deja de sumar su propio padding horizontal y se centra', () => {
       render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
 
       const header = screen.getByText('Ana Gómez').closest('div')?.parentElement;
       expect(header?.className).toContain('px-3');
+      expect(header?.className).not.toMatch(/justify-center/);
 
       act(() => {
         screen.getByRole('button', { name: /colapsar/i }).click();
       });
 
       expect(header?.className).not.toMatch(/px-3/);
+      expect(header?.className).toMatch(/justify-center/);
+    });
+
+    it('colapsado, el wrapper de nombre/rol sale del flujo del flex (sr-only él mismo)', () => {
+      render(<Sidebar role="admin" pathname="/pedidos" user={TEST_USER} />);
+
+      const nameWrapper = screen.getByText('Ana Gómez').closest('div');
+      expect(nameWrapper?.className).not.toMatch(/sr-only/);
+
+      act(() => {
+        screen.getByRole('button', { name: /colapsar/i }).click();
+      });
+
+      expect(nameWrapper?.className).toMatch(/sr-only/);
     });
 
     it('recuerda el estado colapsado si se vuelve a montar (p. ej. tras recargar la página)', () => {

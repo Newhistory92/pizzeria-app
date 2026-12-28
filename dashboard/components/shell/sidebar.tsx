@@ -34,9 +34,10 @@ function IconSlot({ collapsed, children }: { collapsed: boolean; children: React
 
 /**
  * M1 (medición real con `getBoundingClientRect()`): colapsado, el `<nav>`
- * tiene 72px de ancho y `px-4` (16px por lado) como ÚNICO inset horizontal
- * — nada adentro suma su propio padding encima, para que avatar, botón de
- * colapsar e íconos de menú queden centrados en el mismo eje. Por eso el
+ * tiene 72px de ancho y `px-1` (4px por lado, ver `navHorizontalPadding`
+ * más abajo) como ÚNICO inset horizontal — nada adentro suma su propio
+ * padding encima, para que avatar, botón de colapsar e íconos de menú
+ * queden centrados en el mismo eje. Por eso el
  * link/botón en sí deja de estirarse al ancho completo de la columna
  * (`w-fit mx-auto`) y pasa a ser un círculo (`rounded-full p-1.5`, sin
  * `px-3`/`py-2`) ajustado a la caja de 36px de `IconSlot` — antes, sumar

@@ -40,10 +40,14 @@
      --color-accent-text, que es para acento SUAVE/translúcido
      (--color-accent-soft, como el avatar o el ítem activo del sidebar).
      --color-accent-text sobre --color-accent sólido da 2,64:1 (no llega a
-     4,5:1) — revisión final de 2026-12-28. Reusa --color-bg (ya es el
-     extremo oscuro de la paleta, y se recalcula solo bajo .theme-ops-light
-     porque --color-bg también está sobreescrita ahí) en vez de un hex
-     nuevo: contra --color-accent da 5,17:1. */
+     4,5:1) — revisión final de 2026-12-28. Reusa --color-bg en vez de un
+     hex nuevo (contra este --color-accent oscuro da 5,17:1) — PERO una
+     custom property resuelve sus var() una sola vez, contra el valor
+     visible en el elemento donde ESTÁ DECLARADA, no en el elemento que la
+     consume; por eso también hace falta redeclararla con el --color-bg de
+     .theme-ops-light más abajo (si no, un uso futuro ahí heredaría este
+     valor oscuro ya resuelto, sin re-evaluar contra el --color-bg claro
+     de esa sección — hallazgo de la re-revisión acotada, 2026-12-28). */
   --color-accent-text-solid: var(--color-bg);
 
   /* Semánticos: bien / mal / aviso / info, re-templados a la paleta fría
@@ -105,9 +109,10 @@
   /* Layout del shell */
   --layout-sidebar-width: 252px;
   /* Colapsado (tarea 5 del plan): angosto, solo íconos — el padding
-     horizontal del `<nav>` (px-4 = 16px c/lado) más el ancho del ícono
-     colapsado (22px desde el commit 8bd029b) con algo de aire, sin llegar a
-     apretar el ícono contra el borde. */
+     horizontal del `<nav>` (px-1 = 4px c/lado desde la segunda vuelta de
+     M1, ver sidebar.tsx) más el ancho del círculo de ícono (~50px: 36px de
+     `IconSlot` + 12px de `p-1.5` + ~2px de borde) con algo de aire, sin
+     llegar a apretarlo contra el borde. */
   --layout-sidebar-width-collapsed: 72px;
   --layout-max-width: 1480px;
   --layout-gap: 18px;
@@ -191,6 +196,9 @@
   --color-accent-hover: #45591f;
   --color-accent-text: #f4f7ec;
   --color-accent-soft: #54692a1a;
+  /* Redeclarada a propósito: ver el comentario de --color-accent-text-solid
+     más arriba (no se re-evalúa sola contra este --color-bg claro). */
+  --color-accent-text-solid: var(--color-bg);
 
   /*
    * Semánticos: misma familia de saturación/luminosidad que el acento (ni
