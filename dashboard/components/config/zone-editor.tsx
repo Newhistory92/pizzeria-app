@@ -208,9 +208,9 @@ export function ZoneEditor({ token, zone, apiKey, onClose }: ZoneEditorProps) {
     const etaOrderInvalid = !etaFormatInvalid && (etaMin as number) > (etaMax as number);
     setEtaError(
       etaFormatInvalid
-        ? 'El ETA tiene que ser un entero de minutos (0 o más).'
+        ? 'El tiempo estimado tiene que ser un entero de minutos (0 o más).'
         : etaOrderInvalid
-          ? 'El ETA mínimo no puede ser mayor que el ETA máximo.'
+          ? 'El tiempo estimado mínimo no puede ser mayor que el máximo.'
           : null,
     );
 
@@ -315,12 +315,12 @@ export function ZoneEditor({ token, zone, apiKey, onClose }: ZoneEditorProps) {
             <div className="flex gap-3">
               <label className="flex flex-1 flex-col gap-1">
                 <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
-                  ETA mínimo (min)
+                  Tiempo estimado mínimo (min)
                 </span>
                 <input
                   type="text"
                   inputMode="numeric"
-                  aria-label="ETA mínimo"
+                  aria-label="Tiempo estimado mínimo"
                   value={form.etaMinText}
                   disabled={isBusy}
                   onChange={(event) => setForm((prev) => ({ ...prev, etaMinText: event.target.value }))}
@@ -329,12 +329,12 @@ export function ZoneEditor({ token, zone, apiKey, onClose }: ZoneEditorProps) {
               </label>
               <label className="flex flex-1 flex-col gap-1">
                 <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
-                  ETA máximo (min)
+                  Tiempo estimado máximo (min)
                 </span>
                 <input
                   type="text"
                   inputMode="numeric"
-                  aria-label="ETA máximo"
+                  aria-label="Tiempo estimado máximo"
                   value={form.etaMaxText}
                   disabled={isBusy}
                   onChange={(event) => setForm((prev) => ({ ...prev, etaMaxText: event.target.value }))}

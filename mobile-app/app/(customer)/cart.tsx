@@ -355,7 +355,7 @@ function CartItemRow({
   return (
     <View style={styles.itemRow} testID={`cart-item-${index}`}>
       <View style={styles.itemInfo}>
-        <AppText variant="body" testID={`cart-item-${index}-description`}>
+        <AppText variant="body" style={styles.itemDescription} testID={`cart-item-${index}-description`}>
           {description}
         </AppText>
         <Price cents={lineTotalCents} testID={`cart-item-${index}-price`} />
@@ -392,7 +392,7 @@ function CartComboRow({
   return (
     <View style={styles.itemRow} testID={`cart-combo-${combo.id}`}>
       <View style={styles.itemInfo}>
-        <AppText variant="body" testID={`cart-combo-${combo.id}-description`}>
+        <AppText variant="body" style={styles.itemDescription} testID={`cart-combo-${combo.id}-description`}>
           {count}x {combo.name}
         </AppText>
         <Price cents={combo.priceCents * count} testID={`cart-combo-${combo.id}-price`} />
@@ -572,6 +572,11 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     alignItems: 'baseline',
     gap: spacing.sm,
+  },
+  // Sin esto, un nombre largo empuja el precio fuera de la pantalla en vez de
+  // cortarse en dos líneas.
+  itemDescription: {
+    flex: 1,
   },
   quantityRow: {
     flexDirection: 'row',
