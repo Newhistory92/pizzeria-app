@@ -36,6 +36,10 @@ import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
  * arriba — mismo espíritu de "separar en vez de combinar en un solo
  * mensaje". Va primera, arriba de todo, y sólo se muestra si
  * `useActiveOrder` encontró un pedido en curso.
+ *
+ * Task 10 de la misma rebanada: el botón a "Mis pedidos" (el historial
+ * completo, Task 10) va siempre visible, a diferencia de la franja de
+ * arriba — no depende de que haya un pedido en curso.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -57,6 +61,7 @@ export default function HomeScreen() {
 
   const goToMenu = () => router.push('/(customer)/catalog');
   const goToZone = () => router.push('/(customer)/zone');
+  const goToMyOrders = () => router.push('/(customer)/orders');
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -87,6 +92,12 @@ export default function HomeScreen() {
         <ZoneSection zone={selectedZone} hasFreeDeliveryPromo={hasFreeDeliveryPromo} onPressZone={goToZone} />
 
         <AppButton label="Ver el menú" variant="primary" testID="home-menu-button" onPress={goToMenu} />
+        <AppButton
+          label="Mis pedidos"
+          variant="secondary"
+          testID="home-my-orders-link"
+          onPress={goToMyOrders}
+        />
       </ScrollView>
       <View style={styles.footer}>
         <CartBar />
