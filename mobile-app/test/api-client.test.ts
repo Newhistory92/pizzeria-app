@@ -213,6 +213,40 @@ describe('api client', () => {
     jest.useRealTimers();
   });
 
+  it('aborta cuando el cuerpo de la respuesta se cuelga a mitad de camino (Minor 2 de la re-revisión)', async () => {
+    // A diferencia del test de arriba (conexión que nunca llega a responder),
+    // acá `fetch` resuelve enseguida con una respuesta 200 — los headers
+    // llegaron — pero `response.text()` nunca resuelve por su cuenta, sólo
+    // cuando se aborta la misma señal que `apiFetch` le pasó a `fetch`. Antes
+    // de este fix, `apiFetch` cancelaba el timeout apenas `fetch()` resolvía,
+    // así que este cuerpo colgado nunca caía en ningún timeout.
+    jest.useFakeTimers();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: RequestInfo | URL, init?: RequestInit) => {
+        const response = {
+          ok: true,
+          status: 200,
+          text: () =>
+            new Promise((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => {
+                reject(new DOMException('Aborted', 'AbortError'));
+              });
+            }),
+        } as unknown as Response;
+        return Promise.resolve(response);
+      },
+    );
+
+    const pending = apiFetch('/zones').catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 1_000);
+    const error = await pending;
+
+    expect(error).toBeInstanceOf(NetworkError);
+
+    fetchSpy.mockRestore();
+    jest.useRealTimers();
+  });
+
   it('no manda Authorization cuando no hay sesión', async () => {
     server.use(
       http.get(url('/catalog'), ({ request }) => {

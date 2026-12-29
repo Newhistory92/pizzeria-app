@@ -1,6 +1,7 @@
 import 'dotenv/config';
+import { getMetadataArgsStorage } from 'typeorm';
 import { dataSource } from '../src/database/data-source';
-import { OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
+import { Order, OrderStatus, PaymentMethod } from '../src/modules/orders/entities/order.entity';
 
 /**
  * Cuadrado propio de este archivo (ver el mismo comentario, y la misma
@@ -95,5 +96,34 @@ describe('Código de entrega del pedido (e2e)', () => {
        where table_name = 'orders' and column_name = 'delivery_code'`,
     );
     expect(col.is_nullable).toBe('NO');
+  });
+
+  it('el default en la base coincide con el de la metadata de la entidad', async () => {
+    const [col] = await dataSource.query(
+      `select column_default from information_schema.columns
+       where table_name = 'orders' and column_name = 'delivery_code'`,
+    );
+    expect(col.column_default).toBe('gen_delivery_code()');
+  });
+});
+
+/**
+ * Re-revisión del fix wave, Minor 1: la entidad declaraba la columna
+ * `delivery_code` sin `default`, así que `PostgresDriver.defaultEqual` la
+ * veía en drift contra el `DEFAULT gen_delivery_code()` real de la base
+ * (migración `OrdersDeliveryCode1797400000000`) y un futuro
+ * `migration:generate` iba a proponer un `DROP DEFAULT` que rompería todo
+ * alta de pedido. No necesita levantar la base: es pura metadata de TypeORM.
+ */
+describe('Metadata de la entidad Order para delivery_code', () => {
+  it('declara el mismo default que la migración (gen_delivery_code())', () => {
+    const columnArgs = getMetadataArgsStorage().columns.find(
+      (c) => c.target === Order && c.propertyName === 'deliveryCode',
+    );
+
+    expect(columnArgs).toBeDefined();
+    const defaultValue = columnArgs!.options.default;
+    expect(typeof defaultValue).toBe('function');
+    expect((defaultValue as () => string)()).toBe('gen_delivery_code()');
   });
 });

@@ -164,7 +164,12 @@ export class Order {
   // migración) — nunca por código de aplicación. Declarada acá sólo para que
   // un futuro `migration:generate` no la vea como drift a borrar, mismo
   // motivo que `quoteJti` arriba.
-  @Column({ name: 'delivery_code', type: 'varchar', length: 4 })
+  @Column({
+    name: 'delivery_code',
+    type: 'varchar',
+    length: 4,
+    default: () => 'gen_delivery_code()',
+  })
   deliveryCode: string;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })

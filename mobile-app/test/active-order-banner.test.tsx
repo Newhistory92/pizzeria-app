@@ -231,6 +231,75 @@ describe('HomeScreen — franja del pedido en curso', () => {
 
     expect(api.myOrders).toHaveBeenCalled();
   });
+
+  it('una falla de red transitoria en un refetch no borra la franja del pedido ya mostrado (Minor 3 de la re-revisión)', async () => {
+    render(<HomeScreen />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('home-active-order')).toHaveTextContent('#24839', { exact: false }),
+    );
+
+    // Una falla de red (no un 401, no "no encontrado") en el refetch
+    // disparado al volver el foco — simula justo el caso típico: la app
+    // vuelve al frente y la conexión todavía se está restableciendo.
+    server.use(http.get(url('/orders/mine'), () => HttpResponse.error()));
+
+    await act(async () => {
+      volverAlFoco();
+    });
+
+    // La franja sigue mostrando el último pedido bueno conocido, no
+    // desaparece por un blip transitorio.
+    expect(screen.getByTestId('home-active-order')).toHaveTextContent('#24839', { exact: false });
+  });
+
+  it('una recarga más nueva gana aunque la más vieja resuelva después (Minor 6 de la re-revisión)', async () => {
+    render(<HomeScreen />);
+
+    await waitFor(() =>
+      expect(screen.getByTestId('home-active-order')).toHaveTextContent('#24839', { exact: false }),
+    );
+
+    const resolvers: Array<(orders: OrderDto[]) => void> = [];
+    server.use(
+      http.get(
+        url('/orders/mine'),
+        () =>
+          new Promise((resolve) => {
+            resolvers.push((orders) => resolve(HttpResponse.json(orders)));
+          }),
+      ),
+    );
+
+    // Dos focos encimados antes de que cualquiera de los dos resuelva —
+    // mismo escenario que una recarga de `AppState` todavía en vuelo cuando
+    // llega un foco nuevo.
+    await act(async () => {
+      volverAlFoco();
+      volverAlFoco();
+    });
+
+    expect(resolvers).toHaveLength(2);
+
+    const OLD: OrderDto[] = [{ ...ORDER, id: 'ord-old-overlap', orderNumber: 999, status: 'accepted' }];
+    const NEW: OrderDto[] = [{ ...ORDER, id: 'ord-new-overlap', orderNumber: 555, status: 'on_the_way' }];
+
+    // La más nueva (segunda) resuelve primero...
+    await act(async () => {
+      resolvers[1]?.(NEW);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId('home-active-order')).toHaveTextContent('#555', { exact: false }),
+    );
+
+    // ...y la más vieja (primera) resuelve después: no debe pisar el
+    // resultado ya aplicado de la más nueva.
+    await act(async () => {
+      resolvers[0]?.(OLD);
+    });
+
+    expect(screen.getByTestId('home-active-order')).toHaveTextContent('#555', { exact: false });
+  });
 });
 
 describe('HomeScreen — franja: ventana vencida (Important 2 de la revisión final)', () => {

@@ -82,6 +82,14 @@ export class NetworkError extends Error {
  * libre antes de que llegue el siguiente intento programado, y bastante por
  * arriba de una request normal como para no abortar una respuesta lenta pero
  * sana.
+ *
+ * Minor 2 de la re-revisión del fix wave: ese mismo timeout sólo cubría
+ * hasta que llegaran los headers — en Expo SDK 58, `fetch` es `expo/fetch`,
+ * cuya promesa resuelve apenas llegan los headers, sin esperar a que el
+ * cuerpo termine. `apiFetch` (más abajo) mantiene el mismo `AbortController`
+ * activo hasta terminar de leer el cuerpo, así que un cuerpo que se cuelga a
+ * mitad de camino también cae acá, no sólo una conexión que nunca llega a
+ * responder.
  */
 export const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -107,47 +115,68 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
-  let response: Response;
+  // Minor 2 de la re-revisión del fix wave: el `clearTimeout` ya no corre en
+  // un `finally` pegado al `fetch()` inicial — ese `finally` cancelaba el
+  // timeout apenas llegaban los headers, así que un cuerpo que se cuelga a
+  // mitad de camino (conexión abierta, headers recibidos, cuerpo que nunca
+  // termina — lo que hace `expo/fetch` en el SDK 58, cuya promesa resuelve
+  // con los headers sin esperar el cuerpo) quedaba completamente afuera del
+  // timeout. Ahora el mismo `AbortController` sigue activo hasta terminar de
+  // leer el cuerpo (ver el `try`/`finally` que envuelve toda la función):
+  // si el timeout dispara mientras `response.text()` todavía espera, el
+  // `abort()` también corta esa lectura.
   try {
-    response = await fetch(`${API_BASE_URL}${path}`, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        Accept: 'application/json',
-        ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        ...init?.headers,
-      },
-    });
-  } catch (cause) {
-    // Una señal abortada por el timeout de arriba cae acá igual que
-    // cualquier otra falla de red: para quien llama no hay diferencia entre
-    // "no se pudo conectar" y "tardó demasiado" — las dos veces lo único que
-    // se puede hacer es ofrecer reintentar.
-    throw new NetworkError(undefined, { cause });
+    let response: Response;
+    try {
+      response = await fetch(`${API_BASE_URL}${path}`, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          Accept: 'application/json',
+          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
+          ...init?.headers,
+        },
+      });
+    } catch (cause) {
+      // Una señal abortada por el timeout de arriba cae acá igual que
+      // cualquier otra falla de red: para quien llama no hay diferencia entre
+      // "no se pudo conectar" y "tardó demasiado" — las dos veces lo único
+      // que se puede hacer es ofrecer reintentar.
+      throw new NetworkError(undefined, { cause });
+    }
+
+    if (!response.ok) {
+      const message = await extractErrorMessage(response);
+      if (response.status === 401) {
+        onUnauthorized?.();
+      }
+      throw new ApiError(response.status, message);
+    }
+
+    if (response.status === 204) {
+      return undefined as T;
+    }
+
+    // Mismo caso que el 204 de arriba pero con otro status: `rateOrder`
+    // (Task 8) le pega a `POST .../rating`, que responde 201 sin cuerpo.
+    // `response.json()` directo tira ("Unexpected end of JSON input") con un
+    // body vacío — sin este chequeo, un 201 exitoso se vería como un error de
+    // parseo en vez del éxito que fue.
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      // El `abort()` del timeout llegó mientras se leía el cuerpo (ver el
+      // comentario de arriba) — incluso con los headers ya recibidos, esto
+      // es la misma falla de red que cualquier otra: nada que mostrar del
+      // backend, sólo ofrecer reintentar.
+      throw new NetworkError(undefined, { cause });
+    }
+    if (text.length === 0) {
+      return undefined as T;
+    }
+    return JSON.parse(text) as T;
   } finally {
     clearTimeout(timeoutId);
   }
-
-  if (!response.ok) {
-    const message = await extractErrorMessage(response);
-    if (response.status === 401) {
-      onUnauthorized?.();
-    }
-    throw new ApiError(response.status, message);
-  }
-
-  if (response.status === 204) {
-    return undefined as T;
-  }
-
-  // Mismo caso que el 204 de arriba pero con otro status: `rateOrder`
-  // (Task 8) le pega a `POST .../rating`, que responde 201 sin cuerpo.
-  // `response.json()` directo tira ("Unexpected end of JSON input") con un
-  // body vacío — sin este chequeo, un 201 exitoso se vería como un error de
-  // parseo en vez del éxito que fue.
-  const text = await response.text();
-  if (text.length === 0) {
-    return undefined as T;
-  }
-  return JSON.parse(text) as T;
 }

@@ -193,4 +193,101 @@ describe('MyOrdersScreen', () => {
     fireEvent.press(await screen.findByTestId('home-my-orders-link'));
     expect(mockPush).toHaveBeenCalledWith('/(customer)/orders');
   });
+
+  it('no muestra el estado vacío mientras la sesión todavía no está resuelta (Minor 5 de la re-revisión)', async () => {
+    // Sin hidratar todavía (ni siquiera "sin sesión" confirmado) — antes el
+    // hook resolvía igual a "cargado y vacío" en este instante, así que la
+    // pantalla alcanzaba a mostrar "Todavía no hiciste ningún pedido." antes
+    // de que `useRedirectOnSignOut` (que recién actúa con `isHydrated`)
+    // pudiera mandar al login.
+    mockUseSession.mockReturnValue({
+      user: null,
+      isHydrated: false,
+      signIn: jest.fn(),
+      signOut: jest.fn(),
+    });
+    jest.spyOn(api, 'myOrders');
+
+    await render(<MyOrdersScreen />);
+
+    expect(screen.queryByTestId('my-orders-empty')).toBeNull();
+    expect(screen.queryByText(/todavía no hiciste ningún pedido/i)).toBeNull();
+    expect(api.myOrders).not.toHaveBeenCalled();
+  });
+
+  it('un refetch de fondo que falla mantiene la lista ya cargada, sin tapar con un error ni con el spinner (Minor 4 de la re-revisión)', async () => {
+    await render(<MyOrdersScreen />);
+    await waitFor(() => expect(screen.getByTestId('my-orders-item-ord-1')).toBeOnTheScreen());
+
+    // El refetch disparado al volver el foco falla — pero la lista ya tenía
+    // datos buenos un momento antes.
+    let resolveRequest: (() => void) | null = null;
+    server.use(
+      http.get(
+        url('/orders/mine'),
+        () =>
+          new Promise((resolve) => {
+            resolveRequest = () => resolve(HttpResponse.error());
+          }),
+      ),
+    );
+
+    await act(async () => {
+      volverAlFoco();
+    });
+
+    // Mientras el refetch de fondo sigue en vuelo: ni spinner ni error
+    // reemplazan la lista ya buena.
+    expect(screen.queryByText(/cargando tus pedidos/i)).toBeNull();
+    expect(screen.getByTestId('my-orders-item-ord-1')).toBeOnTheScreen();
+
+    await act(async () => {
+      resolveRequest?.();
+      // Dejar que el `catch` del hook termine de correr.
+      await Promise.resolve();
+    });
+
+    // Tras la falla: la lista sigue ahí, sin spinner y sin tapar con un error.
+    expect(screen.getByTestId('my-orders-item-ord-1')).toBeOnTheScreen();
+    expect(screen.queryByText(/no pudimos cargar tus pedidos/i)).toBeNull();
+    expect(screen.queryByText(/cargando tus pedidos/i)).toBeNull();
+  });
+
+  it('una recarga más nueva gana aunque la más vieja resuelva después (Minor 6 de la re-revisión)', async () => {
+    await render(<MyOrdersScreen />);
+    await waitFor(() => expect(screen.getByTestId('my-orders-item-ord-1')).toBeOnTheScreen());
+
+    const resolvers: Array<(orders: OrderDto[]) => void> = [];
+    server.use(
+      http.get(
+        url('/orders/mine'),
+        () =>
+          new Promise((resolve) => {
+            resolvers.push((orders) => resolve(HttpResponse.json(orders)));
+          }),
+      ),
+    );
+
+    await act(async () => {
+      volverAlFoco();
+      volverAlFoco();
+    });
+
+    expect(resolvers).toHaveLength(2);
+
+    const OLD: OrderDto[] = [{ ...ORDER, id: 'ord-old-overlap', orderNumber: 999 }];
+    const NEW: OrderDto[] = [{ ...ORDER, id: 'ord-new-overlap', orderNumber: 555 }];
+
+    await act(async () => {
+      resolvers[1]?.(NEW);
+    });
+    await waitFor(() => expect(screen.getByTestId('my-orders-item-ord-new-overlap')).toBeOnTheScreen());
+
+    await act(async () => {
+      resolvers[0]?.(OLD);
+    });
+
+    expect(screen.getByTestId('my-orders-item-ord-new-overlap')).toBeOnTheScreen();
+    expect(screen.queryByTestId('my-orders-item-ord-old-overlap')).toBeNull();
+  });
 });

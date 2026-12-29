@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 
+import { NetworkError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import { isLiveOrder } from '@/lib/orders/timeline';
 import { isPaymentRejected } from '@/hooks/use-order';
@@ -59,12 +60,28 @@ function pickActiveOrder(orders: OrderDto[]): OrderDto | null {
  * se dispara también al volver el foco a esta pantalla (`useFocusEffect`,
  * re-exportado por `expo-router`) y al volver la app al frente (`AppState`,
  * mismo patrón que ya usa `hooks/use-order.ts`).
+ *
+ * Minors 3 y 6 de la re-revisión del fix wave (ver los comentarios puntuales
+ * dentro de `load`): ese mismo refetch de foco/`AppState` podía borrar una
+ * franja válida ante cualquier falla (incluida una de red transitoria, muy
+ * común justo al volver del fondo), y no descartaba una respuesta vieja que
+ * resuelve después que una más nueva cuando dos llamadas quedan encimadas.
  */
 export function useActiveOrder(): UseActiveOrderResult {
   const { user, isHydrated } = useSession();
   const [order, setOrder] = useState<OrderDto | null>(null);
   const userId = user?.id ?? null;
   const mountedRef = useRef(true);
+  // Minor 6 de la re-revisión del fix wave: `mountedRef` sólo cubre
+  // "desmontado o no" — no alcanza para descartar una respuesta vieja que
+  // resuelve DESPUÉS que una más nueva (foco y `AppState` pueden disparar
+  // `load()` dos veces encimadas, p. ej. un foco mientras la recarga de
+  // `AppState` anterior todavía está en vuelo). Mismo idioma que el efecto de
+  // verificación de pago de `hooks/use-order.ts`, pero como token creciente
+  // en vez de un booleano por efecto: acá `load()` se invoca repetidas veces
+  // desde closures de `useFocusEffect`/`AppState`, no una vez por corrida de
+  // un único efecto.
+  const latestRequestIdRef = useRef(0);
 
   useEffect(
     () => () => {
@@ -74,8 +91,13 @@ export function useActiveOrder(): UseActiveOrderResult {
   );
 
   const load = useCallback(async () => {
+    const requestId = ++latestRequestIdRef.current;
+
     if (!isHydrated || !userId) {
-      if (mountedRef.current) {
+      // También cuenta como "la corrida más nueva": cerrar sesión mientras
+      // una recarga anterior sigue en vuelo no debe dejar que esa respuesta
+      // tardía repueble la franja para una sesión que ya no es la actual.
+      if (mountedRef.current && requestId === latestRequestIdRef.current) {
         setOrder(null);
       }
       return;
@@ -83,16 +105,26 @@ export function useActiveOrder(): UseActiveOrderResult {
 
     try {
       const orders = await api.myOrders();
-      if (mountedRef.current) {
-        setOrder(pickActiveOrder(orders));
+      if (!mountedRef.current || requestId !== latestRequestIdRef.current) {
+        return;
       }
-    } catch {
-      // Sin red, 401 (ya manejado por el gancho global) o cualquier otra
-      // falla: no hay nada que anunciar, no un error que mostrar — la
-      // franja es un atajo, no la pantalla de seguimiento en sí.
-      if (mountedRef.current) {
-        setOrder(null);
+      setOrder(pickActiveOrder(orders));
+    } catch (cause) {
+      if (!mountedRef.current || requestId !== latestRequestIdRef.current) {
+        return;
       }
+      if (cause instanceof NetworkError) {
+        // Minor 3 de la re-revisión: una falla de red transitoria (muy
+        // común justo al volver la app al frente, cuando la conexión
+        // todavía se está restableciendo) no significa que el pedido haya
+        // dejado de existir — se mantiene el último que se vio en vez de
+        // borrar la franja hasta el próximo refetch que sí funcione.
+        return;
+      }
+      // Cualquier otro error (p. ej. un 401, que además dispara el signOut
+      // global desde `apiFetch` — ver `setOnUnauthorized`) sí significa que
+      // este pedido ya no es válido para la sesión actual.
+      setOrder(null);
     }
   }, [userId, isHydrated]);
 
