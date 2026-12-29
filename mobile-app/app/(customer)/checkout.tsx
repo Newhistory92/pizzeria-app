@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
@@ -10,6 +10,7 @@ import { OrderSummary } from '@/components/checkout/order-summary';
 import { cashChangeBlocksConfirm, PaymentPicker } from '@/components/checkout/payment-picker';
 import { CheckoutTotals } from '@/components/checkout/totals';
 import { AppButton } from '@/components/ui/button';
+import { PizzaLoading } from '@/components/ui/pizza-loading';
 import { AppText } from '@/components/ui/text';
 import { useLoyalty } from '@/hooks/use-loyalty';
 import { useQuote } from '@/hooks/use-quote';
@@ -132,7 +133,7 @@ export default function CheckoutScreen() {
         <View style={styles.statusBox}>
           {realFee.status === 'loading' ? (
             <>
-              <ActivityIndicator color={colors.terracota} />
+              <PizzaLoading testID="checkout-shipping-loading" />
               <AppText variant="body">Calculando tu envío…</AppText>
             </>
           ) : null}
@@ -314,7 +315,7 @@ function CheckoutContent({
 
         {isLoading && !quote ? (
           <View style={styles.statusBox}>
-            <ActivityIndicator color={colors.terracota} />
+            <PizzaLoading testID="checkout-quote-loading" />
             <AppText variant="body">Cotizando tu pedido…</AppText>
           </View>
         ) : null}

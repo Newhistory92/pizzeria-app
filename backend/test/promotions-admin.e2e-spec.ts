@@ -1,4 +1,7 @@
 import 'dotenv/config';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { Test, TestingModule } from '@nestjs/testing';
 import {
   FastifyAdapter,
@@ -6,9 +9,11 @@ import {
 } from '@nestjs/platform-fastify';
 import request from 'supertest';
 import jwt from 'jsonwebtoken';
+import sharp from 'sharp';
 import { AppModule } from '../src/app.module';
 import { dataSource } from '../src/database/data-source';
 import { loadEnv } from '../src/config/env';
+import { registerUploadPlugins } from '../src/config/uploads-fastify';
 import { UserRole } from '../src/modules/auth/entities/user.entity';
 import {
   createCatalogFixture,
@@ -41,6 +46,19 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
   let adminToken: string;
   let staffToken: string;
   let clientToken: string;
+
+  let imageFixturesDir: string;
+  let bannerImagePath: string;
+  const writtenUploadFiles: string[] = [];
+
+  /** Convierte una `imageUrl`/`imageThumbUrl` devuelta por la API en su ruta en disco. */
+  const diskPathOf = (url: string): string => {
+    const base = `${env.PUBLIC_BASE_URL.replace(/\/+$/, '')}/uploads/`;
+    const filename = url.slice(base.length);
+    const path = join(resolve(env.UPLOADS_DIR), filename);
+    writtenUploadFiles.push(path);
+    return path;
+  };
 
   const PREFIX = 'TEST-PROMO-ADMIN-';
   const randomKey = (): string => Math.random().toString(36).slice(2, 10);
@@ -109,12 +127,29 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
       new FastifyAdapter(),
     );
     await app.init();
+    // Requerido para `POST /promotions-admin/promotions/:id/image`
+    // (multipart, ver el describe "banner de imagen" más abajo) — mismo
+    // registro que hace `main.ts` en producción.
+    await registerUploadPlugins(app);
     await app.getHttpAdapter().getInstance().ready();
     server = app.getHttpServer();
 
     await dataSource.initialize();
 
     fixture = await createCatalogFixture(dataSource);
+
+    imageFixturesDir = await mkdtemp(join(tmpdir(), 'promo-image-fixtures-'));
+    bannerImagePath = join(imageFixturesDir, 'banner.jpg');
+    await sharp({
+      create: {
+        width: 1600,
+        height: 900,
+        channels: 3,
+        background: { r: 160, g: 16, b: 5 },
+      },
+    })
+      .jpeg()
+      .toFile(bannerImagePath);
 
     await seedStaffEmail('admin-promo-abm@pizzeria.com', 'admin');
     await seedStaffEmail('mostrador-promo-abm@pizzeria.com', 'staff');
@@ -136,10 +171,15 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
     await dataSource.query(`delete from loyalty_rewards where name like $1`, [
       `${PREFIX}%`,
     ]);
+    for (const path of writtenUploadFiles) {
+      await rm(path, { force: true }).catch(() => undefined);
+    }
+    writtenUploadFiles.length = 0;
   });
 
   afterAll(async () => {
     await fixture.cleanUp();
+    await rm(imageFixturesDir, { recursive: true, force: true });
     await dataSource.query(
       `delete from staff_allowed_emails where email in
        ('admin-promo-abm@pizzeria.com', 'mostrador-promo-abm@pizzeria.com')`,
@@ -256,6 +296,109 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
         .set(auth(adminToken))
         .send(promotionPayload({ startTime: '22:00', endTime: '02:00' }));
       expect(res.status).toBe(201);
+    });
+  });
+
+  describe('banner de imagen', () => {
+    const createPromotion = async (): Promise<string> => {
+      const res = await request(server)
+        .post('/promotions-admin/promotions')
+        .set(auth(adminToken))
+        .send(promotionPayload())
+        .expect(201);
+      return res.body.id;
+    };
+
+    it('sube la foto, guarda dos tamaños en WebP y los deja en la promoción', async () => {
+      const id = await createPromotion();
+
+      const res = await request(server)
+        .post(`/promotions-admin/promotions/${id}/image`)
+        .set(auth(adminToken))
+        .attach('file', bannerImagePath);
+
+      expect(res.status).toBe(201);
+      expect(res.body.imageUrl).toMatch(/\.webp$/);
+      expect(res.body.imageThumbUrl).toMatch(/\.webp$/);
+      diskPathOf(res.body.imageUrl);
+      diskPathOf(res.body.imageThumbUrl);
+
+      const getRes = await request(server)
+        .get(`/promotions-admin/promotions/${id}`)
+        .set(auth(adminToken))
+        .expect(200);
+      expect(getRes.body.imageUrl).toBe(res.body.imageUrl);
+      expect(getRes.body.imageThumbUrl).toBe(res.body.imageThumbUrl);
+    });
+
+    it('una promoción sin foto cargada trae imageUrl/imageThumbUrl en null', async () => {
+      const id = await createPromotion();
+
+      const getRes = await request(server)
+        .get(`/promotions-admin/promotions/${id}`)
+        .set(auth(adminToken))
+        .expect(200);
+      expect(getRes.body.imageUrl).toBeNull();
+      expect(getRes.body.imageThumbUrl).toBeNull();
+    });
+
+    it('rechaza un archivo que no es imagen', async () => {
+      const id = await createPromotion();
+
+      const res = await request(server)
+        .post(`/promotions-admin/promotions/${id}/image`)
+        .set(auth(adminToken))
+        .attach('file', Buffer.from('esto no es una imagen'), 'no-es-imagen.txt');
+
+      expect(res.status).toBe(400);
+    });
+
+    it('staff no puede subir la foto del banner (todo el ABM es admin-only)', async () => {
+      const id = await createPromotion();
+
+      await request(server)
+        .post(`/promotions-admin/promotions/${id}/image`)
+        .set(auth(staffToken))
+        .attach('file', bannerImagePath)
+        .expect(403);
+    });
+
+    it('404 si la promoción no existe', async () => {
+      await request(server)
+        .post(`/promotions-admin/promotions/00000000-0000-0000-0000-000000000000/image`)
+        .set(auth(adminToken))
+        .attach('file', bannerImagePath)
+        .expect(404);
+    });
+
+    it('PATCH con imageUrl/imageThumbUrl en null quita la foto', async () => {
+      const id = await createPromotion();
+      await request(server)
+        .post(`/promotions-admin/promotions/${id}/image`)
+        .set(auth(adminToken))
+        .attach('file', bannerImagePath)
+        .expect(201)
+        .then((res) => {
+          diskPathOf(res.body.imageUrl);
+          diskPathOf(res.body.imageThumbUrl);
+        });
+
+      const patchRes = await request(server)
+        .patch(`/promotions-admin/promotions/${id}`)
+        .set(auth(adminToken))
+        .send({ imageUrl: null, imageThumbUrl: null })
+        .expect(200);
+      expect(patchRes.body.imageUrl).toBeNull();
+      expect(patchRes.body.imageThumbUrl).toBeNull();
+    });
+
+    it('PATCH rechaza mandar una URL a mano en imageUrl', async () => {
+      const id = await createPromotion();
+      await request(server)
+        .patch(`/promotions-admin/promotions/${id}`)
+        .set(auth(adminToken))
+        .send({ imageUrl: 'https://evil.example.com/x.png' })
+        .expect(400);
     });
   });
 

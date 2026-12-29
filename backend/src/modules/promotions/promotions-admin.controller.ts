@@ -6,15 +6,22 @@ import {
   Get,
   NotFoundException,
   Param,
+  PayloadTooLargeException,
   Patch,
   Post,
+  Req,
   UseGuards,
 } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
+import { FastifyRequest } from 'fastify';
 import { DataSource } from 'typeorm';
 import { Roles } from '../../common/roles.decorator';
 import { RolesGuard } from '../../common/roles.guard';
 import { UserRole } from '../auth/entities/user.entity';
+import {
+  ProductImageService,
+  StoredProductImage,
+} from '../catalog/product-image.service';
 import { DiscountType } from './entities/promotion.entity';
 
 // --- Request bodies (tipado laxo: la validación real vive en los `assertX`) --
@@ -28,6 +35,15 @@ interface PromotionRequestBody {
   startTime?: unknown;
   endTime?: unknown;
   active?: unknown;
+  /**
+   * Sólo se acepta en `PATCH` (nunca en `POST`, donde la promoción todavía
+   * no tiene id para asociarle una foto) y sólo como `null`: es la vía para
+   * "quitar la foto" del banner, mismo patrón que `ProductEditor` (dashboard)
+   * usa para productos. Para *poner* una foto se usa siempre el endpoint de
+   * subida (`POST .../:id/image`), nunca este campo con una URL a mano.
+   */
+  imageUrl?: unknown;
+  imageThumbUrl?: unknown;
 }
 
 interface CouponRequestBody {
@@ -66,6 +82,8 @@ export interface AdminPromotionDto {
   startTime: string;
   endTime: string;
   active: boolean;
+  imageUrl: string | null;
+  imageThumbUrl: string | null;
 }
 
 export interface AdminCouponDto {
@@ -106,6 +124,8 @@ interface PromotionRow {
   start_time: string;
   end_time: string;
   active: boolean;
+  image_url: string | null;
+  image_thumb_url: string | null;
 }
 
 interface CouponRow {
@@ -154,7 +174,10 @@ interface LoyaltyRewardRow {
 @UseGuards(RolesGuard)
 @Roles(UserRole.ADMIN)
 export class PromotionsAdminController {
-  constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
+  constructor(
+    @InjectDataSource() private readonly dataSource: DataSource,
+    private readonly productImageService: ProductImageService,
+  ) {}
 
   // --- Promotions -------------------------------------------------------
 
@@ -275,6 +298,16 @@ export class PromotionsAdminController {
       addSet('active', this.assertBoolean(body.active, 'active'));
     }
 
+    if (body?.imageUrl !== undefined) {
+      addSet('image_url', this.assertNullForPhotoRemoval(body.imageUrl, 'imageUrl'));
+    }
+    if (body?.imageThumbUrl !== undefined) {
+      addSet(
+        'image_thumb_url',
+        this.assertNullForPhotoRemoval(body.imageThumbUrl, 'imageThumbUrl'),
+      );
+    }
+
     if (sets.length === 0) {
       throw new BadRequestException(
         'El body debe incluir al menos un campo reconocido',
@@ -287,6 +320,60 @@ export class PromotionsAdminController {
       values,
     );
     return this.findPromotionOrFail(id);
+  }
+
+  /**
+   * `POST /promotions-admin/promotions/:id/image` (multipart, campo
+   * `file`). Banner de la promoción en la vitrina de la app móvil (Task 9
+   * del plan de marketing). Mismo flujo que `CatalogAdminController.
+   * uploadProductImage` — dos WebP (detalle/tarjeta) vía `ProductImageService.
+   * store`, con la misma validación de tipo real de archivo y el mismo tope
+   * de 8 MB resuelto en la capa de multipart — pero persistiendo acá con
+   * SQL crudo (`update promotions ...`) en vez de un service de catálogo,
+   * consistente con el resto de este controller.
+   */
+  @Post('promotions/:id/image')
+  async uploadPromotionImage(
+    @Param('id') id: string,
+    @Req() request: FastifyRequest,
+  ): Promise<StoredProductImage> {
+    await this.findPromotionOrFail(id);
+
+    const part = await request.file();
+    if (!part) {
+      throw new BadRequestException(
+        'Falta el archivo de la imagen (campo "file")',
+      );
+    }
+
+    let buffer: Buffer;
+    try {
+      buffer = await part.toBuffer();
+    } catch (err) {
+      if ((err as { code?: string })?.code === 'FST_REQ_FILE_TOO_LARGE') {
+        throw new PayloadTooLargeException(
+          'El archivo supera el límite de 8 MB',
+        );
+      }
+      throw err;
+    }
+    if (part.file.truncated) {
+      throw new PayloadTooLargeException(
+        'El archivo supera el límite de 8 MB',
+      );
+    }
+
+    const stored = await this.productImageService.store(
+      buffer,
+      part.mimetype,
+    );
+
+    await this.dataSource.query(
+      `update promotions set image_url = $1, image_thumb_url = $2 where id = $3`,
+      [stored.imageUrl, stored.imageThumbUrl, id],
+    );
+
+    return stored;
   }
 
   // --- Coupons ------------------------------------------------------------
@@ -709,6 +796,8 @@ export class PromotionsAdminController {
       startTime: row.start_time,
       endTime: row.end_time,
       active: row.active,
+      imageUrl: row.image_url,
+      imageThumbUrl: row.image_thumb_url,
     };
   }
 
@@ -753,6 +842,23 @@ export class PromotionsAdminController {
       throw new BadRequestException(`${field} es requerido`);
     }
     return raw;
+  }
+
+  /**
+   * `imageUrl`/`imageThumbUrl` sólo se aceptan en `PATCH` como `null` —
+   * "quitar la foto". Poner una foto nueva siempre pasa por `POST
+   * .../:id/image` (que ya la procesa con `ProductImageService` y valida que
+   * el archivo sea una imagen real); aceptar acá una URL arbitraria tipeada
+   * a mano abriría la puerta a servir cualquier URL externa como si fuera
+   * un banner propio, sin ninguna de esas garantías.
+   */
+  private assertNullForPhotoRemoval(raw: unknown, field: string): null {
+    if (raw !== null) {
+      throw new BadRequestException(
+        `${field} sólo puede mandarse como null (para quitar la foto) — para poner una, usar POST .../:id/image`,
+      );
+    }
+    return null;
   }
 
   private assertBoolean(raw: unknown, field: string): boolean {

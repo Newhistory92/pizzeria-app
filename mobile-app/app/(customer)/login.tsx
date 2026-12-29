@@ -5,6 +5,7 @@ import { router, useLocalSearchParams } from 'expo-router';
 import * as Google from 'expo-auth-session/providers/google';
 
 import { AppButton } from '@/components/ui/button';
+import { BrandLogo } from '@/components/ui/brand-logo';
 import { AppText } from '@/components/ui/text';
 import { api } from '@/lib/api/endpoints';
 import { colors, disabledTextOnCrema, spacing } from '@/lib/theme/tokens';
@@ -104,6 +105,8 @@ export default function LoginScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content}>
+        <BrandLogo size="small" testID="login-brand-logo" />
+
         <AppText variant="display" style={styles.title}>
           Iniciá sesión
         </AppText>

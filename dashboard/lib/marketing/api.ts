@@ -70,6 +70,17 @@ export function updatePromotion(
   return sendJson<AdminPromotionDto>('PATCH', `/promotions-admin/promotions/${id}`, token, input);
 }
 
+/** `POST /promotions-admin/promotions/:id/image` (multipart) — mismo wrapper que `uploadProductImage`. */
+export async function uploadPromotionImage(token: string, id: string, file: File): Promise<void> {
+  const formData = new FormData();
+  formData.append('file', file);
+  await apiFetch<unknown>(`/promotions-admin/promotions/${id}/image`, {
+    method: 'POST',
+    token,
+    body: formData,
+  });
+}
+
 // --- Cupones ---------------------------------------------------------------
 
 export function fetchCoupons(token: string): Promise<AdminCouponDto[]> {

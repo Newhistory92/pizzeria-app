@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { AuthModule } from '../auth/auth.module';
+import { CatalogModule } from '../catalog/catalog.module';
 import { FinanceModule } from '../finance/finance.module';
 import { DiscountEvaluatorService } from './discount-evaluator.service';
 import { LoyaltyService } from './loyalty.service';
@@ -32,10 +33,10 @@ import { QuoteTokenService } from './quote-token.service';
  * depende), que `PromotionsController` (`GET /loyalty/me`),
  * `ActivePromotionsController` (`GET /promotions/active`) y
  * `PromotionsAdminController` (Task 8, ABM admin-only) consumen — mismo
- * patrón que `CatalogModule`/`OrdersModule`. `PromotionsAdminController` no
- * necesita ningún provider nuevo: como los combos de `CatalogAdminController`,
+ * patrón que `CatalogModule`/`OrdersModule`. Para su ABM, `PromotionsAdminController`
  * hace SQL crudo propio vía `@InjectDataSource()`, sin capa de servicio
- * intermedia.
+ * intermedia; el único provider que sí necesita es `ProductImageService`
+ * (ver `CatalogModule` abajo), para el banner de una promoción.
  *
  * `FinanceModule` (Task 4 del plan de dashboard de marketing) da
  * `FinanceService.resolveBusinessDayWindowUtc`, que
@@ -46,9 +47,16 @@ import { QuoteTokenService } from './quote-token.service';
  * de vuelta. Sin controller propio todavía (Task 5 del plan registra el
  * endpoint); por eso `MarketingSummaryService` no se exporta — nada fuera de
  * este módulo lo necesita aún.
+ *
+ * `CatalogModule` da `ProductImageService` (Task 9 del plan de marketing,
+ * banners de promoción en la vitrina de la app móvil): `PromotionsAdminController.
+ * uploadPromotionImage` lo reutiliza tal cual para procesar la foto del
+ * banner, mismo par de WebP detalle/tarjeta que ya usa la foto de un
+ * producto, sin duplicar esa lógica. Import de un solo sentido también —
+ * `CatalogModule` no referencia nada de este módulo.
  */
 @Module({
-  imports: [AuthModule, FinanceModule],
+  imports: [AuthModule, CatalogModule, FinanceModule],
   controllers: [
     PromotionsController,
     ActivePromotionsController,

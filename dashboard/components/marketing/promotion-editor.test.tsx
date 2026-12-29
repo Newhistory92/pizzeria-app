@@ -25,6 +25,8 @@ function promo(overrides: Partial<AdminPromotionDto> = {}): AdminPromotionDto {
     startTime: '18:00',
     endTime: '23:00',
     active: true,
+    imageUrl: null,
+    imageThumbUrl: null,
     ...overrides,
   };
 }

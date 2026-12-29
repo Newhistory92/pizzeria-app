@@ -53,6 +53,12 @@ afterEach(() => {
 });
 
 describe('LoginScreen', () => {
+  test('muestra el logo de marca arriba de todo', async () => {
+    await render(<LoginScreen />);
+
+    expect(screen.getByTestId('login-brand-logo-image')).toBeOnTheScreen();
+  });
+
   test('explica por qué se pide el login recién ahora', async () => {
     await render(<LoginScreen />);
 

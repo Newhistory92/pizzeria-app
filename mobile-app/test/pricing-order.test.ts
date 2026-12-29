@@ -59,6 +59,8 @@ function buildPromotion(overrides: Partial<ActivePromotionDto> & { id: string; n
     discountAmountCents: null,
     maxDiscountAmountCents: null,
     discountType: 'fixed',
+    imageUrl: null,
+    imageThumbUrl: null,
     ...overrides,
   };
 }

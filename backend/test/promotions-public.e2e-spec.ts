@@ -196,6 +196,8 @@ describe('Listado público de promociones vigentes (e2e)', () => {
         'discountPercent',
         'discountAmountCents',
         'maxDiscountAmountCents',
+        'imageUrl',
+        'imageThumbUrl',
       ].sort(),
     );
   });

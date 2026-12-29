@@ -119,6 +119,23 @@ afterEach(() => {
 });
 
 describe('OrderScreen — pedido recibido', () => {
+  test('muestra la animación de carga mientras llega el pedido', async () => {
+    let resolveOrder!: (order: OrderDto) => void;
+    (api.order as jest.Mock).mockReturnValue(
+      new Promise<OrderDto>((resolve) => {
+        resolveOrder = resolve;
+      }),
+    );
+
+    await render(<OrderScreen />);
+
+    expect(screen.getByTestId('order-loading')).toBeOnTheScreen();
+
+    resolveOrder({ ...BASE_ORDER });
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-loading')).toBeNull();
+  });
+
   test('muestra número, estado y total', async () => {
     (api.order as jest.Mock).mockResolvedValue({ ...BASE_ORDER });
 
@@ -396,6 +413,18 @@ describe('OrderScreen — seguimiento', () => {
     expect(screen.getByTestId('order-running-late')).toBeOnTheScreen();
     expect(screen.queryByTestId('order-eta')).toBeNull();
     expect(screen.queryByText(/llega entre/i)).toBeNull();
+  });
+
+  test('muestra la animación del repartidor sólo mientras el pedido está en camino', async () => {
+    await pantallaLista({ status: 'on_the_way' });
+
+    expect(screen.getByTestId('order-on-the-way-animation')).toBeOnTheScreen();
+  });
+
+  test('no muestra la animación del repartidor en otros estados', async () => {
+    await pantallaLista({ status: 'accepted' });
+
+    expect(screen.queryByTestId('order-on-the-way-animation')).toBeNull();
   });
 
   test('muestra el código de entrega una vez confirmado el pedido', async () => {

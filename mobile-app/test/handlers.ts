@@ -165,6 +165,14 @@ export const handlers: HttpHandler[] = [
     return HttpResponse.json(fakeResolvedZone);
   }),
 
+  // Default genérico, mismo motivo que `/zones`/`/zones/resolve` arriba:
+  // `PromoBannerCarousel` (pantalla de elegir zona) usa `usePromotions()`,
+  // que ahora golpea esta ruta desde esa pantalla además del inicio.
+  http.get(url('/promotions/active'), ({ request }) => {
+    recordRequest(request);
+    return HttpResponse.json([]);
+  }),
+
   http.get(url('/catalog'), ({ request }) => {
     recordRequest(request);
     return HttpResponse.json(fakeCatalog);

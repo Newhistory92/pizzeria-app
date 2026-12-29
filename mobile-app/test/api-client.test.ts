@@ -70,6 +70,8 @@ describe('api client', () => {
         discountPercent: 50,
         discountAmountCents: null,
         maxDiscountAmountCents: null,
+        imageUrl: null,
+        imageThumbUrl: null,
       },
     ];
     server.use(http.get(url('/promotions/active'), () => HttpResponse.json(body)));

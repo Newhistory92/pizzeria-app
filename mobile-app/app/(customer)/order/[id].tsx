@@ -1,12 +1,14 @@
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import LottieView from 'lottie-react-native';
 
 import { DeliveryCode } from '@/components/order/delivery-code';
 import { RatingForm } from '@/components/order/rating-form';
 import { StaleNotice } from '@/components/order/stale-notice';
 import { StatusTimeline } from '@/components/order/status-timeline';
 import { AppButton } from '@/components/ui/button';
+import { PizzaLoading } from '@/components/ui/pizza-loading';
 import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { isPaymentRejected, useOrder } from '@/hooks/use-order';
@@ -60,7 +62,7 @@ export default function OrderScreen() {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.statusBox}>
-          <ActivityIndicator color={colors.terracota} />
+          <PizzaLoading testID="order-loading" />
           <AppText variant="body">Cargando tu pedido…</AppText>
         </View>
       </SafeAreaView>
@@ -177,6 +179,16 @@ export default function OrderScreen() {
           </AppText>
         ) : null}
 
+        {order.status === 'on_the_way' ? (
+          <LottieView
+            testID="order-on-the-way-animation"
+            source={require('@/assets/animations/scooter.json')}
+            autoPlay
+            loop
+            style={styles.deliveryAnimation}
+          />
+        ) : null}
+
         {showSteps ? <StatusTimeline steps={trackingSteps(order)} /> : null}
 
         {showDeliveryCode ? <DeliveryCode code={order.deliveryCode} /> : null}
@@ -235,6 +247,11 @@ const styles = StyleSheet.create({
   },
   totalPrice: {
     fontSize: 20,
+  },
+  deliveryAnimation: {
+    width: 220,
+    height: 220,
+    alignSelf: 'center',
   },
   statusLine: {
     flexDirection: 'row',

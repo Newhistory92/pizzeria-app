@@ -25,6 +25,9 @@ export interface AdminPromotionDto {
   startTime: string;
   endTime: string;
   active: boolean;
+  /** Foto del banner en la vitrina de la app móvil. `null` sin foto. */
+  imageUrl: string | null;
+  imageThumbUrl: string | null;
 }
 
 /** Fila de `GET /promotions-admin/coupons` y `GET /promotions-admin/coupons/:id`. */
@@ -94,7 +97,15 @@ export interface CreatePromotionInput {
   active: boolean;
 }
 
-export type UpdatePromotionInput = Partial<CreatePromotionInput>;
+export type UpdatePromotionInput = Partial<CreatePromotionInput> & {
+  /**
+   * Sólo se manda en `null` — "quitar la foto" (ver `promotion-editor.tsx`).
+   * Poner una foto nueva siempre pasa por `uploadPromotionImage`, nunca por
+   * acá; el backend rechaza cualquier otro valor con 400.
+   */
+  imageUrl?: null;
+  imageThumbUrl?: null;
+};
 
 export interface CreateCouponInput {
   code: string;

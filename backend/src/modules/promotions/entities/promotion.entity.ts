@@ -53,4 +53,12 @@ export class Promotion {
 
   @Column({ type: 'boolean', default: true })
   active: boolean;
+
+  /** Foto del banner (detalle), subida desde el admin. `null` sin foto. */
+  @Column({ name: 'image_url', type: 'varchar', nullable: true })
+  imageUrl: string | null;
+
+  /** Foto del banner (tarjeta/miniatura), subida desde el admin. */
+  @Column({ name: 'image_thumb_url', type: 'varchar', nullable: true })
+  imageThumbUrl: string | null;
 }

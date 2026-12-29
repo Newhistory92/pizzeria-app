@@ -329,7 +329,7 @@ describe('CustomizeScreen', () => {
 
     mockProduct(PIZZA.id, PIZZA);
     const withoutPhoto = await render(<CustomizeScreen />);
-    expect(await withoutPhoto.findByTestId('customize-photo-placeholder')).toHaveTextContent('Pizzería');
+    expect(await withoutPhoto.findByTestId('customize-photo-placeholder')).toHaveTextContent('La Galería');
     expect(withoutPhoto.getByTestId('customize-photo').props.style).toEqual(frame);
   });
 

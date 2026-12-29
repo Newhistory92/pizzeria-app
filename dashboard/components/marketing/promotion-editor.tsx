@@ -1,7 +1,14 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { usePromotionMutations } from '../../lib/marketing/use-marketing';
+import type { ChangeEvent } from 'react';
+import { useEffect, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import {
+  createPromotion,
+  updatePromotion,
+  uploadPromotionImage,
+} from '../../lib/marketing/api';
+import { MARKETING_SUMMARY_KEY, PROMOTIONS_KEY } from '../../lib/marketing/use-marketing';
 import type {
   AdminPromotionDto,
   CreatePromotionInput,
@@ -9,21 +16,28 @@ import type {
   UpdatePromotionInput,
 } from '../../lib/marketing/types';
 import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
-import { SURFACE_RAISED } from '../../lib/ui/surface';
+import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
 import { BUTTON_BASE, BUTTON_PRIMARY, TEXT_INPUT } from '../stock/movement-form';
+
+/**
+ * Mensaje de un fallo de imagen tras un guardado de datos exitoso — mismo
+ * patrón y mismo texto en espíritu que `PHOTO_UPLOAD_ERROR_MESSAGE` de
+ * `ProductEditor`.
+ */
+const PHOTO_UPLOAD_ERROR_MESSAGE =
+  'Se guardaron los datos de la promoción, pero no se pudo subir la foto del banner. Podés reintentar editándola.';
 
 export interface PromotionEditorProps {
   token: string;
   /** `null` = alta. */
   promotion: AdminPromotionDto | null;
   /**
-   * Nunca se llama con un argumento desde este componente — no hay acá
-   * ningún guardado en dos pasos (a diferencia de `ProductEditor`/
-   * `IngredientEditor`). La firma se mantiene igual a la de esos editores
-   * para que un futuro host pueda tratar a todos los editores de modal de
-   * forma uniforme.
+   * `photoUploadError` viene seteado SOLO cuando el guardado de datos salió
+   * bien pero la subida de la foto del banner después falló (mismo contrato
+   * que `ProductEditor.onClose`) — nunca ante un cierre normal ni ante un
+   * fallo del propio guardado (ese mantiene el modal abierto).
    */
-  onClose(partialFailureMessage?: string): void;
+  onClose(photoUploadError?: string): void;
 }
 
 const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
@@ -161,7 +175,7 @@ function parseDaysOfWeek(text: string): { days: number[] | null; error: string |
  * quedó ningún error, el guardado fue exitoso.
  */
 export function PromotionEditor({ token, promotion, onClose }: PromotionEditorProps) {
-  const mutations = usePromotionMutations(token);
+  const queryClient = useQueryClient();
 
   const loadKey = promotion?.id ?? NEW_KEY;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -171,6 +185,15 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
   const [discountError, setDiscountError] = useState<string | null>(null);
   const [daysError, setDaysError] = useState<string | null>(null);
   const [timeError, setTimeError] = useState<string | null>(null);
+
+  // Foto del banner: el `File` elegido vive sólo acá hasta que Guardar lo
+  // suba — mismo patrón que `ProductEditor` (ver su comentario grande).
+  // `photoPreviewUrl` es la URL de objeto de ESE archivo; `removePhoto` marca
+  // que "Quitar" se apretó y que el guardado debe pedir `imageUrl`/
+  // `imageThumbUrl` en null.
+  const [photoFile, setPhotoFile] = useState<File | null>(null);
+  const [photoPreviewUrl, setPhotoPreviewUrl] = useState<string | null>(null);
+  const [removePhoto, setRemovePhoto] = useState(false);
 
   // Patrón "ajustar estado durante el render" (mismo que `IngredientEditor`):
   // al pasar de alta a edición (u otra promoción) el form se reinicia una
@@ -184,25 +207,96 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
     setDiscountError(null);
     setDaysError(null);
     setTimeError(null);
+    setPhotoFile(null);
+    setPhotoPreviewUrl(null);
+    setRemovePhoto(false);
   }
 
-  // `usePromotionMutations` no expone un callback de éxito (sólo
-  // `isPending`/`error`) — este efecto detecta el éxito comparando el
-  // `isPending` del render anterior: si ESTABA pendiente y ahora no lo está
-  // y no quedó ningún error, el guardado resolvió bien. Un guardado fallido
-  // deja `mutations.error` seteado, así que este efecto nunca llama a
-  // `onClose` en ese caso — el modal queda abierto con `saveError` visible.
-  const wasPendingRef = useRef(false);
+  // Revoca la URL de objeto anterior cada vez que cambia (reemplazo o
+  // limpieza) y también al desmontar — mismo patrón que `ProductEditor`.
   useEffect(() => {
-    if (wasPendingRef.current && !mutations.isPending && !mutations.error) {
+    return () => {
+      if (photoPreviewUrl) {
+        URL.revokeObjectURL(photoPreviewUrl);
+      }
+    };
+  }, [photoPreviewUrl]);
+
+  /**
+   * Guardado en dos pasos, igual que `ProductEditor.saveMutation`: primero
+   * los datos (`createPromotion`/`updatePromotion`), y sólo si eso salió
+   * bien, la foto (`uploadPromotionImage`) — nunca al revés, para que
+   * Cancelar antes de Guardar no deje una foto subida sin que la promoción
+   * misma se haya creado/guardado.
+   */
+  const saveMutation = useMutation({
+    mutationFn: async ({
+      input,
+    }: {
+      input: CreatePromotionInput | UpdatePromotionInput;
+      /** Sólo viaja acá para que `onSuccess` lo lea por `variables`. */
+      photoFile: File | null;
+    }): Promise<{ id: string }> => {
+      if (promotion === null) {
+        const created = await createPromotion(token, input as CreatePromotionInput);
+        return { id: created.id };
+      }
+      await updatePromotion(token, promotion.id, input as UpdatePromotionInput);
+      return { id: promotion.id };
+    },
+    onSuccess: async ({ id }, { photoFile: fileToUpload }) => {
+      if (fileToUpload) {
+        try {
+          await uploadPromotionImage(token, id, fileToUpload);
+        } catch {
+          void queryClient.invalidateQueries({ queryKey: PROMOTIONS_KEY });
+          void queryClient.invalidateQueries({ queryKey: MARKETING_SUMMARY_KEY });
+          onClose(PHOTO_UPLOAD_ERROR_MESSAGE);
+          return;
+        }
+      }
+      void queryClient.invalidateQueries({ queryKey: PROMOTIONS_KEY });
+      void queryClient.invalidateQueries({ queryKey: MARKETING_SUMMARY_KEY });
       onClose();
-    }
-    wasPendingRef.current = mutations.isPending;
-  }, [mutations.isPending, mutations.error, onClose]);
+    },
+  });
 
   const isEdit = promotion !== null;
-  const isBusy = mutations.isPending;
-  const saveError = mutations.error instanceof Error ? mutations.error.message : null;
+  const isBusy = saveMutation.isPending;
+  const saveError = saveMutation.error instanceof Error ? saveMutation.error.message : null;
+
+  /**
+   * Elegir un archivo sólo lo guarda en estado y arma la vista previa local
+   * — jamás sube nada acá. La subida real vive únicamente dentro de
+   * `onSuccess` de `saveMutation`.
+   */
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0] ?? null;
+    event.target.value = '';
+    if (!file) {
+      return;
+    }
+    setPhotoFile(file);
+    setPhotoPreviewUrl(URL.createObjectURL(file));
+    setRemovePhoto(false);
+  }
+
+  /**
+   * "Quitar" no tiene endpoint propio: sólo limpia lo elegido localmente y,
+   * si la promoción YA tenía una foto en el servidor, marca `removePhoto`
+   * para que `handleSave` mande `imageUrl`/`imageThumbUrl` en null como
+   * parte del mismo `PATCH`.
+   */
+  function handleRemovePhoto() {
+    setPhotoFile(null);
+    setPhotoPreviewUrl(null);
+    if (promotion?.imageUrl || promotion?.imageThumbUrl) {
+      setRemovePhoto(true);
+    }
+  }
+
+  const existingImageUrl = removePhoto ? null : promotion?.imageUrl ?? null;
+  const displayedPhotoUrl = photoPreviewUrl ?? existingImageUrl;
 
   function handleSave() {
     const trimmedName = form.name.trim();
@@ -250,7 +344,7 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
         endTime: form.endTime,
         active: form.active,
       };
-      mutations.create(input);
+      saveMutation.mutate({ input, photoFile });
     } else {
       const input: UpdatePromotionInput = {
         name: trimmedName,
@@ -265,8 +359,11 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
         // `null`), porque el backend ya lo deja en null al cambiar el tipo.
         ...(form.discountType === 'percent' ? { discountPercent: discountResult.percent } : {}),
         ...(form.discountType === 'fixed' ? { discountAmountCents: discountResult.amountCents } : {}),
+        // "Quitar" viaja como parte del mismo guardado — nunca como su
+        // propio llamado — mandando estos dos campos en null.
+        ...(removePhoto ? { imageUrl: null, imageThumbUrl: null } : {}),
       };
-      mutations.update(promotion.id, input);
+      saveMutation.mutate({ input, photoFile });
     }
   }
 
@@ -294,6 +391,49 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
 
         <div className="flex-1 overflow-y-auto px-4 py-4">
           <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-2">
+              <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+                Foto del banner
+              </span>
+              <div className="flex items-center gap-3">
+                {displayedPhotoUrl ? (
+                  <img
+                    src={displayedPhotoUrl}
+                    alt="Vista previa del banner"
+                    className="h-20 w-20 rounded-[var(--radius-md)] object-cover"
+                  />
+                ) : (
+                  <div
+                    aria-hidden="true"
+                    className={`flex h-20 w-20 shrink-0 items-center justify-center rounded-[var(--radius-md)] text-center text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-muted)] ${SURFACE_SUNKEN}`}
+                  >
+                    Sin foto
+                  </div>
+                )}
+                <div className="flex flex-col gap-2">
+                  <label className={`${BUTTON_SECONDARY} cursor-pointer text-center`}>
+                    {displayedPhotoUrl ? 'Cambiar foto' : 'Elegir foto'}
+                    <input
+                      type="file"
+                      accept="image/*"
+                      aria-label="Foto del banner"
+                      disabled={isBusy}
+                      onChange={handleFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                  {displayedPhotoUrl && (
+                    <button type="button" className={BUTTON_SECONDARY} disabled={isBusy} onClick={handleRemovePhoto}>
+                      Quitar
+                    </button>
+                  )}
+                </div>
+              </div>
+              <span className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]">
+                Opcional. Se muestra como banner en la pantalla de elegir zona de la app.
+              </span>
+            </div>
+
             <label className="flex flex-col gap-1">
               <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
                 Nombre

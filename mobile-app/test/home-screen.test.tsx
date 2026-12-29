@@ -86,6 +86,8 @@ const FREE_DELIVERY_PROMO: ActivePromotionDto = {
   discountPercent: null,
   discountAmountCents: null,
   maxDiscountAmountCents: null,
+  imageUrl: null,
+  imageThumbUrl: null,
 };
 
 const PERCENT_PROMO: ActivePromotionDto = {
@@ -95,6 +97,8 @@ const PERCENT_PROMO: ActivePromotionDto = {
   discountPercent: 20,
   discountAmountCents: null,
   maxDiscountAmountCents: 200000,
+  imageUrl: null,
+  imageThumbUrl: null,
 };
 
 function mockStoreStatus(status: StoreStatusResponse = OPEN_STATUS) {
@@ -125,6 +129,14 @@ beforeEach(() => {
 });
 
 describe('HomeScreen', () => {
+  it('muestra el logo de marca arriba de todo', async () => {
+    mockStoreStatus(OPEN_STATUS);
+
+    const { findByTestId } = await render(<HomeScreen />);
+
+    await findByTestId('home-brand-logo-image');
+  });
+
   it('abierto: dice "Abierto hasta las HH:MM" con closesAt', async () => {
     mockStoreStatus(OPEN_STATUS);
 
