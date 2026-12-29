@@ -1,6 +1,7 @@
 import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
+import LottieView from 'lottie-react-native';
 
 import { DeliveryCode } from '@/components/order/delivery-code';
 import { RatingForm } from '@/components/order/rating-form';
@@ -177,6 +178,16 @@ export default function OrderScreen() {
           </AppText>
         ) : null}
 
+        {order.status === 'on_the_way' ? (
+          <LottieView
+            testID="order-on-the-way-animation"
+            source={require('@/assets/animations/scooter.json')}
+            autoPlay
+            loop
+            style={styles.deliveryAnimation}
+          />
+        ) : null}
+
         {showSteps ? <StatusTimeline steps={trackingSteps(order)} /> : null}
 
         {showDeliveryCode ? <DeliveryCode code={order.deliveryCode} /> : null}
@@ -235,6 +246,11 @@ const styles = StyleSheet.create({
   },
   totalPrice: {
     fontSize: 20,
+  },
+  deliveryAnimation: {
+    width: 220,
+    height: 220,
+    alignSelf: 'center',
   },
   statusLine: {
     flexDirection: 'row',

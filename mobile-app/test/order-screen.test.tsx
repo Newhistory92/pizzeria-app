@@ -398,6 +398,18 @@ describe('OrderScreen — seguimiento', () => {
     expect(screen.queryByText(/llega entre/i)).toBeNull();
   });
 
+  test('muestra la animación del repartidor sólo mientras el pedido está en camino', async () => {
+    await pantallaLista({ status: 'on_the_way' });
+
+    expect(screen.getByTestId('order-on-the-way-animation')).toBeOnTheScreen();
+  });
+
+  test('no muestra la animación del repartidor en otros estados', async () => {
+    await pantallaLista({ status: 'accepted' });
+
+    expect(screen.queryByTestId('order-on-the-way-animation')).toBeNull();
+  });
+
   test('muestra el código de entrega una vez confirmado el pedido', async () => {
     await pantallaLista({ status: 'accepted', deliveryCode: 'K7M4' });
 
