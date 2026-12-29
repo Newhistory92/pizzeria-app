@@ -1,0 +1,17 @@
+{
+  // Nombre del proyecto en Cloudflare — tiene que coincidir con el nombre
+  // que le pusiste al crear el proyecto en el panel ("pizzeria-app-dashboard").
+  "name": "pizzeria-app-dashboard",
+  "compatibility_date": "2026-12-29",
+  // Sitio puramente estático: sin Worker/lógica de servidor, sólo sirve los
+  // archivos generados por `next build` (output: 'export', ver
+  // next.config.ts) desde la carpeta out/.
+  "assets": {
+    "directory": "./out",
+    // 404-page (no single-page-application): cada ruta del dashboard es su
+    // propia página estática (no un SPA de una sola página), así que una
+    // URL rota debe dar 404 de verdad, con el out/404.html que genera
+    // Next, en vez de devolver siempre el index con estado 200.
+    "not_found_handling": "404-page"
+  }
+}
