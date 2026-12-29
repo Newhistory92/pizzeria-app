@@ -129,6 +129,14 @@ beforeEach(() => {
 });
 
 describe('HomeScreen', () => {
+  it('muestra el logo de marca arriba de todo', async () => {
+    mockStoreStatus(OPEN_STATUS);
+
+    const { findByTestId } = await render(<HomeScreen />);
+
+    await findByTestId('home-brand-logo-image');
+  });
+
   it('abierto: dice "Abierto hasta las HH:MM" con closesAt', async () => {
     mockStoreStatus(OPEN_STATUS);
 

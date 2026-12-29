@@ -6,13 +6,13 @@ import { useRouter } from 'expo-router';
 import { CartBar } from '@/components/cart/cart-bar';
 import { ActiveOrderBanner } from '@/components/order/active-order-banner';
 import { AppButton } from '@/components/ui/button';
+import { BrandLogo } from '@/components/ui/brand-logo';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
 import { useActiveOrder } from '@/hooks/use-active-order';
 import { usePromotions } from '@/hooks/use-promotions';
 import { useStoreStatus } from '@/hooks/use-store-status';
 import { useZones } from '@/hooks/use-zones';
-import { BRAND_NAME } from '@/lib/theme/brand';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
@@ -68,9 +68,7 @@ export default function HomeScreen() {
       <ScrollView contentContainerStyle={styles.content}>
         {activeOrder ? <ActiveOrderBanner order={activeOrder} /> : null}
 
-        <AppText variant="display" style={styles.title}>
-          {BRAND_NAME}
-        </AppText>
+        <BrandLogo size="large" testID="home-brand-logo" />
 
         {status ? <StoreStatusBanner status={status} /> : null}
 
@@ -189,9 +187,6 @@ const styles = StyleSheet.create({
   footer: {
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
-  },
-  title: {
-    marginBottom: spacing.xs,
   },
   statusBox: {
     gap: spacing.xs,
