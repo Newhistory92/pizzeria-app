@@ -8,6 +8,7 @@ import { RatingForm } from '@/components/order/rating-form';
 import { StaleNotice } from '@/components/order/stale-notice';
 import { StatusTimeline } from '@/components/order/status-timeline';
 import { AppButton } from '@/components/ui/button';
+import { PizzaLoading } from '@/components/ui/pizza-loading';
 import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { isPaymentRejected, useOrder } from '@/hooks/use-order';
@@ -61,7 +62,7 @@ export default function OrderScreen() {
     return (
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.statusBox}>
-          <ActivityIndicator color={colors.terracota} />
+          <PizzaLoading testID="order-loading" />
           <AppText variant="body">Cargando tu pedido…</AppText>
         </View>
       </SafeAreaView>

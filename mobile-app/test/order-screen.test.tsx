@@ -119,6 +119,23 @@ afterEach(() => {
 });
 
 describe('OrderScreen — pedido recibido', () => {
+  test('muestra la animación de carga mientras llega el pedido', async () => {
+    let resolveOrder!: (order: OrderDto) => void;
+    (api.order as jest.Mock).mockReturnValue(
+      new Promise<OrderDto>((resolve) => {
+        resolveOrder = resolve;
+      }),
+    );
+
+    await render(<OrderScreen />);
+
+    expect(screen.getByTestId('order-loading')).toBeOnTheScreen();
+
+    resolveOrder({ ...BASE_ORDER });
+    expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-loading')).toBeNull();
+  });
+
   test('muestra número, estado y total', async () => {
     (api.order as jest.Mock).mockResolvedValue({ ...BASE_ORDER });
 

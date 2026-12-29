@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
@@ -8,6 +8,7 @@ import { CrossSellSheet } from '@/components/cart/cross-sell-sheet';
 import { ComboCard } from '@/components/catalog/combo-card';
 import { ProductCard } from '@/components/catalog/product-card';
 import { AppButton } from '@/components/ui/button';
+import { PizzaLoading } from '@/components/ui/pizza-loading';
 import { AppText } from '@/components/ui/text';
 import { api } from '@/lib/api/endpoints';
 import { needsCustomization, oneTapItem } from '@/lib/catalog/needs-customization';
@@ -157,7 +158,7 @@ export default function CatalogScreen() {
 
         {isLoading ? (
           <View style={styles.statusBox}>
-            <ActivityIndicator color={colors.terracota} />
+            <PizzaLoading testID="catalog-loading" />
             <AppText variant="body" style={styles.statusText}>
               Cargando el catálogo…
             </AppText>

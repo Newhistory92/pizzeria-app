@@ -223,6 +223,26 @@ describe('needsCustomization', () => {
 });
 
 describe('CatalogScreen', () => {
+  it('muestra la animación de carga mientras llega el catálogo', async () => {
+    let resolveCatalog!: () => void;
+    server.use(
+      http.get(
+        url('/catalog'),
+        () =>
+          new Promise((resolve) => {
+            resolveCatalog = () => resolve(HttpResponse.json(CATALOG));
+          }),
+      ),
+    );
+
+    const { getByTestId, findByText } = await render(<CatalogScreen />);
+
+    expect(getByTestId('catalog-loading')).toBeOnTheScreen();
+
+    resolveCatalog();
+    await findByText('Bebidas');
+  });
+
   it('muestra las categorías con sus productos: nombre, descripción y "desde" + fromPriceCents', async () => {
     mockCatalog();
 

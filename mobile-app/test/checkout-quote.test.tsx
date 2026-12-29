@@ -154,6 +154,27 @@ beforeEach(async () => {
 });
 
 describe('CheckoutScreen — cotización', () => {
+  test('muestra la animación de carga mientras llega la cotización', async () => {
+    let resolveQuote!: () => void;
+    server.use(
+      http.post(
+        url('/orders/quote'),
+        () =>
+          new Promise((resolve) => {
+            resolveQuote = () => resolve(HttpResponse.json(QUOTE));
+          }),
+      ),
+    );
+
+    const { getByTestId } = await render(<CheckoutScreen />, { wrapper: CartProvider });
+
+    expect(getByTestId('checkout-quote-loading')).toBeOnTheScreen();
+
+    resolveQuote();
+    await screen.findByTestId('checkout-total');
+    expect(screen.queryByTestId('checkout-quote-loading')).toBeNull();
+  });
+
   test('muestra el total del servidor con su desglose, no el estimado del cliente', async () => {
     await render(<CheckoutScreen />, { wrapper: CartProvider });
 
