@@ -22,6 +22,7 @@ export function ActiveOrderBanner({ order }: { order: OrderDto }) {
     <Pressable
       testID="home-active-order"
       accessibilityRole="button"
+      accessibilityLabel={`Ver el pedido número ${order.orderNumber}`}
       style={({ pressed }) => [styles.banner, pressed ? styles.bannerPressed : null]}
       onPress={() => router.push(`/(customer)/order/${order.id}`)}
     >
