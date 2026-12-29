@@ -430,7 +430,8 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
                 </div>
               </div>
               <span className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]">
-                Opcional. Se muestra como banner en la pantalla de elegir zona de la app.
+                Opcional. Se muestra como banner en la pantalla de elegir zona de la app. Recomendado:
+                horizontal (relación 16:9), al menos 1200x675px, hasta 8 MB.
               </span>
             </div>
 
