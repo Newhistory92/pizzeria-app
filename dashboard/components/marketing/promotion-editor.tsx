@@ -41,6 +41,14 @@ export interface PromotionEditorProps {
 }
 
 const BUTTON_SECONDARY = `${BUTTON_BASE} border-[color:var(--border-glass-strong)] bg-[color:var(--color-card-overlay-soft)] text-[color:var(--color-text-primary)]`;
+/**
+ * El popup nativo de `<option>` ignora el fondo translúcido de `TEXT_INPUT`
+ * (`--color-card-overlay-soft`, pensado para superponerse sobre una tarjeta,
+ * no para un popup propio) y lo deja opaco blanco por defecto, mientras el
+ * texto hereda el color claro del tema oscuro — texto blanco sobre fondo
+ * blanco. Cada `<option>` necesita su propio fondo opaco.
+ */
+const OPTION_CLASS = 'bg-[color:var(--color-card)] text-[color:var(--color-text-primary)]';
 
 interface FormState {
   name: string;
@@ -465,9 +473,15 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
                 onChange={(event) => setForm((prev) => ({ ...prev, discountType: event.target.value as DiscountType }))}
                 className={TEXT_INPUT}
               >
-                <option value="percent">Porcentaje</option>
-                <option value="fixed">Monto fijo</option>
-                <option value="free_delivery">Envío gratis</option>
+                <option className={OPTION_CLASS} value="percent">
+                  Porcentaje
+                </option>
+                <option className={OPTION_CLASS} value="fixed">
+                  Monto fijo
+                </option>
+                <option className={OPTION_CLASS} value="free_delivery">
+                  Envío gratis
+                </option>
               </select>
             </label>
 
