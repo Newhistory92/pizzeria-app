@@ -125,7 +125,12 @@ describe('OrderScreen — pedido recibido', () => {
     await render(<OrderScreen />);
 
     expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
-    expect(screen.getByText(/llega en 35–50 min/i)).toBeOnTheScreen();
+    // Fix de revisión (§7.5 del spec, Task 7): antes de que el local
+    // confirme no se muestra NINGUNA hora — ni la ventana nueva ni la vieja
+    // duración cruda ("Llega en 35–50 min") que esta pantalla mostraba acá
+    // antes de esta tarea; esa duración es justo lo que el diseño pide
+    // reemplazar, no algo que conviva con la ventana nueva.
+    expect(screen.queryByText(/llega/i)).toBeNull();
 
     // Hallazgo del brief (Fallo 1): un pedido en efectivo nace en
     // `pending_acceptance`, nunca en `pending_payment` — este hook jamás
@@ -329,6 +334,16 @@ describe('OrderScreen — pedido recibido', () => {
  * `statusHeadline` (Task 4) e `isStale`/`lastUpdatedLabel` (Task 6).
  */
 describe('OrderScreen — seguimiento', () => {
+  beforeEach(() => {
+    // `isRunningLate` compara contra la hora real del dispositivo
+    // (`new Date()` adentro de la pantalla) — sin fijarla, estos tests
+    // dependerían de a qué hora del día se corre la suite. La fijamos entre
+    // `accepted` (19:45) y el fin de la ventana (19:55–20:05 con la zona
+    // 10–20 min que usan estos tests) para que la ventana se vea "a tiempo"
+    // salvo que el test mueva el reloj a propósito.
+    jest.setSystemTime(new Date('2026-12-28T19:50:00-03:00'));
+  });
+
   test('muestra los tres pasos, con la hora de los cumplidos', async () => {
     await pantallaLista();
 
@@ -355,6 +370,32 @@ describe('OrderScreen — seguimiento', () => {
     await pantallaLista({ status: 'pending_acceptance' });
 
     expect(screen.queryByTestId('order-eta')).toBeNull();
+    // Fix de revisión (§7.5 del spec): tampoco la vieja duración cruda —
+    // antes de la confirmación no hay ninguna hora, ni la nueva ni la vieja.
+    expect(screen.queryByText(/llega/i)).toBeNull();
+  });
+
+  test('pasada la hora de arriba del rango, el aviso de demora reemplaza la ventana (nunca las dos juntas)', async () => {
+    // Fix de revisión (§7.5 del spec): "seguir mostrando 'llega entre 20:05
+    // y 20:15' a las 20:40 es burlarse del cliente" — el aviso reemplaza la
+    // ventana, no se le suma.
+    await pantallaLista({ status: 'accepted', etaMinMinutes: 10, etaMaxMinutes: 20 });
+
+    // A las 19:50 (fijada en el `beforeEach`), todavía no pasó ni el inicio
+    // de la ventana (19:55) — se ve la ventana normal, sin aviso de demora.
+    expect(screen.getByTestId('order-eta')).toHaveTextContent('Llega entre 19:55 y 20:05');
+    expect(screen.queryByTestId('order-running-late')).toBeNull();
+
+    // Pasa la hora de arriba del rango (20:05) y, con ella, una recarga en
+    // vivo (Task 6, cada 20 s) que fuerza un nuevo render con la hora nueva.
+    await act(async () => {
+      jest.setSystemTime(new Date('2026-12-28T20:10:00-03:00'));
+      await jest.advanceTimersByTimeAsync(20_000);
+    });
+
+    expect(screen.getByTestId('order-running-late')).toBeOnTheScreen();
+    expect(screen.queryByTestId('order-eta')).toBeNull();
+    expect(screen.queryByText(/llega entre/i)).toBeNull();
   });
 
   test('muestra el código de entrega una vez confirmado el pedido', async () => {
@@ -373,6 +414,15 @@ describe('OrderScreen — seguimiento', () => {
     await pantallaLista({ status: 'delivered' });
 
     expect(screen.queryByTestId('order-delivery-code')).toBeNull();
+  });
+
+  test('no dibuja los pasos en los tres estados terminales de fracaso', async () => {
+    // Fix de revisión (§7.6 del spec): "en los tres estados terminales de
+    // fracaso no se dibujan los pasos" — el texto que ya existe (rechazado,
+    // cancelado, vencido) dice todo lo que hay que decir.
+    await pantallaLista({ status: 'expired', paymentMethod: 'mercadopago' });
+
+    expect(screen.queryByTestId('order-timeline')).toBeNull();
   });
 
   test('avisa cuando los datos quedaron viejos', async () => {

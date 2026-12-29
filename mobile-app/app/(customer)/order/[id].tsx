@@ -97,19 +97,33 @@ export default function OrderScreen() {
   // estados terminales para ambas cosas, sin tocar `order.status` en sí.
   const etaHidden = ETA_HIDDEN_STATUSES.includes(order.status) || paymentRejected;
 
-  // Task 7, §7.7 del spec: la ventana de tiempo estimado (horario de
-  // llegada) sólo tiene sentido una vez que el local confirmó — antes de eso
-  // `estimatedWindow` no tiene de dónde anclarse (no hay fila `accepted`
-  // todavía), así que ese caso se trata igual que `pending_acceptance`
-  // explícito: se sigue mostrando la duración cruda de siempre (líneas de
-  // abajo) en su lugar, nunca las dos juntas.
+  // §7.5 del spec: antes de que el local confirme (`pending_acceptance`) no
+  // se muestra NINGUNA hora — ni la ventana nueva ni (fix de revisión) la
+  // vieja duración cruda que esta pantalla mostraba antes de esta tarea; esa
+  // duración es justo lo que el diseño pide reemplazar, no algo que siga
+  // conviviendo con la ventana nueva. En los estados ya ocultos por
+  // `etaHidden` (terminales de fracaso, entregado, pago rechazado) tampoco
+  // hay ancla válida. Si no hay fila `accepted` en el historial,
+  // `estimatedWindow` ya devuelve `null` por su cuenta — no se inventa un
+  // ancla alternativo.
   const estWindow = etaHidden || order.status === 'pending_acceptance' ? null : estimatedWindow(order);
+  // Fix de revisión (§7.5): "si la hora de arriba del rango ya pasó... el
+  // texto cambia a que se está demorando" — reemplaza la ventana, nunca
+  // convive con ella. Seguir mostrando "llega entre 20:05 y 20:15" pasada
+  // esa hora es lo que el diseño llama burlarse del cliente.
+  const runningLate = estWindow !== null && isRunningLate(order, new Date());
 
   // El código de entrega (Task 1/2) sólo tiene sentido mientras el pedido
   // puede todavía llegar y el cliente puede necesitarlo en la puerta — el
   // mismo rango que "pedido vivo" (Task 4): nunca mientras se verifica el
   // pago (puede morir ahí) ni una vez entregado o muerto.
   const showDeliveryCode = isLiveOrder(order.status);
+
+  // §7.6 del spec: "en los tres estados terminales de fracaso no se dibujan
+  // los pasos" — el texto que ya existe (rechazado/cancelado/vencido) dice
+  // todo lo que hay que decir. Reusa la misma lista que ya gobierna "volver
+  // al carrito" para esos tres estados.
+  const showSteps = !CART_RECOVERABLE_STATUSES.includes(order.status);
 
   return (
     <SafeAreaView style={styles.safeArea}>
@@ -144,26 +158,19 @@ export default function OrderScreen() {
 
         {isStale ? <StaleNotice lastUpdatedLabel={lastUpdatedLabel} /> : null}
 
-        {!etaHidden ? (
-          estWindow ? (
-            <>
-              <AppText variant="body" testID="order-eta">
-                Llega entre {estWindow.fromLabel} y {estWindow.toLabel}
-              </AppText>
-              {isRunningLate(order, new Date()) ? (
-                <AppText variant="label" testID="order-running-late">
-                  Se está demorando un poco más de lo esperado.
-                </AppText>
-              ) : null}
-            </>
+        {estWindow ? (
+          runningLate ? (
+            <AppText variant="label" testID="order-running-late">
+              Se está demorando un poco más de lo esperado.
+            </AppText>
           ) : (
-            <AppText variant="body">
-              Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
+            <AppText variant="body" testID="order-eta">
+              Llega entre {estWindow.fromLabel} y {estWindow.toLabel}
             </AppText>
           )
         ) : null}
 
-        <StatusTimeline steps={trackingSteps(order)} />
+        {showSteps ? <StatusTimeline steps={trackingSteps(order)} /> : null}
 
         {showDeliveryCode ? <DeliveryCode code={order.deliveryCode} /> : null}
 
