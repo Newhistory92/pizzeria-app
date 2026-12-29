@@ -222,6 +222,30 @@ describe('ABM admin de promociones, cupones y premios (e2e)', () => {
       expect(getRes.body.active).toBe(false);
     });
 
+    it('permite atar la promoción a un producto, y PATCH con null la desata', async () => {
+      const createRes = await request(server)
+        .post('/promotions-admin/promotions')
+        .set(auth(adminToken))
+        .send(promotionPayload({ productId: fixture.productIds.napolitana }))
+        .expect(201);
+      expect(createRes.body.productId).toBe(fixture.productIds.napolitana);
+
+      const patchRes = await request(server)
+        .patch(`/promotions-admin/promotions/${createRes.body.id}`)
+        .set(auth(adminToken))
+        .send({ productId: null })
+        .expect(200);
+      expect(patchRes.body.productId).toBeNull();
+    });
+
+    it('rechaza atar la promoción a un producto inexistente', async () => {
+      const res = await request(server)
+        .post('/promotions-admin/promotions')
+        .set(auth(adminToken))
+        .send(promotionPayload({ productId: '00000000-0000-0000-0000-000000000000' }));
+      expect(res.status).toBe(400);
+    });
+
     it('rechaza las combinaciones inválidas de tipo y valor', async () => {
       const percentSinPercent = await request(server)
         .post('/promotions-admin/promotions')

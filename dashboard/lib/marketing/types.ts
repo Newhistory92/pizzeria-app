@@ -28,6 +28,8 @@ export interface AdminPromotionDto {
   /** Foto del banner en la vitrina de la app móvil. `null` sin foto. */
   imageUrl: string | null;
   imageThumbUrl: string | null;
+  /** Producto al que lleva el banner. `null` = lleva al menú general. */
+  productId: string | null;
 }
 
 /** Fila de `GET /promotions-admin/coupons` y `GET /promotions-admin/coupons/:id`. */
@@ -95,6 +97,8 @@ export interface CreatePromotionInput {
   startTime: string;
   endTime: string;
   active: boolean;
+  /** Producto al que lleva el banner. `null`/`undefined` = menú general. */
+  productId?: string | null;
 }
 
 export type UpdatePromotionInput = Partial<CreatePromotionInput> & {

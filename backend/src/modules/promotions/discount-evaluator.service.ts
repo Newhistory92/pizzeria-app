@@ -55,6 +55,11 @@ export interface ActivePromotionDto {
   // admin: el cliente (mobile) cae al aviso de sólo texto que ya mostraba.
   imageUrl: string | null;
   imageThumbUrl: string | null;
+  /**
+   * Producto al que lleva el banner en la app (Task de marketing: atar una
+   * promoción a un producto puntual). `null` = lleva al menú general.
+   */
+  productId: string | null;
 }
 
 /** Fila cruda de `promotions`, tal como vuelve de `dataSource.query`. */
@@ -69,6 +74,7 @@ interface PromotionRow {
   end_time: string;
   image_url: string | null;
   image_thumb_url: string | null;
+  product_id: string | null;
 }
 
 /** Fila cruda de `coupons`, tal como vuelve de `dataSource.query`. */
@@ -286,6 +292,7 @@ export class DiscountEvaluatorService {
         maxDiscountAmountCents: null,
         imageUrl: row.image_url,
         imageThumbUrl: row.image_thumb_url,
+        productId: row.product_id,
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -382,7 +389,7 @@ export class DiscountEvaluatorService {
   ): Promise<PromotionRow[]> {
     const rows: PromotionRow[] = await runner.query(
       `select id, name, discount_type, discount_percent, discount_amount_cents,
-              days_of_week, start_time, end_time, image_url, image_thumb_url
+              days_of_week, start_time, end_time, image_url, image_thumb_url, product_id
          from promotions
         where active = true`,
     );

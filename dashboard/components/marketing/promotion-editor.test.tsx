@@ -1,6 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { http, HttpResponse } from 'msw';
 import { afterAll, describe, expect, it, vi } from 'vitest';
+import { server } from '../../test/msw/server';
 import { PromotionEditor } from './promotion-editor';
 import type { AdminPromotionDto } from '../../lib/marketing/types';
 
@@ -13,6 +15,25 @@ afterAll(() => {
 });
 
 const TOKEN = 't0k3n';
+
+const PRODUCTS = [
+  {
+    id: 'prod-1',
+    categoryId: 'cat-1',
+    categoryName: 'Pizzas',
+    name: 'Muzzarella',
+    imageThumbUrl: null,
+    active: true,
+    deletedAt: null,
+    fromPriceCents: 5_00,
+    activeSizeCount: 2,
+  },
+];
+
+/** `PromotionEditor` fetchea el listado de productos para el select de "Producto". */
+function mockProducts() {
+  server.use(http.get('*/admin/products', () => HttpResponse.json(PRODUCTS)));
+}
 
 function promo(overrides: Partial<AdminPromotionDto> = {}): AdminPromotionDto {
   return {
@@ -27,11 +48,13 @@ function promo(overrides: Partial<AdminPromotionDto> = {}): AdminPromotionDto {
     active: true,
     imageUrl: null,
     imageThumbUrl: null,
+    productId: null,
     ...overrides,
   };
 }
 
 function renderEditor(overrides: { promotion?: AdminPromotionDto | null } = {}) {
+  mockProducts();
   const onClose = vi.fn();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false }, mutations: { retry: false } },
@@ -137,5 +160,58 @@ describe('PromotionEditor', () => {
     expect(screen.getByLabelText('Hora de inicio')).toHaveValue('12:00');
     expect(screen.getByLabelText('Hora de fin')).toHaveValue('15:00');
     expect(screen.getByLabelText('Activo')).not.toBeChecked();
+  });
+
+  it('al elegir un producto, lo manda en el alta', async () => {
+    let sentBody: unknown = null;
+    server.use(
+      http.post('*/promotions-admin/promotions', async ({ request }) => {
+        sentBody = await request.json();
+        return HttpResponse.json(promo({ id: 'promo-nuevo', productId: 'prod-1' }));
+      }),
+    );
+
+    const { onClose } = renderEditor();
+    await waitFor(() => expect(screen.getByRole('option', { name: 'Muzzarella' })).toBeInTheDocument());
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Promo muzza' } });
+    fireEvent.change(screen.getByLabelText('Porcentaje de descuento'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Días de la semana'), { target: { value: '1,2,3' } });
+    fireEvent.change(screen.getByLabelText('Hora de inicio'), { target: { value: '18:00' } });
+    fireEvent.change(screen.getByLabelText('Hora de fin'), { target: { value: '23:00' } });
+    fireEvent.change(screen.getByLabelText('Producto'), { target: { value: 'prod-1' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sentBody).toMatchObject({ productId: 'prod-1' });
+  });
+
+  it('sin elegir producto, el alta manda productId en null', async () => {
+    let sentBody: unknown = null;
+    server.use(
+      http.post('*/promotions-admin/promotions', async ({ request }) => {
+        sentBody = await request.json();
+        return HttpResponse.json(promo({ id: 'promo-nuevo' }));
+      }),
+    );
+
+    const { onClose } = renderEditor();
+
+    fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Promo general' } });
+    fireEvent.change(screen.getByLabelText('Porcentaje de descuento'), { target: { value: '10' } });
+    fireEvent.change(screen.getByLabelText('Días de la semana'), { target: { value: '1,2,3' } });
+    fireEvent.change(screen.getByLabelText('Hora de inicio'), { target: { value: '18:00' } });
+    fireEvent.change(screen.getByLabelText('Hora de fin'), { target: { value: '23:00' } });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Guardar' }));
+
+    await waitFor(() => expect(onClose).toHaveBeenCalled());
+    expect(sentBody).toMatchObject({ productId: null });
+  });
+
+  it('precarga el producto vinculado en modo edición', async () => {
+    renderEditor({ promotion: promo({ productId: 'prod-1' }) });
+    await waitFor(() => expect(screen.getByLabelText('Producto')).toHaveValue('prod-1'));
   });
 });

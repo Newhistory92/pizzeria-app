@@ -157,6 +157,7 @@ const PROMO_10_OFF: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: null,
   imageThumbUrl: null,
+  productId: null,
 };
 
 const PROMO_FREE_DELIVERY: ActivePromotionDto = {
@@ -168,6 +169,7 @@ const PROMO_FREE_DELIVERY: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: null,
   imageThumbUrl: null,
+  productId: null,
 };
 
 function buildCatalog(): PublicCatalogDto {

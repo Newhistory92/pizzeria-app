@@ -61,4 +61,11 @@ export class Promotion {
   /** Foto del banner (tarjeta/miniatura), subida desde el admin. */
   @Column({ name: 'image_thumb_url', type: 'varchar', nullable: true })
   imageThumbUrl: string | null;
+
+  /**
+   * Producto al que lleva el banner en la app móvil. `null` = lleva al menú
+   * general (comportamiento previo, sin cambios).
+   */
+  @Column({ name: 'product_id', type: 'uuid', nullable: true })
+  productId: string | null;
 }

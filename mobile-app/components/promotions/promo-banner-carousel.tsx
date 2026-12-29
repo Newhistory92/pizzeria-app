@@ -4,6 +4,7 @@ import { Image, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useRouter } from 'expo-router';
 
 import { colors, radii, spacing } from '@/lib/theme/tokens';
+import { useCart } from '@/store/cart';
 import type { ActivePromotionDto } from '@/types/api';
 
 /** Cada cuánto avanza sola la promoción visible, en ms. */
@@ -14,12 +15,18 @@ export type PromoBannerCarouselProps = {
 };
 
 /**
- * Banners de promoción en la pantalla de elegir zona — estilo
- * McDonald's/PedidosYa: imagen a todo el ancho, deslizable, que al tocarla
- * lleva al catálogo para que el cliente arranque un pedido. Las promociones
+ * Banners de promoción en el inicio — estilo McDonald's/PedidosYa: imagen a
+ * todo el ancho, deslizable, que al tocarla lleva a pedir. Las promociones
  * de este sistema son descuentos automáticos por día/horario (nunca un
  * cupón con una pantalla de detalle propia) — "ir a la promoción" es, en
  * los hechos, ir a pedir: el descuento se aplica solo al llegar al carrito.
+ *
+ * Destino al tocar un banner: si la promoción tiene un producto vinculado
+ * (`productId`, admin → "Producto" del editor), va directo a ese producto;
+ * si no, al catálogo general. En los dos casos, si todavía no hay zona
+ * elegida (`cart.zoneId`), primero pasa por "Elegí tu zona" — pedir sin
+ * saber el costo/tiempo de envío no tiene sentido — y recién al confirmar
+ * la zona sigue al destino real (`zone.tsx` lee `returnTo`).
  *
  * Sólo se muestran las promociones que tienen foto cargada desde el admin
  * (`imageUrl`/`imageThumbUrl`, Task 9 del plan de marketing) — una
@@ -29,11 +36,12 @@ export type PromoBannerCarouselProps = {
  *
  * El ancho de cada página sale de medir el propio contenedor (`onLayout`),
  * no de `useWindowDimensions`: este carrusel vive adentro del `padding` de
- * la pantalla (ver `zone.tsx`), así que el ancho de la ventana completa
+ * la pantalla (ver `index.tsx`), así que el ancho de la ventana completa
  * desbordaría ese margen.
  */
 export function PromoBannerCarousel({ promotions }: PromoBannerCarouselProps) {
   const router = useRouter();
+  const { cart } = useCart();
   const banners = useMemo(
     () => promotions.filter((promo) => promo.imageUrl || promo.imageThumbUrl),
     [promotions],
@@ -71,7 +79,16 @@ export function PromoBannerCarousel({ promotions }: PromoBannerCarouselProps) {
     setContainerWidth(event.nativeEvent.layout.width);
   };
 
-  const goToMenu = () => router.push('/(customer)/catalog');
+  const goToPromo = (promo: ActivePromotionDto) => {
+    const destination = promo.productId
+      ? (`/(customer)/product/${promo.productId}/customize` as const)
+      : ('/(customer)/catalog' as const);
+    if (cart.zoneId) {
+      router.push(destination);
+    } else {
+      router.push({ pathname: '/(customer)/zone', params: { returnTo: destination } });
+    }
+  };
 
   return (
     <View testID="promo-banners" onLayout={handleLayout}>
@@ -82,7 +99,7 @@ export function PromoBannerCarousel({ promotions }: PromoBannerCarouselProps) {
             testID={`promo-banner-${promo.id}`}
             accessibilityRole="button"
             accessibilityLabel={promo.name}
-            onPress={goToMenu}
+            onPress={() => goToPromo(promo)}
             style={[styles.frame, containerWidth ? { width: containerWidth } : null]}
           >
             <Image

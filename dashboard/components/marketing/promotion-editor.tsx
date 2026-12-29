@@ -2,7 +2,7 @@
 
 import type { ChangeEvent } from 'react';
 import { useEffect, useState } from 'react';
-import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   createPromotion,
   updatePromotion,
@@ -15,6 +15,7 @@ import type {
   DiscountType,
   UpdatePromotionInput,
 } from '../../lib/marketing/types';
+import { fetchProducts } from '../../lib/products/api';
 import { formatCentsForInput, parsePriceToCents } from '../../lib/products/price';
 import { SURFACE_RAISED, SURFACE_SUNKEN } from '../../lib/ui/surface';
 import { BUTTON_BASE, BUTTON_PRIMARY, TEXT_INPUT } from '../stock/movement-form';
@@ -62,6 +63,8 @@ interface FormState {
   startTime: string;
   endTime: string;
   active: boolean;
+  /** `''` = sin producto (el banner lleva al menú general). */
+  productId: string;
 }
 
 /** Clave estable para un alta, análoga al `NEW_KEY` de `IngredientEditor`/`ProductEditor`. */
@@ -77,6 +80,7 @@ function emptyForm(): FormState {
     startTime: '',
     endTime: '',
     active: true,
+    productId: '',
   };
 }
 
@@ -107,6 +111,7 @@ function formFromPromotion(promotion: AdminPromotionDto): FormState {
     startTime: normalizeTimeForInput(promotion.startTime),
     endTime: normalizeTimeForInput(promotion.endTime),
     active: promotion.active,
+    productId: promotion.productId ?? '',
   };
 }
 
@@ -184,6 +189,13 @@ function parseDaysOfWeek(text: string): { days: number[] | null; error: string |
  */
 export function PromotionEditor({ token, promotion, onClose }: PromotionEditorProps) {
   const queryClient = useQueryClient();
+
+  const productsQuery = useQuery({
+    queryKey: ['products'],
+    queryFn: () => fetchProducts(token),
+    enabled: token !== '',
+  });
+  const products = productsQuery.data ?? [];
 
   const loadKey = promotion?.id ?? NEW_KEY;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -351,6 +363,7 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
         startTime: form.startTime,
         endTime: form.endTime,
         active: form.active,
+        productId: form.productId === '' ? null : form.productId,
       };
       saveMutation.mutate({ input, photoFile });
     } else {
@@ -361,6 +374,7 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
         startTime: form.startTime,
         endTime: form.endTime,
         active: form.active,
+        productId: form.productId === '' ? null : form.productId,
         // Edición: `UpdatePromotionInput` es `Partial`, así que acá alcanza
         // con mandar el tipo nuevo y su propio valor — el campo del tipo
         // viejo directamente no viaja (se omite la clave, no se manda en
@@ -460,6 +474,31 @@ export function PromotionEditor({ token, promotion, onClose }: PromotionEditorPr
                   {nameError}
                 </span>
               )}
+            </label>
+
+            <label className="flex flex-col gap-1">
+              <span className="text-[length:var(--font-size-sm)] font-semibold text-[color:var(--color-text-primary)]">
+                Producto
+              </span>
+              <select
+                aria-label="Producto"
+                value={form.productId}
+                disabled={isBusy}
+                onChange={(event) => setForm((prev) => ({ ...prev, productId: event.target.value }))}
+                className={TEXT_INPUT}
+              >
+                <option className={OPTION_CLASS} value="">
+                  Sin producto (va al menú general)
+                </option>
+                {products.map((product) => (
+                  <option key={product.id} className={OPTION_CLASS} value={product.id}>
+                    {product.name}
+                  </option>
+                ))}
+              </select>
+              <span className="text-[length:var(--font-size-xs)] font-medium text-[color:var(--color-text-secondary)]">
+                Opcional. Si elegís un producto, el banner lleva directo a él en vez de al menú general.
+              </span>
             </label>
 
             <label className="flex flex-col gap-1">

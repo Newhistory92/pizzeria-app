@@ -94,6 +94,18 @@ describe('LoginScreen', () => {
 
     expect(mockRouterPush).toHaveBeenCalledWith('/(customer)/dev-login?addressId=addr-1');
   });
+
+  test('con returnTo en la URL, el camino de desarrollo lo reenvía', async () => {
+    mockSearchParams = { returnTo: '/(customer)/account' };
+
+    await render(<LoginScreen />);
+
+    await fireEvent.press(screen.getByTestId('login-dev-path-button'));
+
+    expect(mockRouterPush).toHaveBeenCalledWith(
+      `/(customer)/dev-login?returnTo=${encodeURIComponent('/(customer)/account')}`,
+    );
+  });
 });
 
 describe('DevLoginScreen', () => {
@@ -118,6 +130,17 @@ describe('DevLoginScreen', () => {
     await waitFor(() =>
       expect(mockRouterReplace).toHaveBeenCalledWith('/(customer)/checkout?addressId=addr-1'),
     );
+  });
+
+  test('con returnTo en la URL, vuelve a ese destino en vez de a la dirección', async () => {
+    mockSearchParams = { returnTo: '/(customer)/account' };
+
+    await render(<DevLoginScreen />);
+
+    await fireEvent.changeText(screen.getByTestId('dev-token-input'), 'jwt-de-prueba');
+    await fireEvent.press(screen.getByText('Entrar como cliente de prueba'));
+
+    await waitFor(() => expect(mockRouterReplace).toHaveBeenCalledWith('/(customer)/account'));
   });
 
   test('la entrada de desarrollo no existe fuera de __DEV__', async () => {

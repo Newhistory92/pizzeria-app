@@ -31,7 +31,9 @@ export default function DevLoginScreen() {
   // Hallazgo I2 de la revisión final — mismo motivo que `login.tsx`: si se
   // llegó acá con `?addressId=` (un 401 a mitad del checkout, o el enlace de
   // `login.tsx` que ya lo reenvía), volvemos derecho al checkout.
-  const { addressId } = useLocalSearchParams<{ addressId?: string }>();
+  //
+  // `returnTo`: mismo mecanismo que `login.tsx` — ver su comentario grande.
+  const { addressId, returnTo } = useLocalSearchParams<{ addressId?: string; returnTo?: string }>();
 
   if (!__DEV__) {
     return (
@@ -55,6 +57,8 @@ export default function DevLoginScreen() {
       // una variable `string` ancha (ver el mismo comentario en `login.tsx`).
       if (addressId) {
         router.replace(`/(customer)/checkout?addressId=${addressId}`);
+      } else if (returnTo) {
+        router.replace(returnTo as Parameters<typeof router.replace>[0]);
       } else {
         router.replace('/(customer)/address');
       }

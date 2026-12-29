@@ -35,7 +35,13 @@ export default function LoginScreen() {
   // volvemos derecho a esa dirección después de loguearse de nuevo, en vez
   // de mandar siempre a la pantalla de dirección — el cliente no tiene que
   // volver a elegir el pin ni completar el formulario de nuevo.
-  const { addressId } = useLocalSearchParams<{ addressId?: string }>();
+  //
+  // `returnTo` es el mismo mecanismo para cualquier otro origen (hoy sólo
+  // `account.tsx`, al tocar "Iniciar sesión" sin tener sesión): un `Href`
+  // interno armado por esta misma app, nunca una URL externa. Tiene menos
+  // prioridad que `addressId` — un login a mitad de checkout siempre vuelve
+  // al checkout, nunca a otro lado.
+  const { addressId, returnTo } = useLocalSearchParams<{ addressId?: string; returnTo?: string }>();
 
   const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
     clientId: GOOGLE_CLIENT_ID ?? '',
@@ -70,6 +76,8 @@ export default function LoginScreen() {
           // inferencia.
           if (addressId) {
             router.replace(`/(customer)/checkout?addressId=${addressId}`);
+          } else if (returnTo) {
+            router.replace(returnTo as Parameters<typeof router.replace>[0]);
           } else {
             router.replace('/(customer)/address');
           }
@@ -88,7 +96,7 @@ export default function LoginScreen() {
     return () => {
       cancelled = true;
     };
-  }, [response, signIn, addressId]);
+  }, [response, signIn, addressId, returnTo]);
 
   const isGoogleConfigured = Boolean(GOOGLE_CLIENT_ID);
 
@@ -140,7 +148,13 @@ export default function LoginScreen() {
             variant="secondary"
             testID="login-dev-path-button"
             onPress={() =>
-              router.push(addressId ? `/(customer)/dev-login?addressId=${addressId}` : '/(customer)/dev-login')
+              router.push(
+                addressId
+                  ? `/(customer)/dev-login?addressId=${addressId}`
+                  : returnTo
+                    ? `/(customer)/dev-login?returnTo=${encodeURIComponent(returnTo)}`
+                    : '/(customer)/dev-login',
+              )
             }
           />
         ) : null}

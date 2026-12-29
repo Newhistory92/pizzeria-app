@@ -10,6 +10,7 @@ const BASE: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: null,
   imageThumbUrl: null,
+  productId: null,
 };
 
 describe('promoBadge', () => {

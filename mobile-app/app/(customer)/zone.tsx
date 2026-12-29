@@ -1,13 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 
-import { PromoBannerCarousel } from '@/components/promotions/promo-banner-carousel';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
-import { usePromotions } from '@/hooks/use-promotions';
 import { useZones } from '@/hooks/use-zones';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
@@ -18,12 +16,19 @@ import type { PublicZoneDto } from '@/types/api';
  * Sin Google: la ubicación usa el GPS nativo vía `expo-location`
  * (`useZones().locateZone`), que sólo pide permiso cuando se toca "usar mi
  * ubicación" — nunca al montar esta pantalla.
+ *
+ * `returnTo` (opcional): a dónde seguir después de confirmar la zona, cuando
+ * se llegó acá desde el carrusel de promos del inicio sin tener zona elegida
+ * todavía (`PromoBannerCarousel.goToPromo`) — un `Href` interno armado por
+ * esta misma app, nunca una URL externa. Sin `returnTo` (el caso de siempre:
+ * "Cambiar zona" desde el inicio), `handleConfirm` sigue haciendo
+ * `router.back()` como antes.
  */
 export default function ZoneScreen() {
   const router = useRouter();
+  const { returnTo } = useLocalSearchParams<{ returnTo?: string }>();
   const { cart, isHydrated, setZoneId } = useCart();
   const { zones, isLoading, error, reload, isLocating, locateZone } = useZones();
-  const { promotions } = usePromotions();
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(cart.zoneId);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
 
@@ -79,7 +84,11 @@ export default function ZoneScreen() {
       return;
     }
     setZoneId(selectedZoneId);
-    router.back();
+    if (returnTo) {
+      router.replace(returnTo as Parameters<typeof router.replace>[0]);
+    } else {
+      router.back();
+    }
   };
 
   return (
@@ -91,8 +100,6 @@ export default function ZoneScreen() {
         <AppText variant="body" style={styles.subtitle}>
           Así calculamos el costo y el tiempo de envío.
         </AppText>
-
-        <PromoBannerCarousel promotions={promotions} />
 
         <AppButton
           label={isLocating ? 'Buscando tu ubicación…' : 'Usar mi ubicación'}

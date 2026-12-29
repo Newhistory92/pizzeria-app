@@ -10,10 +10,10 @@ import { server } from './server';
 
 /**
  * Task 10 de la rebanada 3 (seguimiento), §7.7 del spec: "Mis pedidos" — el
- * historial completo del cliente. El último test ejercita `HomeScreen`
- * para el enlace nuevo (Task 10) — mismos mocks de `expo-router`,
- * `store/cart` y `store/session` que usa `active-order-banner.test.tsx`
- * para esa misma pantalla.
+ * historial completo del cliente. El enlace a esta pantalla vivía en el
+ * inicio; ahora vive en "Mi cuenta" (`account.tsx`, ver
+ * `account-screen.test.tsx`) — el inicio ya no tiene un botón propio de
+ * "Mis pedidos".
  */
 
 const mockPush = jest.fn();
@@ -54,12 +54,10 @@ jest.mock('@/store/session', () => ({
   useSession: () => mockUseSession(),
 }));
 
-// Importados después de los jest.mock de arriba — ambas pantallas dependen
-// de expo-router, store/cart y/o store/session, todos interceptados.
+// Importado después de los jest.mock de arriba — depende de expo-router,
+// store/cart y store/session, todos interceptados.
 // eslint-disable-next-line import/first
 import MyOrdersScreen from '@/app/(customer)/orders/index';
-// eslint-disable-next-line import/first
-import HomeScreen from '@/app/(customer)/index';
 
 function url(path: string): string {
   return `${API_BASE_URL}${path}`;
@@ -186,12 +184,6 @@ describe('MyOrdersScreen', () => {
     });
 
     expect(api.myOrders).toHaveBeenCalled();
-  });
-
-  it('el inicio tiene el enlace a mis pedidos', async () => {
-    await render(<HomeScreen />);
-    fireEvent.press(await screen.findByTestId('home-my-orders-link'));
-    expect(mockPush).toHaveBeenCalledWith('/(customer)/orders');
   });
 
   it('no muestra el estado vacío mientras la sesión todavía no está resuelta (Minor 5 de la re-revisión)', async () => {
