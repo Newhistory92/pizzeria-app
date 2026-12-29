@@ -2,11 +2,15 @@ import { ActivityIndicator, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
+import { DeliveryCode } from '@/components/order/delivery-code';
+import { StaleNotice } from '@/components/order/stale-notice';
+import { StatusTimeline } from '@/components/order/status-timeline';
 import { AppButton } from '@/components/ui/button';
 import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { isPaymentRejected, useOrder } from '@/hooks/use-order';
 import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
+import { estimatedWindow, isLiveOrder, isRunningLate, statusHeadline, trackingSteps } from '@/lib/orders/timeline';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { OrderStatus } from '@/types/api';
@@ -27,17 +31,6 @@ const CART_RECOVERABLE_STATUSES: OrderStatus[] = ['expired', 'rejected', 'cancel
  */
 const ETA_HIDDEN_STATUSES: OrderStatus[] = ['expired', 'rejected', 'cancelled', 'delivered'];
 
-const STATUS_TEXT: Partial<Record<OrderStatus, string>> = {
-  pending_acceptance: 'Esperando que el local lo acepte.',
-  accepted: 'El local está preparando tu pedido.',
-  ready: 'Tu pedido está listo.',
-  on_the_way: 'Tu pedido está en camino.',
-  delivered: 'Pedido entregado.',
-  rejected: 'El local rechazó tu pedido.',
-  cancelled: 'Pedido cancelado.',
-  expired: 'El pedido venció sin confirmarse.',
-};
-
 /**
  * Pedido recibido y verificación del pago — Task 15, §7.12/§7.13 del spec.
  * Deep link de vuelta de Mercado Pago: la Task 14 abre
@@ -49,7 +42,7 @@ export default function OrderScreen() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const router = useRouter();
   const { restoreLastOrder } = useCart();
-  const { order, isLoading, error, isVerifying, recheck } = useOrder(id ?? '');
+  const { order, isLoading, error, isVerifying, recheck, isStale, lastUpdatedLabel } = useOrder(id ?? '');
 
   // Hallazgo I2 de la revisión final: un 401 mientras se está verificando el
   // pago (p. ej. la sesión vence durante el reintento con espera creciente de
@@ -104,6 +97,20 @@ export default function OrderScreen() {
   // estados terminales para ambas cosas, sin tocar `order.status` en sí.
   const etaHidden = ETA_HIDDEN_STATUSES.includes(order.status) || paymentRejected;
 
+  // Task 7, §7.7 del spec: la ventana de tiempo estimado (horario de
+  // llegada) sólo tiene sentido una vez que el local confirmó — antes de eso
+  // `estimatedWindow` no tiene de dónde anclarse (no hay fila `accepted`
+  // todavía), así que ese caso se trata igual que `pending_acceptance`
+  // explícito: se sigue mostrando la duración cruda de siempre (líneas de
+  // abajo) en su lugar, nunca las dos juntas.
+  const estWindow = etaHidden || order.status === 'pending_acceptance' ? null : estimatedWindow(order);
+
+  // El código de entrega (Task 1/2) sólo tiene sentido mientras el pedido
+  // puede todavía llegar y el cliente puede necesitarlo en la puerta — el
+  // mismo rango que "pedido vivo" (Task 4): nunca mientras se verifica el
+  // pago (puede morir ahí) ni una vez entregado o muerto.
+  const showDeliveryCode = isLiveOrder(order.status);
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <View style={styles.content}>
@@ -125,7 +132,7 @@ export default function OrderScreen() {
           </AppText>
         ) : order.status !== 'pending_payment' ? (
           <AppText variant="body" testID="order-status">
-            {STATUS_TEXT[order.status] ?? ''}
+            {statusHeadline(order.status)}
           </AppText>
         ) : null}
 
@@ -135,12 +142,32 @@ export default function OrderScreen() {
           </AppText>
         ) : null}
 
-        <Price cents={order.totalCents} testID="order-total" style={styles.totalPrice} />
+        {isStale ? <StaleNotice lastUpdatedLabel={lastUpdatedLabel} /> : null}
+
         {!etaHidden ? (
-          <AppText variant="body">
-            Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
-          </AppText>
+          estWindow ? (
+            <>
+              <AppText variant="body" testID="order-eta">
+                Llega entre {estWindow.fromLabel} y {estWindow.toLabel}
+              </AppText>
+              {isRunningLate(order, new Date()) ? (
+                <AppText variant="label" testID="order-running-late">
+                  Se está demorando un poco más de lo esperado.
+                </AppText>
+              ) : null}
+            </>
+          ) : (
+            <AppText variant="body">
+              Llega en {order.etaMinMinutes}–{order.etaMaxMinutes} min
+            </AppText>
+          )
         ) : null}
+
+        <StatusTimeline steps={trackingSteps(order)} />
+
+        {showDeliveryCode ? <DeliveryCode code={order.deliveryCode} /> : null}
+
+        <Price cents={order.totalCents} testID="order-total" style={styles.totalPrice} />
 
         {stillAwaitingPayment ? (
           <AppButton

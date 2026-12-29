@@ -57,12 +57,51 @@ const BASE_ORDER: OrderDto = {
   discounts: [],
   createdAt: new Date().toISOString(),
   deliveryCode: 'AB12',
-  statusHistory: [],
+  // Task 7: una fila de `accepted` ya cumplida a las 19:45 — mismos valores
+  // que `order-timeline.test.ts` (Task 4), para poder reusar sus horas
+  // exactas acá. El `status` de arriba se queda en `pending_acceptance` a
+  // propósito: lo que importa para `trackingSteps`/`estimatedWindow` es el
+  // historial, no el estado actual, y los tests viejos de este archivo
+  // dependen de que ese `status` por defecto siga siendo `pending_acceptance`.
+  statusHistory: [
+    { status: 'pending_acceptance', at: '2026-12-28T19:00:00-03:00' },
+    { status: 'accepted', at: '2026-12-28T19:45:00-03:00' },
+  ],
   rating: null,
 };
 
 function syncCalls() {
   return (api.syncPayment as jest.Mock).mock.calls;
+}
+
+/**
+ * Monta la pantalla con `BASE_ORDER` (más los overrides) y espera a que esté
+ * lista — Task 7. Mismo mecanismo que el resto del archivo (`jest.spyOn` +
+ * `mockResolvedValue` sobre `api.order`), sólo empaquetado en un helper para
+ * no repetirlo en cada test nuevo.
+ */
+async function pantallaLista(overrides: Partial<OrderDto> = {}) {
+  const order = { ...BASE_ORDER, ...overrides };
+  (api.order as jest.Mock).mockResolvedValue(order);
+  // Si el `status` de arriba es `pending_payment`, `useOrder` dispara su
+  // propio lazo de verificación (Task 15) — sin mockear `syncPayment` acá
+  // también, ese `POST .../payment/sync` pasaría por MSW y traería el
+  // `fakeOrder` de `test/handlers.ts` (en `pending_acceptance`, un estado
+  // vivo), pisando el `status` que este test eligió a propósito. Mismo
+  // motivo que el mock equivalente de `order-live.test.ts`.
+  (api.syncPayment as jest.Mock).mockResolvedValue(order);
+  await render(<OrderScreen />);
+  await screen.findByText(`Pedido #${BASE_ORDER.orderNumber}`);
+}
+
+/**
+ * Simula que la red se cae: `api.order` empieza a fallar y el reloj avanza
+ * lo suficiente (90 s) para que el hook (`useOrder`, Task 6) marque el
+ * pedido como viejo — el umbral real es 45 s (`ORDER_STALE_THRESHOLD_MS`).
+ */
+async function caerLaRed() {
+  (api.order as jest.Mock).mockRejectedValue(new NetworkError('sin red'));
+  await jest.advanceTimersByTimeAsync(90_000);
 }
 
 beforeEach(() => {
@@ -280,5 +319,69 @@ describe('OrderScreen — pedido recibido', () => {
     await fireEvent.press(retryButton);
 
     expect(await screen.findByText('Pedido #1043')).toBeOnTheScreen();
+  });
+});
+
+/**
+ * Task 7 de la rebanada 3 (seguimiento), §7.7 del spec: los pasos, el
+ * tiempo estimado, el código de entrega y el aviso de "viejo" en esta misma
+ * pantalla, ya enganchados a `trackingSteps`/`estimatedWindow`/
+ * `statusHeadline` (Task 4) e `isStale`/`lastUpdatedLabel` (Task 6).
+ */
+describe('OrderScreen — seguimiento', () => {
+  test('muestra los tres pasos, con la hora de los cumplidos', async () => {
+    await pantallaLista();
+
+    expect(screen.getByTestId('order-step-confirmado')).toHaveTextContent('19:45');
+    expect(screen.getByTestId('order-step-entregado')).toBeOnTheScreen();
+  });
+
+  test('el titular no dice "listo" aunque el pedido esté listo', async () => {
+    await pantallaLista({ status: 'ready' });
+
+    expect(screen.getByTestId('order-status')).toHaveTextContent('El local está preparando tu pedido.');
+    expect(screen.queryByText(/listo/i)).toBeNull();
+  });
+
+  test('muestra el tiempo estimado como dos horas, recién con el pedido confirmado', async () => {
+    // Mismos valores que `order-timeline.test.ts` (accepted 19:45, zona
+    // 10–20 min) para llegar a la ventana exacta del brief.
+    await pantallaLista({ status: 'accepted', etaMinMinutes: 10, etaMaxMinutes: 20 });
+
+    expect(screen.getByTestId('order-eta')).toHaveTextContent('Llega entre 19:55 y 20:05');
+  });
+
+  test('no muestra horas mientras el local no confirmó', async () => {
+    await pantallaLista({ status: 'pending_acceptance' });
+
+    expect(screen.queryByTestId('order-eta')).toBeNull();
+  });
+
+  test('muestra el código de entrega una vez confirmado el pedido', async () => {
+    await pantallaLista({ status: 'accepted', deliveryCode: 'K7M4' });
+
+    expect(screen.getByTestId('order-delivery-code')).toHaveTextContent('K7M4');
+  });
+
+  test('no muestra el código mientras se verifica el pago', async () => {
+    await pantallaLista({ status: 'pending_payment' });
+
+    expect(screen.queryByTestId('order-delivery-code')).toBeNull();
+  });
+
+  test('no muestra el código una vez entregado el pedido', async () => {
+    await pantallaLista({ status: 'delivered' });
+
+    expect(screen.queryByTestId('order-delivery-code')).toBeNull();
+  });
+
+  test('avisa cuando los datos quedaron viejos', async () => {
+    await pantallaLista();
+
+    await act(async () => {
+      await caerLaRed();
+    });
+
+    expect(screen.getByTestId('order-stale')).toBeOnTheScreen();
   });
 });
