@@ -4,3 +4,7 @@ dist/
 .superpowers/
 *.log
 backend/uploads/
+
+# Archivos .env adicionales (ej. conexiones a bases remotas para pruebas)
+backend/.env.*
+!backend/.env.example
