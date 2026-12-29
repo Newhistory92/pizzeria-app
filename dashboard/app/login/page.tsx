@@ -83,7 +83,7 @@ export default function LoginPage() {
           ref={buttonContainerRef}
           aria-label="Iniciar sesión con Google"
           aria-busy={isLoading}
-          className={isLoading ? 'pointer-events-none opacity-50' : undefined}
+          className={isLoading ? 'pointer-events-none' : undefined}
         />
 
         {isLoading && (
