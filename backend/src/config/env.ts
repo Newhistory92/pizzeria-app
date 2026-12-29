@@ -38,6 +38,51 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => (value === '' ? undefined : value)),
+  // Las cuatro variables de R2 son opcionales como grupo (ver
+  // `.superRefine` más abajo): sin ellas, `ProductImageService` sigue
+  // guardando en disco (`UPLOADS_DIR`), como antes — así el desarrollo
+  // local no necesita una cuenta de Cloudflare. Mismo `.transform` que
+  // `EXPO_ACCESS_TOKEN` para que una variable dejada en blanco en `.env` no
+  // cuente como "está seteada".
+  R2_ACCOUNT_ID: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
+  R2_BUCKET: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
+  R2_API_TOKEN: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
+  R2_PUBLIC_URL: z
+    .string()
+    .optional()
+    .transform((value) => (value === '' ? undefined : value)),
+}).superRefine((value, ctx) => {
+  const r2Fields = {
+    R2_ACCOUNT_ID: value.R2_ACCOUNT_ID,
+    R2_BUCKET: value.R2_BUCKET,
+    R2_API_TOKEN: value.R2_API_TOKEN,
+    R2_PUBLIC_URL: value.R2_PUBLIC_URL,
+  };
+  const setFields = Object.entries(r2Fields).filter(([, v]) => v !== undefined);
+  // Grupo "todo o nada": si se configuró R2 a medias (ej. se cargó el
+  // bucket pero no el token), es casi seguro un error de configuración —
+  // mejor fallar rápido al arrancar que subir fotos silenciosamente mal.
+  if (setFields.length > 0 && setFields.length < Object.keys(r2Fields).length) {
+    const missing = Object.entries(r2Fields)
+      .filter(([, v]) => v === undefined)
+      .map(([key]) => key);
+    for (const key of missing) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [key],
+        message: `${key} es obligatoria cuando se configura almacenamiento en R2 (faltan: ${missing.join(', ')})`,
+      });
+    }
+  }
 });
 
 export type Env = {
@@ -60,6 +105,17 @@ export type Env = {
    * Expo se activó la seguridad reforzada de la API de push (Task 5).
    */
   EXPO_ACCESS_TOKEN?: string;
+  /**
+   * Las cuatro son opcionales como grupo: presentes todas, `ProductImageService`
+   * sube las fotos a Cloudflare R2 vía su API REST (token Bearer, sin SDK,
+   * mismo patrón que `MercadoPagoHttpClient`); ausentes todas, sigue
+   * guardando en `UPLOADS_DIR` como antes.
+   */
+  R2_ACCOUNT_ID?: string;
+  R2_BUCKET?: string;
+  R2_API_TOKEN?: string;
+  /** Base pública del bucket (ej. el subdominio r2.dev), sin barra final. */
+  R2_PUBLIC_URL?: string;
 };
 
 /**
@@ -92,5 +148,9 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): Env {
     APP_DEEP_LINK_BASE: parsed.APP_DEEP_LINK_BASE,
     QUOTE_TOKEN_SECRET: parsed.QUOTE_TOKEN_SECRET,
     EXPO_ACCESS_TOKEN: parsed.EXPO_ACCESS_TOKEN,
+    R2_ACCOUNT_ID: parsed.R2_ACCOUNT_ID,
+    R2_BUCKET: parsed.R2_BUCKET,
+    R2_API_TOKEN: parsed.R2_API_TOKEN,
+    R2_PUBLIC_URL: parsed.R2_PUBLIC_URL,
   };
 }

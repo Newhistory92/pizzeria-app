@@ -29,6 +29,11 @@ export interface StoredProductImage {
  * Procesa y guarda la foto de un producto en dos tamaños WebP (detalle
  * 1200px de ancho, tarjeta 600px).
  *
+ * **Almacenamiento:** en disco (`UPLOADS_DIR`) si no hay variables `R2_*`
+ * configuradas (desarrollo local); en un bucket de Cloudflare R2 si las
+ * cuatro están presentes (producción — el disco de Render es efímero entre
+ * despliegues). Ver `loadEnv` para el chequeo de que el grupo esté completo.
+ *
  * **Seguridad (Task 10, sensible — subida de archivos):**
  * - El tipo de archivo lo determina `sharp` decodificando el contenido
  *   real; nunca se confía en el `Content-Type` que manda el cliente ni en
@@ -57,15 +62,28 @@ export class ProductImageService {
 
     const [detailBuffer, cardBuffer] = await this.renderSizes(buffer);
 
-    const uploadsDir = resolve(this.env.UPLOADS_DIR);
-    await mkdir(uploadsDir, { recursive: true });
-
     // Nombre 100% server-generado: el nombre del cliente queda descartado
     // por completo apenas llega el archivo (ver `renderSizes`, que sólo
     // recibe el buffer de bytes, nunca el filename).
     const uuid = randomUUID();
     const detailFilename = `${uuid}-detail.webp`;
     const cardFilename = `${uuid}-card.webp`;
+
+    if (this.env.R2_BUCKET) {
+      return this.storeToR2(detailFilename, detailBuffer, cardFilename, cardBuffer);
+    }
+    return this.storeToDisk(detailFilename, detailBuffer, cardFilename, cardBuffer);
+  }
+
+  /** Guarda en `UPLOADS_DIR` — el camino de siempre, usado cuando R2 no está configurado (desarrollo local). */
+  private async storeToDisk(
+    detailFilename: string,
+    detailBuffer: Buffer,
+    cardFilename: string,
+    cardBuffer: Buffer,
+  ): Promise<StoredProductImage> {
+    const uploadsDir = resolve(this.env.UPLOADS_DIR);
+    await mkdir(uploadsDir, { recursive: true });
 
     await writeFile(join(uploadsDir, detailFilename), detailBuffer);
     await writeFile(join(uploadsDir, cardFilename), cardBuffer);
@@ -75,6 +93,50 @@ export class ProductImageService {
       imageUrl: `${base}/uploads/${detailFilename}`,
       imageThumbUrl: `${base}/uploads/${cardFilename}`,
     };
+  }
+
+  /**
+   * Sube a un bucket de Cloudflare R2 vía su API REST (token Bearer de
+   * Cloudflare, no el par de llaves S3) — mismo patrón que
+   * `MercadoPagoHttpClient`: `fetch` nativo, sin SDK. Usado en producción
+   * (Render), donde el disco local es efímero entre despliegues.
+   */
+  private async storeToR2(
+    detailFilename: string,
+    detailBuffer: Buffer,
+    cardFilename: string,
+    cardBuffer: Buffer,
+  ): Promise<StoredProductImage> {
+    await Promise.all([
+      this.putR2Object(detailFilename, detailBuffer),
+      this.putR2Object(cardFilename, cardBuffer),
+    ]);
+
+    const base = this.env.R2_PUBLIC_URL!.replace(/\/+$/, '');
+    return {
+      imageUrl: `${base}/${detailFilename}`,
+      imageThumbUrl: `${base}/${cardFilename}`,
+    };
+  }
+
+  private async putR2Object(key: string, body: Buffer): Promise<void> {
+    const url = `https://api.cloudflare.com/client/v4/accounts/${this.env.R2_ACCOUNT_ID}/r2/buckets/${this.env.R2_BUCKET}/objects/${key}`;
+    const response = await fetch(url, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${this.env.R2_API_TOKEN}`,
+        'Content-Type': 'image/webp',
+      },
+      // `Uint8Array.from` en vez del `Buffer` tal cual: el tipo `BodyInit`
+      // de `fetch` no reconoce la variante genérica de `Buffer` de Node 22.
+      body: Uint8Array.from(body),
+    });
+
+    if (!response.ok) {
+      throw new Error(
+        `Cloudflare R2 respondió ${response.status} al subir ${key}`,
+      );
+    }
   }
 
   /**
