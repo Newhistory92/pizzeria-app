@@ -4,9 +4,11 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
 import { CartBar } from '@/components/cart/cart-bar';
+import { ActiveOrderBanner } from '@/components/order/active-order-banner';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { useActiveOrder } from '@/hooks/use-active-order';
 import { usePromotions } from '@/hooks/use-promotions';
 import { useStoreStatus } from '@/hooks/use-store-status';
 import { useZones } from '@/hooks/use-zones';
@@ -28,6 +30,12 @@ import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
  * El acceso al catálogo (Task 13) queda siempre habilitado, incluso con el
  * local cerrado o pausado: el dueño decide si acepta el pedido recién al
  * finalizar la compra, no acá.
+ *
+ * Task 9 de la rebanada 3 (seguimiento): la franja del pedido en curso
+ * (`ActiveOrderBanner`) es una pieza aparte, independiente de todo lo de
+ * arriba — mismo espíritu de "separar en vez de combinar en un solo
+ * mensaje". Va primera, arriba de todo, y sólo se muestra si
+ * `useActiveOrder` encontró un pedido en curso.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -35,6 +43,7 @@ export default function HomeScreen() {
   const { status } = useStoreStatus();
   const { promotions } = usePromotions();
   const { zones } = useZones();
+  const { order: activeOrder } = useActiveOrder();
 
   const selectedZone = useMemo(
     () => zones.find((zone) => zone.id === cart.zoneId) ?? null,
@@ -52,6 +61,8 @@ export default function HomeScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <ScrollView contentContainerStyle={styles.content}>
+        {activeOrder ? <ActiveOrderBanner order={activeOrder} /> : null}
+
         <AppText variant="display" style={styles.title}>
           {BRAND_NAME}
         </AppText>

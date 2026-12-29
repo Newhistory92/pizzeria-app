@@ -18,8 +18,19 @@ jest.mock('@/store/cart', () => ({
   useCart: () => mockUseCart(),
 }));
 
+// Task 9 de la rebanada 3 (seguimiento): el inicio ahora necesita
+// `useSession()` (vía `useActiveOrder`, para la franja del pedido en
+// curso) — mismo mock que `order-screen.test.tsx` usa para no tirar
+// "useSession() necesita un <SessionProvider>". Sin usuario: ninguno de
+// estos tests ejercita la franja (eso vive en `active-order-banner.test.tsx`),
+// así que alcanza con una sesión sin loguear para que `useActiveOrder` no
+// pida nada.
+jest.mock('@/store/session', () => ({
+  useSession: () => ({ user: null, isHydrated: true, signIn: jest.fn(), signOut: jest.fn() }),
+}));
+
 // Importado después de los jest.mock de arriba — la pantalla depende de
-// expo-router y store/cart, ambos interceptados.
+// expo-router, store/cart y store/session, todos interceptados.
 // eslint-disable-next-line import/first
 import HomeScreen from '@/app/(customer)/index';
 

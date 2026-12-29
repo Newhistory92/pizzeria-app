@@ -94,6 +94,16 @@ export const api = {
     return apiFetch<OrderDto>(`/orders/${encodeURIComponent(id)}`);
   },
 
+  /**
+   * Task 9 de la rebanada 3 (seguimiento), §7.7 del spec: todos los pedidos
+   * del usuario logueado, más nuevo primero (`orders.controller.ts:112`,
+   * registrada antes de `:id` a propósito para que `"mine"` no caiga en esa
+   * ruta). La usa `useActiveOrder` para la franja del inicio.
+   */
+  myOrders(): Promise<OrderDto[]> {
+    return apiFetch<OrderDto[]>('/orders/mine');
+  },
+
   syncPayment(id: string): Promise<OrderDto> {
     return apiFetch<OrderDto>(`/orders/${encodeURIComponent(id)}/payment/sync`, {
       method: 'POST',
