@@ -3,6 +3,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
 import { DeliveryCode } from '@/components/order/delivery-code';
+import { RatingForm } from '@/components/order/rating-form';
 import { StaleNotice } from '@/components/order/stale-notice';
 import { StatusTimeline } from '@/components/order/status-timeline';
 import { AppButton } from '@/components/ui/button';
@@ -193,6 +194,11 @@ export default function OrderScreen() {
             onPress={handleRestoreCart}
           />
         ) : null}
+
+        {/* §7.7 del spec: la calificación va debajo de todo, y sólo una vez
+            entregado el pedido — `RatingForm` decide por su cuenta si eso
+            significa mostrar el formulario o las estrellas ya puestas. */}
+        {order.status === 'delivered' ? <RatingForm orderId={order.id} rating={order.rating} /> : null}
       </View>
     </SafeAreaView>
   );

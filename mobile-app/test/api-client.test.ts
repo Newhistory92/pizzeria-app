@@ -173,6 +173,12 @@ describe('api client', () => {
     }
   });
 
+  it('un 201 sin cuerpo no tira al parsear — Task 8: POST .../rating responde así', async () => {
+    server.use(http.post(url('/orders/ord-1/rating'), () => new HttpResponse(null, { status: 201 })));
+
+    await expect(api.rateOrder('ord-1', 5, null)).resolves.toBeUndefined();
+  });
+
   afterEach(() => setAuthToken(null));
 
   it('manda Authorization cuando hay token de sesión', async () => {

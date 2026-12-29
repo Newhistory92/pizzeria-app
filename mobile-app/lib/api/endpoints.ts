@@ -103,4 +103,20 @@ export const api = {
   loyalty(): Promise<LoyaltyBalanceDto> {
     return apiFetch<LoyaltyBalanceDto>('/loyalty/me');
   },
+
+  /**
+   * Calificación del pedido entregado (Task 8 de la rebanada 3,
+   * §7.7 del spec). Responde 201 sin cuerpo. No trata el 409 (alguien
+   * calificó este mismo pedido desde otro dispositivo) como nada especial
+   * acá — lo deja pasar como el `ApiError` que ya es, igual que cualquier
+   * otro método de este objeto; es quien llama (`rating-form.tsx`) el que
+   * decide tratarlo como éxito.
+   */
+  rateOrder(id: string, stars: number, comment: string | null): Promise<void> {
+    return apiFetch<void>(`/orders/${encodeURIComponent(id)}/rating`, {
+      method: 'POST',
+      headers: JSON_HEADERS,
+      body: JSON.stringify({ stars, comment }),
+    });
+  },
 };

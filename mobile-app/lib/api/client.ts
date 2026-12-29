@@ -117,5 +117,14 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
     return undefined as T;
   }
 
-  return (await response.json()) as T;
+  // Mismo caso que el 204 de arriba pero con otro status: `rateOrder`
+  // (Task 8) le pega a `POST .../rating`, que responde 201 sin cuerpo.
+  // `response.json()` directo tira ("Unexpected end of JSON input") con un
+  // body vacío — sin este chequeo, un 201 exitoso se vería como un error de
+  // parseo en vez del éxito que fue.
+  const text = await response.text();
+  if (text.length === 0) {
+    return undefined as T;
+  }
+  return JSON.parse(text) as T;
 }
