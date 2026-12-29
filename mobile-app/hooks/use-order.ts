@@ -1,8 +1,39 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
 
 import { NetworkError } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
+import { isLiveOrder } from '@/lib/orders/timeline';
+import { subscribeToOrder } from '@/lib/realtime/order-socket';
+import { useSession } from '@/store/session';
 import type { OrderDto } from '@/types/api';
+
+/**
+ * Task 6 de la rebanada 3 (seguimiento), §7.4/§8 del spec: mientras el
+ * pedido está "vivo" (`isLiveOrder`, Task 4 — entre `pending_acceptance` y
+ * `on_the_way`), se mantiene fresco con tres mecanismos además del canal:
+ * una recarga periódica, una recarga al volver la app al frente y una al
+ * reconectar el canal (Task 5). `pending_payment` queda afuera a propósito
+ * (ver el comentario de `useOrder` más abajo): ese estado ya tiene su propio
+ * lazo de verificación de pago, con su propia cadencia.
+ */
+export const LIVE_ORDER_RELOAD_INTERVAL_MS = 20_000;
+
+/**
+ * Umbral para marcar el pedido como "viejo" (`isStale`) cuando pasó un rato
+ * sin poder actualizarlo. Queda a criterio (§8 del spec) — elegido bastante
+ * por debajo de la recarga periódica para que un par de intentos fallidos
+ * seguidos (no uno solo, que podría ser una falla de red de un instante)
+ * ya lo prendan, dándole tiempo a Task 7 de avisarle al cliente.
+ */
+export const ORDER_STALE_THRESHOLD_MS = 45_000;
+
+/** `HH:MM` en hora local a partir de un instante absoluto en ms (mismo formato que `lib/orders/timeline.ts`). */
+function formatLocalTime(ms: number): string {
+  const date = new Date(ms);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
 
 /**
  * Pedido recibido y verificación del pago — Task 15, §7.8 y §8 del spec (la
@@ -31,6 +62,10 @@ export interface UseOrderResult {
   isVerifying: boolean;
   /** Dispara una verificación manual: vuelve a pedir el pedido entero (`api.order`) y, si sigue pendiente, lo resincroniza — no sólo el `syncPayment` — para cuando ya se llegó al tope. */
   recheck: () => void;
+  /** Hora `HH:MM` del último dato bueno, o null si todavía no hubo ninguno. */
+  lastUpdatedLabel: string | null;
+  /** `true` cuando hace rato que no se puede actualizar (Task 7 lo muestra). */
+  isStale: boolean;
 }
 
 export const PAYMENT_REJECTED_MESSAGE = 'El pago fue rechazado. Probá con otro método.';
@@ -72,6 +107,22 @@ export function useOrder(id: string): UseOrderResult {
   const [error, setError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<number | null>(null);
+  const [isStale, setIsStale] = useState(false);
+  const { isHydrated, user } = useSession();
+
+  // Ref espejo de `lastUpdatedAt`: el chequeo de frescura de la recarga en
+  // vivo (más abajo) corre dentro de un intervalo creado una sola vez por
+  // "racha" de pedido vivo — necesita el valor de ESTE instante, no el que
+  // tenía la clausura cuando se creó el intervalo (Review Focus: closure
+  // stale si se leyera el estado directo).
+  const lastUpdatedAtRef = useRef<number | null>(null);
+
+  const markFresh = useCallback(() => {
+    lastUpdatedAtRef.current = Date.now();
+    setLastUpdatedAt(lastUpdatedAtRef.current);
+    setIsStale(false);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -92,6 +143,7 @@ export function useOrder(id: string): UseOrderResult {
           return;
         }
         setOrder(result);
+        markFresh();
         if (result.status !== 'pending_payment') {
           // El servidor ya dijo lo que pasó (aprobado y avanzó, rechazado o
           // vencido) — no hay nada más que verificar.
@@ -141,6 +193,7 @@ export function useOrder(id: string): UseOrderResult {
           return;
         }
         setOrder(result);
+        markFresh();
         if (result.status === 'pending_payment') {
           if (isPaymentRejected(result)) {
             setError(PAYMENT_REJECTED_MESSAGE);
@@ -166,11 +219,92 @@ export function useOrder(id: string): UseOrderResult {
         clearTimeout(retryTimeout);
       }
     };
-  }, [id, reloadToken]);
+  }, [id, reloadToken, markFresh]);
+
+  // "Pedido en vivo" (Task 6, §7.4/§8 del spec): el canal en tiempo real
+  // (Task 5), la recarga periódica/de red y la frescura. Convive con el
+  // efecto de arriba sin tocarlo — éste sólo se activa cuando `order` ya se
+  // cargó y su `status` es uno de los de `isLiveOrder` (nunca
+  // `pending_payment`, que tiene su propio lazo arriba, ni un estado
+  // terminal). Depende del booleano `isLive`, no de `order` entero: así no
+  // se reabre el socket ni se reinicia el intervalo en cada actualización
+  // dentro de la misma racha de pedido vivo (p. ej. `accepted` → `ready`).
+  const isLive = order !== null && isLiveOrder(order.status);
+
+  useEffect(() => {
+    if (!id || !isLive) {
+      return;
+    }
+    if (!isHydrated || !user) {
+      // Sesión todavía no hidratada, o sin usuario: el handshake del socket
+      // (Task 5) manda el token de `getAuthToken()` — conectar antes de que
+      // haya uno de verdad arriesga que el gateway lo rechace y cierre el
+      // socket sin reintentar (ver brief de esta tarea).
+      return;
+    }
+
+    let cancelled = false;
+
+    const reload = async () => {
+      try {
+        const result = await api.order(id);
+        if (cancelled) {
+          return;
+        }
+        setOrder(result);
+        markFresh();
+      } catch {
+        if (cancelled) {
+          return;
+        }
+        const last = lastUpdatedAtRef.current;
+        if (last !== null && Date.now() - last > ORDER_STALE_THRESHOLD_MS) {
+          setIsStale(true);
+        }
+      }
+    };
+
+    const intervalId = setInterval(reload, LIVE_ORDER_RELOAD_INTERVAL_MS);
+
+    const unsubscribe = subscribeToOrder(id, {
+      onOrder: (incoming) => {
+        if (cancelled || incoming.id !== id) {
+          // Un `order:status` de otro pedido (sala equivocada, id viejo de
+          // una pantalla anterior) se descarta — nunca pisa el pedido actual.
+          return;
+        }
+        setOrder(incoming);
+        markFresh();
+      },
+      onConnectionChange: (connected) => {
+        if (connected) {
+          // Reconectar (o conectar por primera vez) es señal de que puede
+          // haber pasado algo mientras no había canal — misma razón que la
+          // recarga al volver al frente.
+          void reload();
+        }
+      },
+    });
+
+    const appStateSubscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void reload();
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      clearInterval(intervalId);
+      unsubscribe();
+      appStateSubscription.remove();
+    };
+  }, [id, isLive, isHydrated, user, markFresh]);
 
   const recheck = useCallback(() => {
     setReloadToken((token) => token + 1);
   }, []);
 
-  return { order, isLoading, error, isVerifying, recheck };
+  const lastUpdatedLabel = lastUpdatedAt === null ? null : formatLocalTime(lastUpdatedAt);
+
+  return { order, isLoading, error, isVerifying, recheck, lastUpdatedLabel, isStale };
 }
