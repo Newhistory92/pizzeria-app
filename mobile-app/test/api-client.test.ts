@@ -1,6 +1,6 @@
 import { http, HttpResponse } from 'msw';
 
-import { apiFetch, ApiError, API_BASE_URL, NetworkError, setAuthToken } from '@/lib/api/client';
+import { apiFetch, ApiError, API_BASE_URL, NetworkError, REQUEST_TIMEOUT_MS, setAuthToken } from '@/lib/api/client';
 import { api } from '@/lib/api/endpoints';
 import type {
   ActivePromotionDto,
@@ -187,6 +187,30 @@ describe('api client', () => {
     await apiFetch('/auth/me');
 
     expect(lastRequest().headers.get('authorization')).toBe('Bearer jwt-de-prueba');
+  });
+
+  it('aborta un pedido colgado pasado el timeout (Important 3 de la revisión final)', async () => {
+    // `fetch` nunca resuelve ni rechaza por su cuenta — sólo lo hace cuando
+    // se dispara su propio `AbortSignal`, que es justo lo que `apiFetch`
+    // tiene que armar y abortar pasado `REQUEST_TIMEOUT_MS`.
+    jest.useFakeTimers();
+    const fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(
+      (_input: RequestInfo | URL, init?: RequestInit) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        }),
+    );
+
+    const pending = apiFetch('/zones').catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS + 1_000);
+    const error = await pending;
+
+    expect(error).toBeInstanceOf(NetworkError);
+
+    fetchSpy.mockRestore();
+    jest.useRealTimers();
   });
 
   it('no manda Authorization cuando no hay sesión', async () => {

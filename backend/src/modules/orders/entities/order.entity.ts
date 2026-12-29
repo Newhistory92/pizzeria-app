@@ -158,6 +158,15 @@ export class Order {
   @Column({ name: 'quote_jti', type: 'uuid', nullable: true })
   quoteJti: string | null;
 
+  // Minor de la revisión final de la rebanada 3 (seguimiento): columna
+  // agregada por la migración `OrdersDeliveryCode1797400000000`, con su
+  // propio default generado por la base (`gen_delivery_code()`, ver esa
+  // migración) — nunca por código de aplicación. Declarada acá sólo para que
+  // un futuro `migration:generate` no la vea como drift a borrar, mismo
+  // motivo que `quoteJti` arriba.
+  @Column({ name: 'delivery_code', type: 'varchar', length: 4 })
+  deliveryCode: string;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

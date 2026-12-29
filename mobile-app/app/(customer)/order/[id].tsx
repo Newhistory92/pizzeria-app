@@ -1,4 +1,4 @@
-import { ActivityIndicator, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 
@@ -11,7 +11,7 @@ import { Price } from '@/components/ui/price';
 import { AppText } from '@/components/ui/text';
 import { isPaymentRejected, useOrder } from '@/hooks/use-order';
 import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
-import { estimatedWindow, isLiveOrder, isRunningLate, statusHeadline, trackingSteps } from '@/lib/orders/timeline';
+import { isLiveOrder, statusHeadline, trackingHeadline, trackingSteps } from '@/lib/orders/timeline';
 import { colors, spacing } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
 import type { OrderStatus } from '@/types/api';
@@ -107,12 +107,14 @@ export default function OrderScreen() {
   // hay ancla válida. Si no hay fila `accepted` en el historial,
   // `estimatedWindow` ya devuelve `null` por su cuenta — no se inventa un
   // ancla alternativo.
-  const estWindow = etaHidden || order.status === 'pending_acceptance' ? null : estimatedWindow(order);
-  // Fix de revisión (§7.5): "si la hora de arriba del rango ya pasó... el
-  // texto cambia a que se está demorando" — reemplaza la ventana, nunca
-  // convive con ella. Seguir mostrando "llega entre 20:05 y 20:15" pasada
-  // esa hora es lo que el diseño llama burlarse del cliente.
-  const runningLate = estWindow !== null && isRunningLate(order, new Date());
+  // Important 2 de la revisión final: la decisión "ventana o aviso de
+  // demora, nunca las dos" ahora vive en `trackingHeadline` (Task 4,
+  // `lib/orders/timeline.ts`) — este archivo sólo decide CUÁNDO llamarla
+  // (nunca oculta por `etaHidden`/`pending_acceptance`), igual que antes.
+  const { window: estWindow, runningLate } =
+    etaHidden || order.status === 'pending_acceptance'
+      ? { window: null, runningLate: false }
+      : trackingHeadline(order, new Date());
 
   // El código de entrega (Task 1/2) sólo tiene sentido mientras el pedido
   // puede todavía llegar y el cliente puede necesitarlo en la puerta — el
@@ -128,7 +130,13 @@ export default function OrderScreen() {
 
   return (
     <SafeAreaView style={styles.safeArea}>
-      <View style={styles.content}>
+      {/* Important 8 de la revisión final: el formulario de calificación
+          trae un campo de texto cerca del final de la pantalla — sin
+          `ScrollView`, el teclado podía taparlo sin forma de desplazarse
+          hasta él. `keyboardShouldPersistTaps="handled"` deja que un toque
+          en un botón (p. ej. una estrella) cierre el teclado sin que haga
+          falta un segundo toque. */}
+      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
         <AppText variant="display">Pedido #{order.orderNumber}</AppText>
 
         {stillAwaitingPayment ? (
@@ -159,16 +167,14 @@ export default function OrderScreen() {
 
         {isStale ? <StaleNotice lastUpdatedLabel={lastUpdatedLabel} /> : null}
 
-        {estWindow ? (
-          runningLate ? (
-            <AppText variant="label" testID="order-running-late">
-              Se está demorando un poco más de lo esperado.
-            </AppText>
-          ) : (
-            <AppText variant="body" testID="order-eta">
-              Llega entre {estWindow.fromLabel} y {estWindow.toLabel}
-            </AppText>
-          )
+        {runningLate ? (
+          <AppText variant="label" testID="order-running-late">
+            Se está demorando un poco más de lo esperado.
+          </AppText>
+        ) : estWindow ? (
+          <AppText variant="body" testID="order-eta">
+            Llega entre {estWindow.fromLabel} y {estWindow.toLabel}
+          </AppText>
         ) : null}
 
         {showSteps ? <StatusTimeline steps={trackingSteps(order)} /> : null}
@@ -176,6 +182,13 @@ export default function OrderScreen() {
         {showDeliveryCode ? <DeliveryCode code={order.deliveryCode} /> : null}
 
         <Price cents={order.totalCents} testID="order-total" style={styles.totalPrice} />
+
+        {/* Important 7.1 de la revisión final: la dirección de entrega está
+            en el mockup de §7.7 (abajo de todo, debajo del total) pero
+            ninguna tarea de este plan la llegó a dibujar acá. */}
+        <AppText variant="body" testID="order-address">
+          {order.address.formattedAddress}
+        </AppText>
 
         {stillAwaitingPayment ? (
           <AppButton
@@ -199,7 +212,7 @@ export default function OrderScreen() {
             entregado el pedido — `RatingForm` decide por su cuenta si eso
             significa mostrar el formulario o las estrellas ya puestas. */}
         {order.status === 'delivered' ? <RatingForm orderId={order.id} rating={order.rating} /> : null}
-      </View>
+      </ScrollView>
     </SafeAreaView>
   );
 }

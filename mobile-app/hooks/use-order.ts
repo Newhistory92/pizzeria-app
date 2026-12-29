@@ -28,6 +28,18 @@ export const LIVE_ORDER_RELOAD_INTERVAL_MS = 20_000;
  */
 export const ORDER_STALE_THRESHOLD_MS = 45_000;
 
+/**
+ * Important 3 de la revisión final: antes, `isStale` sólo se prendía dentro
+ * del `catch` de la recarga en vivo — pero un pedido colgado (túnel medio
+ * muerto, sin timeout en `apiFetch` hasta este mismo fix) nunca cae ahí: la
+ * promesa de `api.order` no se resuelve ni rechaza nunca, así que ese
+ * `catch` tampoco corre jamás, y la pantalla seguía "viva" sin estarlo. Este
+ * chequeo corre aparte, sobre `lastUpdatedAtRef` directo, sin importar si el
+ * `reload` en vuelo terminó o no — bastante más seguido que el umbral de 45s
+ * para que la demora en avisar sea chica.
+ */
+export const STALE_CHECK_INTERVAL_MS = 5_000;
+
 /** `HH:MM` en hora local a partir de un instante absoluto en ms (mismo formato que `lib/orders/timeline.ts`). */
 function formatLocalTime(ms: number): string {
   const date = new Date(ms);
@@ -266,6 +278,15 @@ export function useOrder(id: string): UseOrderResult {
 
     const intervalId = setInterval(reload, LIVE_ORDER_RELOAD_INTERVAL_MS);
 
+    // Important 3 de la revisión final: chequeo de frescura independiente
+    // del `reload` de arriba — ver el comentario de `STALE_CHECK_INTERVAL_MS`.
+    const staleCheckIntervalId = setInterval(() => {
+      const last = lastUpdatedAtRef.current;
+      if (last !== null && Date.now() - last > ORDER_STALE_THRESHOLD_MS) {
+        setIsStale(true);
+      }
+    }, STALE_CHECK_INTERVAL_MS);
+
     const unsubscribe = subscribeToOrder(id, {
       onOrder: (incoming) => {
         if (cancelled || incoming.id !== id) {
@@ -295,6 +316,7 @@ export function useOrder(id: string): UseOrderResult {
     return () => {
       cancelled = true;
       clearInterval(intervalId);
+      clearInterval(staleCheckIntervalId);
       unsubscribe();
       appStateSubscription.remove();
     };

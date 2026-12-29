@@ -600,8 +600,11 @@ describe('Lista de pedidos del repartidor (e2e)', () => {
       });
 
       it('rechaza un código incorrecto sin entregar el pedido', async () => {
-        await request(server).post(`/rider/orders/${terceroEnCaminoId}/delivered`)
+        const res = await request(server).post(`/rider/orders/${terceroEnCaminoId}/delivered`)
           .set(auth(riderToken)).send({ code: 'ZZZZ' }).expect(400);
+        // Minor de la revisión final (§7.2 del spec): el mensaje tiene que
+        // decir que el código no coincide, no que sea genéricamente inválido.
+        expect(res.body.message).toMatch(/no coincide/i);
         const [{ status }] = await dataSource.query(
           `select status from orders where id = $1`, [terceroEnCaminoId],
         );

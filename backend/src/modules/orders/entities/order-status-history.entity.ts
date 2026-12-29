@@ -2,6 +2,7 @@ import {
   Column,
   CreateDateColumn,
   Entity,
+  Index,
   JoinColumn,
   ManyToOne,
   PrimaryGeneratedColumn,
@@ -19,7 +20,11 @@ export class OrderStatusHistory {
   @PrimaryGeneratedColumn('uuid')
   id: string;
 
+  // Minor de la revisión final de la rebanada 3 (seguimiento): índice
+  // agregado por la migración `OrderStatusHistoryOrderIdIndex1797500000000`
+  // — se consulta en cada carga de pedido (`statusHistory` del `OrderDto`).
   @Column({ name: 'order_id', type: 'uuid' })
+  @Index('IDX_order_status_history_order_id')
   orderId: string;
 
   @ManyToOne(() => Order, { onDelete: 'CASCADE' })

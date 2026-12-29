@@ -105,6 +105,35 @@ export function isRunningLate(order: OrderDto, now: Date): boolean {
   return now.getTime() > upperBoundMs;
 }
 
+export interface TrackingHeadline {
+  /**
+   * La ventana de ETA a mostrar, o `null` si no corresponde — ya sea porque
+   * todavía no hay ancla (`estimatedWindow` ya resuelve ese caso) o porque el
+   * pedido está demorado (`runningLate`, abajo): nunca las dos cosas juntas.
+   */
+  window: EstimatedWindow | null;
+  /** `true` si pasó la hora de arriba del rango y el pedido sigue sin llegar. */
+  runningLate: boolean;
+}
+
+/**
+ * Hallazgo Important 2 de la revisión final: `order/[id].tsx` (Task 7, fix de
+ * revisión) ya resolvía bien "la ventana, o el aviso de demora en su lugar,
+ * nunca las dos" (§7.5 del spec) pero esa lógica vivía inline en la pantalla
+ * y nunca se reusó en `active-order-banner.tsx` — la franja del inicio
+ * seguía mostrando una ventana vencida. Este helper junta
+ * `estimatedWindow`/`isRunningLate` en una sola decisión, para que ambos
+ * lugares la llamen igual en vez de reimplementarla cada uno a su manera.
+ */
+export function trackingHeadline(order: OrderDto, now: Date): TrackingHeadline {
+  const window = estimatedWindow(order);
+  if (window === null) {
+    return { window: null, runningLate: false };
+  }
+  const runningLate = isRunningLate(order, now);
+  return { window: runningLate ? null : window, runningLate };
+}
+
 /**
  * Reemplazo del `STATUS_TEXT` que vivía en `app/(customer)/order/[id].tsx`:
  * mismos textos para `rejected`/`cancelled`/`expired`, y `accepted`/`ready`

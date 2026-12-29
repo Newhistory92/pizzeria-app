@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState } from 'react-native';
+import { useFocusEffect } from 'expo-router';
 
 import { api } from '@/lib/api/endpoints';
 import { isLiveOrder } from '@/lib/orders/timeline';
@@ -47,39 +49,67 @@ function pickActiveOrder(orders: OrderDto[]): OrderDto | null {
   );
 }
 
+/**
+ * Hallazgo Important 1 de la revisión final: este efecto sólo dependía de
+ * `[userId, isHydrated]`, así que pedía una sola vez al montar y nunca más —
+ * pero el `Stack` de expo-router no desmonta pantallas por defecto
+ * (`unmountOnBlur: false`), así que un cliente que hace un pedido y vuelve al
+ * inicio seguía viendo el inicio sin franja (o, peor, una franja vieja que ya
+ * no corresponde) hasta que cerrara y volviera a abrir la app. `load` ahora
+ * se dispara también al volver el foco a esta pantalla (`useFocusEffect`,
+ * re-exportado por `expo-router`) y al volver la app al frente (`AppState`,
+ * mismo patrón que ya usa `hooks/use-order.ts`).
+ */
 export function useActiveOrder(): UseActiveOrderResult {
   const { user, isHydrated } = useSession();
   const [order, setOrder] = useState<OrderDto | null>(null);
   const userId = user?.id ?? null;
+  const mountedRef = useRef(true);
 
-  useEffect(() => {
+  useEffect(
+    () => () => {
+      mountedRef.current = false;
+    },
+    [],
+  );
+
+  const load = useCallback(async () => {
     if (!isHydrated || !userId) {
-      setOrder(null);
+      if (mountedRef.current) {
+        setOrder(null);
+      }
       return;
     }
 
-    let cancelled = false;
-
-    (async () => {
-      try {
-        const orders = await api.myOrders();
-        if (!cancelled) {
-          setOrder(pickActiveOrder(orders));
-        }
-      } catch {
-        // Sin red, 401 (ya manejado por el gancho global) o cualquier otra
-        // falla: no hay nada que anunciar, no un error que mostrar — la
-        // franja es un atajo, no la pantalla de seguimiento en sí.
-        if (!cancelled) {
-          setOrder(null);
-        }
+    try {
+      const orders = await api.myOrders();
+      if (mountedRef.current) {
+        setOrder(pickActiveOrder(orders));
       }
-    })();
-
-    return () => {
-      cancelled = true;
-    };
+    } catch {
+      // Sin red, 401 (ya manejado por el gancho global) o cualquier otra
+      // falla: no hay nada que anunciar, no un error que mostrar — la
+      // franja es un atajo, no la pantalla de seguimiento en sí.
+      if (mountedRef.current) {
+        setOrder(null);
+      }
+    }
   }, [userId, isHydrated]);
+
+  useFocusEffect(
+    useCallback(() => {
+      void load();
+    }, [load]),
+  );
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (nextState) => {
+      if (nextState === 'active') {
+        void load();
+      }
+    });
+    return () => subscription.remove();
+  }, [load]);
 
   return { order };
 }

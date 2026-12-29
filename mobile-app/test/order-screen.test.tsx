@@ -434,4 +434,30 @@ describe('OrderScreen — seguimiento', () => {
 
     expect(screen.getByTestId('order-stale')).toBeOnTheScreen();
   });
+
+  test('muestra la dirección de entrega debajo del total (Important 7 de la revisión final)', async () => {
+    await pantallaLista({ address: { formattedAddress: 'Av. Libertador 1234', referenceNote: null } });
+
+    expect(screen.getByTestId('order-address')).toHaveTextContent('Av. Libertador 1234');
+  });
+
+  test('el código de entrega lleva la leyenda para el repartidor (Important 7 de la revisión final)', async () => {
+    await pantallaLista({ status: 'accepted', deliveryCode: 'K7M4' });
+
+    expect(screen.getByText(/decíselo al repartidor/i)).toBeOnTheScreen();
+  });
+
+  test('la pantalla sigue mostrando todo lo suyo envuelta en un scroll (Important 8 de la revisión final)', async () => {
+    // No hay forma de verificar desde un test unitario que el teclado deja
+    // de tapar el campo de comentario en un dispositivo real — eso queda
+    // pendiente de verificación manual (ver el informe de esta tarea). Esto
+    // sólo confirma que el cambio de layout (envolver todo en `ScrollView`)
+    // no se comió ningún testID existente.
+    await pantallaLista({ status: 'delivered', rating: null });
+
+    expect(screen.getByText('Pedido #1043')).toBeOnTheScreen();
+    expect(screen.getByTestId('order-total')).toBeOnTheScreen();
+    expect(screen.getByTestId('order-address')).toBeOnTheScreen();
+    expect(screen.getByTestId('order-rating-form')).toBeOnTheScreen();
+  });
 });

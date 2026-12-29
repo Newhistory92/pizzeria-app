@@ -8,8 +8,17 @@ import type { ActivePromotionDto, PublicZoneDto, StoreStatusResponse } from '@/t
 import { server } from './server';
 
 const mockPush = jest.fn();
+// Important 1 de la revisión final: `useActiveOrder` ahora llama a
+// `useFocusEffect` (re-exportado por `expo-router`) — sin este mock la
+// pantalla ni montaría. Ningún test de este archivo ejercita el refetch en
+// sí (eso vive en `active-order-banner.test.tsx`), así que alcanza con que
+// no rompa el montaje.
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
+  useFocusEffect: (cb: () => void) => {
+    // eslint-disable-next-line react-hooks/rules-of-hooks -- mock, no es un componente de React
+    require('react').useEffect(cb, [cb]);
+  },
 }));
 
 const mockUseCart = jest.fn();

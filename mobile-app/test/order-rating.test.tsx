@@ -171,6 +171,50 @@ describe('OrderScreen — calificación', () => {
     expect(screen.queryByText(/no pudimos/i)).toBeNull();
   });
 
+  it('un 409 muestra la calificación real guardada, no la que se tocó acá (Minor de la revisión final)', async () => {
+    (api.rateOrder as jest.Mock).mockRejectedValue(new ApiError(409, 'ya fue calificado'));
+    await pantallaLista({ status: 'delivered', rating: null });
+
+    // La calificación real, guardada por otro dispositivo, puede ser
+    // distinta a la que se tocó en éste — acá se tocan 5 estrellas pero el
+    // otro aparato puso 3; el refetch tiene que traer la de verdad.
+    (api.order as jest.Mock).mockResolvedValueOnce({
+      ...BASE_ORDER,
+      rating: { stars: 3, comment: 'de otro aparato', createdAt: AYER },
+    });
+
+    await pressStar(5);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('order-rating-submit'));
+    });
+
+    await waitFor(() => expect(screen.getByTestId('order-rating-given')).toBeOnTheScreen());
+    expect(screen.getByTestId('order-rating-given')).toHaveTextContent('★ ★ ★ ☆ ☆', { exact: false });
+  });
+
+  it('un fallo real (no 409) muestra un error y se puede reintentar (Important 6 de la revisión final)', async () => {
+    (api.rateOrder as jest.Mock).mockRejectedValueOnce(new ApiError(500, 'falló el servidor'));
+    await pantallaLista({ status: 'delivered', rating: null });
+
+    await pressStar(4);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('order-rating-submit'));
+    });
+
+    await waitFor(() => expect(screen.getByTestId('order-rating-error')).toBeOnTheScreen());
+    // El formulario sigue ahí (no se perdió la estrella tocada): se puede
+    // reintentar sin volver a elegir todo de nuevo.
+    expect(screen.getByTestId('order-rating-form')).toBeOnTheScreen();
+
+    (api.rateOrder as jest.Mock).mockResolvedValue(undefined);
+    await act(async () => {
+      fireEvent.press(screen.getByTestId('order-rating-submit'));
+    });
+
+    await waitFor(() => expect(screen.getByTestId('order-rating-given')).toBeOnTheScreen());
+    expect(screen.queryByTestId('order-rating-error')).toBeNull();
+  });
+
   it('muestra las estrellas ya puestas en vez del formulario', async () => {
     await pantallaLista({ status: 'delivered', rating: { stars: 4, comment: null, createdAt: AYER } });
 

@@ -168,6 +168,20 @@ describe('useOrder — pedido en vivo', () => {
     expect(api.order).toHaveBeenCalledTimes(2);
   });
 
+  it('se marca viejo aunque el pedido en vuelo nunca resuelva (Important 3 de la revisión final)', async () => {
+    const { result } = await renderUseOrder();
+
+    // `api.order` nunca resuelve ni rechaza — simula un túnel medio muerto,
+    // justo el caso que el `catch` de `reload` no puede ver por su cuenta.
+    (api.order as jest.Mock).mockReturnValue(new Promise(() => {}));
+
+    await act(async () => {
+      jest.advanceTimersByTime(60_000);
+    });
+
+    expect(result.current.isStale).toBe(true);
+  });
+
   it('se marca viejo cuando no se puede actualizar, y se recupera al lograrlo', async () => {
     const { result } = await renderUseOrder();
 

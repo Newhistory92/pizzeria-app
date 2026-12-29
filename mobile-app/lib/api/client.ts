@@ -72,6 +72,19 @@ export class NetworkError extends Error {
   }
 }
 
+/**
+ * Important 3 de la revisión final: `fetch` nunca tenía timeout propio — un
+ * túnel medio muerto (o cualquier otro pedido que se cuelga sin llegar a
+ * resolver ni a rechazar) dejaba la promesa en el aire para siempre. Sin
+ * esto, `useOrder` (`hooks/use-order.ts`) nunca entraba a su `catch` y la
+ * pantalla seguía "viva" mintiendo. 15s: bastante por debajo de la recarga
+ * periódica de 20s (§7.4 del spec) para que un pedido colgado falle y quede
+ * libre antes de que llegue el siguiente intento programado, y bastante por
+ * arriba de una request normal como para no abortar una respuesta lenta pero
+ * sana.
+ */
+export const REQUEST_TIMEOUT_MS = 15_000;
+
 async function extractErrorMessage(response: Response): Promise<string> {
   try {
     const body: unknown = await response.json();
@@ -91,10 +104,14 @@ async function extractErrorMessage(response: Response): Promise<string> {
 }
 
 export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+
   let response: Response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
+      signal: controller.signal,
       headers: {
         Accept: 'application/json',
         ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
@@ -102,7 +119,13 @@ export async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> 
       },
     });
   } catch (cause) {
+    // Una señal abortada por el timeout de arriba cae acá igual que
+    // cualquier otra falla de red: para quien llama no hay diferencia entre
+    // "no se pudo conectar" y "tardó demasiado" — las dos veces lo único que
+    // se puede hacer es ofrecer reintentar.
     throw new NetworkError(undefined, { cause });
+  } finally {
+    clearTimeout(timeoutId);
   }
 
   if (!response.ok) {

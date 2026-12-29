@@ -45,6 +45,7 @@ export function RatingForm({ orderId, rating: initialRating }: RatingFormProps) 
   const [stars, setStars] = useState(0);
   const [comment, setComment] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const submittingRef = useRef(false);
 
   if (rating) {
@@ -64,6 +65,7 @@ export function RatingForm({ orderId, rating: initialRating }: RatingFormProps) 
     }
     submittingRef.current = true;
     setIsSubmitting(true);
+    setErrorMessage(null);
     const trimmedComment = comment.trim();
     const commentToSend = trimmedComment.length > 0 ? trimmedComment : null;
     try {
@@ -73,12 +75,31 @@ export function RatingForm({ orderId, rating: initialRating }: RatingFormProps) 
       if (cause instanceof ApiError && cause.status === 409) {
         // Ya está calificado (otro dispositivo se nos adelantó) — es lo que
         // el cliente quería, así que se muestra igual que un envío propio.
-        setRating({ stars, comment: commentToSend, createdAt: new Date().toISOString() });
+        // Minor de la revisión final: la calificación real guardada por ese
+        // otro dispositivo puede ser distinta a la que se tocó acá (p. ej.
+        // tocó 5 pero el otro aparato puso 3) — mostrar las estrellas
+        // locales sería mentir, así que se refresca el pedido para traer la
+        // de verdad. Si ni siquiera eso se puede (sin red justo ahora), se
+        // muestra la local como último recurso: mejor eso que dejar al
+        // cliente de nuevo frente al formulario, que volvería a chocar con
+        // el mismo 409.
+        try {
+          const freshOrder = await api.order(orderId);
+          setRating(
+            freshOrder.rating ?? { stars, comment: commentToSend, createdAt: new Date().toISOString() },
+          );
+        } catch {
+          setRating({ stars, comment: commentToSend, createdAt: new Date().toISOString() });
+        }
         return;
       }
-      // Error real (de red o del servidor): se deja reintentar.
+      // Error real (de red o del servidor): se deja reintentar. Important 6
+      // de la revisión final: antes el botón volvía a su estado inicial sin
+      // decir nada — el cliente podía creer que ya se había mandado y se iba
+      // sin saber que su calificación no se guardó.
       submittingRef.current = false;
       setIsSubmitting(false);
+      setErrorMessage('no pudimos guardar tu calificación. probá de nuevo.');
     }
   };
 
@@ -115,6 +136,11 @@ export function RatingForm({ orderId, rating: initialRating }: RatingFormProps) 
         disabled={isSubmitting || stars === 0}
         onPress={handleSubmit}
       />
+      {errorMessage ? (
+        <AppText variant="label" testID="order-rating-error" style={styles.errorText}>
+          {errorMessage}
+        </AppText>
+      ) : null}
     </View>
   );
 }
@@ -134,6 +160,9 @@ const styles = StyleSheet.create({
     color: colors.doradoTostado,
   },
   starsGiven: {
+    color: colors.terracota,
+  },
+  errorText: {
     color: colors.terracota,
   },
   input: {

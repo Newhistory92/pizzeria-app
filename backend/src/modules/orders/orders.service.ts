@@ -1276,12 +1276,18 @@ export class OrdersService {
    * de excepción.
    */
   async assertDeliveryCode(orderId: string, code: unknown): Promise<void> {
+    // Minor de la revisión final: §7.2 del spec pide un mensaje que diga que
+    // el código no coincide, no que sea genéricamente "inválido" — ausente,
+    // mal formado o distinto comparten el mismo mensaje a propósito, para no
+    // filtrar por qué falló (ver el comentario de arriba).
+    const MENSAJE = 'El código de entrega no coincide.';
+
     if (typeof code !== 'string') {
-      throw new BadRequestException('Código de entrega inválido');
+      throw new BadRequestException(MENSAJE);
     }
     const normalized = code.trim().toUpperCase();
     if (normalized.length !== 4) {
-      throw new BadRequestException('Código de entrega inválido');
+      throw new BadRequestException(MENSAJE);
     }
 
     const [row]: Array<{ delivery_code: string }> = await this.dataSource.query(
@@ -1289,7 +1295,7 @@ export class OrdersService {
       [orderId],
     );
     if (!row || row.delivery_code.toUpperCase() !== normalized) {
-      throw new BadRequestException('Código de entrega inválido');
+      throw new BadRequestException(MENSAJE);
     }
   }
 

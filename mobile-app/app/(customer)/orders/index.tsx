@@ -5,7 +5,9 @@ import { useRouter } from 'expo-router';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { isPaymentRejected } from '@/hooks/use-order';
 import { useMyOrders } from '@/hooks/use-my-orders';
+import { useRedirectOnSignOut } from '@/hooks/use-redirect-on-sign-out';
 import { statusHeadline } from '@/lib/orders/timeline';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import type { OrderDto } from '@/types/api';
@@ -32,6 +34,12 @@ import type { OrderDto } from '@/types/api';
  */
 export default function MyOrdersScreen() {
   const router = useRouter();
+  // Hallazgo Important 4 de la revisión final: esta pantalla nunca llamaba a
+  // `useRedirectOnSignOut` — un cliente sin sesión que llegara acá (el botón
+  // "Mis pedidos" del inicio siempre está visible) se quedaba mirando "No
+  // pudimos cargar tus pedidos." con un "Reintentar" que iba a fallar
+  // siempre, sin ninguna salida hacia el login.
+  useRedirectOnSignOut();
   const { orders, isLoading, error, reload } = useMyOrders();
 
   const goToMenu = () => router.push('/(customer)/catalog');
@@ -91,6 +99,20 @@ export default function MyOrdersScreen() {
   );
 }
 
+/**
+ * Hallazgo Important 5 de la revisión final: `statusHeadline('pending_payment')`
+ * devuelve `''` a propósito (esa rama la resuelve la pantalla de detalle con
+ * su propio chequeo de `isPaymentRejected`) — pero esta lista nunca
+ * replicaba esa resolución, así que un pedido `pending_payment` se veía con
+ * la línea de estado en blanco. §7.7 del spec espera algún texto en todos.
+ */
+function orderStatusText(order: OrderDto): string {
+  if (order.status === 'pending_payment') {
+    return isPaymentRejected(order) ? 'Pago rechazado.' : 'Esperando el pago.';
+  }
+  return statusHeadline(order.status);
+}
+
 function OrderRow({ order, onPress }: { order: OrderDto; onPress: () => void }) {
   // Sólo un pedido entregado puede estar sin calificar — `rating` queda en
   // `null` hasta que el cliente la manda (Task 8). El formulario en sí vive
@@ -111,7 +133,7 @@ function OrderRow({ order, onPress }: { order: OrderDto; onPress: () => void }) 
       </View>
       <View style={styles.rowFooter}>
         <AppText variant="body" style={styles.rowStatus}>
-          {statusHeadline(order.status)}
+          {orderStatusText(order)}
           {pendingToRate ? ' Pendiente de calificar.' : ''}
         </AppText>
         <Price cents={order.totalCents} />
