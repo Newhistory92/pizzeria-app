@@ -167,7 +167,16 @@ function EditorErrorOverlay({ onClose }: { onClose: () => void }) {
         <p className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
           No se pudo cargar esta entidad para editarla.
         </p>
-        <button type="button" className={EDITOR_OVERLAY_CLOSE_BUTTON} onClick={onClose}>
+        {/*
+         * `onClick={() => onClose()}`, nunca `onClick={onClose}`: `onClose`
+         * acá es siempre `handleCloseEditor`, que desde que acepta
+         * `photoUploadErrorMessage?: string` (ver su comentario) recibiría
+         * el `SyntheticEvent` del click como si fuera ese mensaje si se lo
+         * pasara directo — `EditorErrorOverlay` tipa su propio prop como
+         * `() => void`, pero eso no cambia lo que pasa en runtime con la
+         * función real que le llega.
+         */}
+        <button type="button" className={EDITOR_OVERLAY_CLOSE_BUTTON} onClick={() => onClose()}>
           Cerrar
         </button>
       </div>
@@ -199,6 +208,22 @@ function MarketingScreen() {
    */
   const [serverBusinessDate, setServerBusinessDate] = useState<string | null>(null);
   const [editorTarget, setEditorTarget] = useState<EditorTarget | null>(null);
+  /**
+   * Mensaje de un fallo de imagen tras un guardado de datos exitoso del
+   * banner de una promoción (ver `PromotionEditor.onClose`) — mismo patrón
+   * que `photoUploadError` de `/productos`. Se limpia "ajustando estado
+   * durante el render" (mismo patrón que el `loadedKey` de los editores):
+   * cada apertura de editor crea un objeto `EditorTarget` nuevo (ver
+   * `handleEditRow`/`handleEditCombo`/`CatalogTab.onOpenEditor` más abajo),
+   * así que compararlo por referencia contra el último que se vio alcanza
+   * para detectar "se abrió un editor" sin necesitar un efecto.
+   */
+  const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
+  const [lastEditorTarget, setLastEditorTarget] = useState<EditorTarget | null>(null);
+  if (editorTarget !== null && editorTarget !== lastEditorTarget) {
+    setLastEditorTarget(editorTarget);
+    setPhotoUploadError(null);
+  }
 
   /**
    * Cadena del día comercial (la invariante central de esta pantalla, ver
@@ -291,8 +316,19 @@ function MarketingScreen() {
     setEditorTarget({ kind: 'combo', id: row.comboId });
   }
 
-  function handleCloseEditor() {
+  /**
+   * Contrato de `PromotionEditor.onClose` (igual que `ProductEditor.onClose`):
+   * `photoUploadErrorMessage` viene seteado SOLO cuando el guardado de datos
+   * salió bien pero la subida de la foto del banner después falló — nunca
+   * ante un cierre normal ni ante un fallo del propio guardado. Los otros
+   * tres editores (cupón/combo/premio) nunca mandan este argumento, así que
+   * para ellos esto es un `setEditorTarget(null)` liso.
+   */
+  function handleCloseEditor(photoUploadErrorMessage?: string) {
     setEditorTarget(null);
+    if (photoUploadErrorMessage) {
+      setPhotoUploadError(photoUploadErrorMessage);
+    }
   }
 
   const promotionLookup =
@@ -306,6 +342,12 @@ function MarketingScreen() {
       <h1 className="text-[length:var(--font-size-xl)] font-semibold text-[color:var(--color-text-primary)]">
         Marketing
       </h1>
+
+      {photoUploadError && (
+        <p role="alert" className="text-[length:var(--font-size-sm)] font-medium text-[color:var(--color-danger)]">
+          {photoUploadError}
+        </p>
+      )}
 
       <div
         role="tablist"

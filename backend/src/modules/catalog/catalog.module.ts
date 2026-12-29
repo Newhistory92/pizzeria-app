@@ -14,6 +14,9 @@ import { ProductImageService } from './product-image.service';
   providers: [CatalogService, ProductImageService, CombosService],
   // `CombosService` se exporta porque Task 4 (pedidos) lo necesita para
   // expandir combos a líneas reales antes de cotizar con `PricingService`.
-  exports: [CatalogService, CombosService],
+  // `ProductImageService` se exporta porque `PromotionsModule` lo reutiliza
+  // para el banner de promociones (Task 9 del plan de marketing) — mismo
+  // procesamiento WebP detalle/tarjeta, sin duplicarlo.
+  exports: [CatalogService, CombosService, ProductImageService],
 })
 export class CatalogModule {}

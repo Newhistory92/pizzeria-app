@@ -11,10 +11,10 @@ export interface UsePromotionsResult {
 }
 
 /**
- * Carga las promociones vigentes (Task 7: `api.activePromotions()`) para la
- * pantalla de inicio — Task 12. Se muestran tal cual llegan, como avisos de
- * texto con su nombre: `ActivePromotionDto` no tiene campo de imagen, así
- * que no hay foto que mostrar.
+ * Carga las promociones vigentes (`api.activePromotions()`). Usado tanto por
+ * la pantalla de inicio (aviso de texto con el nombre) como por
+ * `PromoBannerCarousel` en la pantalla de elegir zona (banner con foto,
+ * `imageUrl`/`imageThumbUrl` — `null` en una promoción sin foto cargada).
  */
 export function usePromotions(): UsePromotionsResult {
   const [promotions, setPromotions] = useState<ActivePromotionDto[]>([]);

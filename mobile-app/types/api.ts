@@ -53,6 +53,9 @@ export interface ActivePromotionDto {
   discountPercent: number | null;
   discountAmountCents: number | null;
   maxDiscountAmountCents: number | null;
+  /** Foto del banner, cargada desde el admin. `null` sin foto cargada. */
+  imageUrl: string | null;
+  imageThumbUrl: string | null;
 }
 
 // ---------------------------------------------------------------------------

@@ -3,9 +3,11 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, View } from 'reac
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
+import { PromoBannerCarousel } from '@/components/promotions/promo-banner-carousel';
 import { AppButton } from '@/components/ui/button';
 import { AppText } from '@/components/ui/text';
 import { Price } from '@/components/ui/price';
+import { usePromotions } from '@/hooks/use-promotions';
 import { useZones } from '@/hooks/use-zones';
 import { colors, radii, spacing, textOnBackground } from '@/lib/theme/tokens';
 import { useCart } from '@/store/cart';
@@ -21,6 +23,7 @@ export default function ZoneScreen() {
   const router = useRouter();
   const { cart, isHydrated, setZoneId } = useCart();
   const { zones, isLoading, error, reload, isLocating, locateZone } = useZones();
+  const { promotions } = usePromotions();
   const [selectedZoneId, setSelectedZoneId] = useState<string | null>(cart.zoneId);
   const [locationMessage, setLocationMessage] = useState<string | null>(null);
 
@@ -88,6 +91,8 @@ export default function ZoneScreen() {
         <AppText variant="body" style={styles.subtitle}>
           Así calculamos el costo y el tiempo de envío.
         </AppText>
+
+        <PromoBannerCarousel promotions={promotions} />
 
         <AppButton
           label={isLocating ? 'Buscando tu ubicación…' : 'Usar mi ubicación'}
