@@ -1,10 +1,11 @@
 import { useMemo } from 'react';
-import { ScrollView, StyleSheet, View } from 'react-native';
+import { Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
 import { CartBar } from '@/components/cart/cart-bar';
 import { ActiveOrderBanner } from '@/components/order/active-order-banner';
+import { PromoBannerCarousel } from '@/components/promotions/promo-banner-carousel';
 import { AppButton } from '@/components/ui/button';
 import { BrandLogo } from '@/components/ui/brand-logo';
 import { AppText } from '@/components/ui/text';
@@ -37,9 +38,15 @@ import type { PublicZoneDto, StoreStatusResponse } from '@/types/api';
  * mensaje". Va primera, arriba de todo, y sólo se muestra si
  * `useActiveOrder` encontró un pedido en curso.
  *
- * Task 10 de la misma rebanada: el botón a "Mis pedidos" (el historial
- * completo, Task 10) va siempre visible, a diferencia de la franja de
- * arriba — no depende de que haya un pedido en curso.
+ * El avatar de la esquina (`home-account-button`) es el único acceso a
+ * "Mi cuenta" (`account.tsx`): zona, pedidos y puntos de fidelidad quedaron
+ * unificados ahí — "Mis pedidos" ya no tiene su propio botón acá. El
+ * carrusel de banners (`PromoBannerCarousel`, antes en `zone.tsx`) se movió
+ * a esta pantalla, entre "Ver el menú" y el carrito: es donde el cliente ya
+ * está mirando para pedir, no en la pantalla intermedia de elegir zona. El
+ * aviso de texto plano de promociones (antes acá, en ámbar) se sacó del
+ * todo — quedaba redundante con el carrusel de fotos, que ya cubre lo
+ * mismo con más detalle.
  */
 export default function HomeScreen() {
   const router = useRouter();
@@ -61,10 +68,23 @@ export default function HomeScreen() {
 
   const goToMenu = () => router.push('/(customer)/catalog');
   const goToZone = () => router.push('/(customer)/zone');
-  const goToMyOrders = () => router.push('/(customer)/orders');
+  const goToAccount = () => router.push('/(customer)/account');
 
   return (
     <SafeAreaView style={styles.safeArea}>
+      <View style={styles.header}>
+        <Pressable
+          testID="home-account-button"
+          accessibilityRole="button"
+          accessibilityLabel="Mi cuenta"
+          onPress={goToAccount}
+          style={styles.avatar}
+        >
+          <AppText variant="label" style={styles.avatarGlyph}>
+            👤
+          </AppText>
+        </Pressable>
+      </View>
       <ScrollView contentContainerStyle={styles.content}>
         {activeOrder ? <ActiveOrderBanner order={activeOrder} /> : null}
 
@@ -72,30 +92,11 @@ export default function HomeScreen() {
 
         {status ? <StoreStatusBanner status={status} /> : null}
 
-        {promotions.length > 0 ? (
-          <View style={styles.promotions} testID="home-promotions">
-            {promotions.map((promo) => (
-              <AppText
-                key={promo.id}
-                variant="label"
-                style={styles.promotionText}
-                testID={`home-promotion-${promo.id}`}
-              >
-                {promo.name}
-              </AppText>
-            ))}
-          </View>
-        ) : null}
-
         <ZoneSection zone={selectedZone} hasFreeDeliveryPromo={hasFreeDeliveryPromo} onPressZone={goToZone} />
 
         <AppButton label="Ver el menú" variant="primary" testID="home-menu-button" onPress={goToMenu} />
-        <AppButton
-          label="Mis pedidos"
-          variant="secondary"
-          testID="home-my-orders-link"
-          onPress={goToMyOrders}
-        />
+
+        <PromoBannerCarousel promotions={promotions} />
       </ScrollView>
       <View style={styles.footer}>
         <CartBar />
@@ -184,6 +185,23 @@ const styles = StyleSheet.create({
     padding: spacing.lg,
     gap: spacing.md,
   },
+  header: {
+    alignItems: 'flex-end',
+    paddingHorizontal: spacing.lg,
+    paddingTop: spacing.sm,
+  },
+  avatar: {
+    width: 40,
+    height: 40,
+    borderRadius: radii.full,
+    backgroundColor: colors.doradoTostado,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  avatarGlyph: {
+    color: textOnBackground.onDoradoTostado,
+    fontSize: 18,
+  },
   footer: {
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.md,
@@ -193,16 +211,6 @@ const styles = StyleSheet.create({
   },
   pausedText: {
     color: colors.terracota,
-  },
-  promotions: {
-    gap: spacing.xs,
-  },
-  promotionText: {
-    color: textOnBackground.onAmbar,
-    backgroundColor: colors.ambar,
-    borderRadius: radii.sm,
-    paddingVertical: spacing.xs,
-    paddingHorizontal: spacing.sm,
   },
   zoneCard: {
     gap: spacing.sm,

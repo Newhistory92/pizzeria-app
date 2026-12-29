@@ -8,8 +8,13 @@ import type { PublicZoneDto, ResolveZoneResponse } from '@/types/api';
 import { server } from './server';
 
 const mockBack = jest.fn();
+const mockReplace = jest.fn();
+// `mockSearchParams` queda configurable por test (default: sin `returnTo`,
+// el caso de siempre — "Cambiar zona" desde el inicio).
+const mockSearchParams = jest.fn(() => ({}) as { returnTo?: string });
 jest.mock('expo-router', () => ({
-  useRouter: () => ({ back: mockBack }),
+  useRouter: () => ({ back: mockBack, replace: mockReplace }),
+  useLocalSearchParams: () => mockSearchParams(),
 }));
 
 const mockSetZoneId = jest.fn();
@@ -59,6 +64,8 @@ function mockZonesList(zones: PublicZoneDto[] = [ZONE_CENTRO, ZONE_NORTE]) {
 
 beforeEach(() => {
   mockBack.mockClear();
+  mockReplace.mockClear();
+  mockSearchParams.mockReset().mockReturnValue({});
   mockSetZoneId.mockClear();
   mockRequestForegroundPermissionsAsync.mockReset();
   mockGetCurrentPositionAsync.mockReset();
@@ -159,6 +166,22 @@ describe('ZoneScreen', () => {
 
     expect(mockSetZoneId).toHaveBeenCalledWith('zone-centro');
     expect(mockBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('con returnTo, confirmar reemplaza por ese destino en vez de volver atrás', async () => {
+    mockZonesList();
+    mockSearchParams.mockReturnValue({ returnTo: '/(customer)/product/prod-1/customize' });
+
+    const { getByText, getByTestId } = await render(<ZoneScreen />);
+
+    await waitFor(() => expect(getByText('Centro')).toBeOnTheScreen());
+
+    await fireEvent.press(getByTestId('zone-option-zone-centro'));
+    await fireEvent.press(getByTestId('zone-confirm-button'));
+
+    expect(mockSetZoneId).toHaveBeenCalledWith('zone-centro');
+    expect(mockReplace).toHaveBeenCalledWith('/(customer)/product/prod-1/customize');
+    expect(mockBack).not.toHaveBeenCalled();
   });
 
   it('el botón "usar mi ubicación" no pide permiso al montar la pantalla', async () => {

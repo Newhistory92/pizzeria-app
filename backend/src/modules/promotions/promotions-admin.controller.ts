@@ -44,6 +44,12 @@ interface PromotionRequestBody {
    */
   imageUrl?: unknown;
   imageThumbUrl?: unknown;
+  /**
+   * Producto al que lleva el banner en la app (opcional). `null` = quitar el
+   * vínculo (el banner vuelve a llevar al menú general); un string = atarlo
+   * a ese producto, validado contra `products` en `assertProductRef`.
+   */
+  productId?: unknown;
 }
 
 interface CouponRequestBody {
@@ -84,6 +90,7 @@ export interface AdminPromotionDto {
   active: boolean;
   imageUrl: string | null;
   imageThumbUrl: string | null;
+  productId: string | null;
 }
 
 export interface AdminCouponDto {
@@ -126,6 +133,7 @@ interface PromotionRow {
   active: boolean;
   image_url: string | null;
   image_thumb_url: string | null;
+  product_id: string | null;
 }
 
 interface CouponRow {
@@ -198,11 +206,12 @@ export class PromotionsAdminController {
     this.assertTimeWindowDiffers(startTime, endTime);
     const active =
       body?.active === undefined ? true : this.assertBoolean(body.active, 'active');
+    const productId = await this.assertProductRefOrNull(body?.productId);
 
     const [row]: PromotionRow[] = await this.dataSource.query(
       `insert into promotions
-        (name, discount_type, discount_percent, discount_amount_cents, days_of_week, start_time, end_time, active)
-       values ($1,$2,$3,$4,$5,$6,$7,$8)
+        (name, discount_type, discount_percent, discount_amount_cents, days_of_week, start_time, end_time, active, product_id)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9)
        returning *`,
       [
         name,
@@ -213,6 +222,7 @@ export class PromotionsAdminController {
         startTime,
         endTime,
         active,
+        productId,
       ],
     );
     return this.toAdminPromotionDto(row);
@@ -306,6 +316,10 @@ export class PromotionsAdminController {
         'image_thumb_url',
         this.assertNullForPhotoRemoval(body.imageThumbUrl, 'imageThumbUrl'),
       );
+    }
+
+    if (body?.productId !== undefined) {
+      addSet('product_id', await this.assertProductRefOrNull(body.productId));
     }
 
     if (sets.length === 0) {
@@ -783,6 +797,32 @@ export class PromotionsAdminController {
     }
   }
 
+  /**
+   * `productId` es opcional y, a diferencia de la tripleta de `loyalty_rewards`
+   * (`assertRewardPriceable`), sólo es un destino de navegación en la app —
+   * no se cotiza nada con él, así que alcanza con que el producto exista y
+   * esté activo (no borrado lógicamente), sin chequear precio ni
+   * modificadores obligatorios. `undefined`/`null` → `null` (sin vínculo).
+   */
+  private async assertProductRefOrNull(raw: unknown): Promise<string | null> {
+    if (raw === undefined || raw === null) {
+      return null;
+    }
+    const productId = this.assertNonEmptyString(raw, 'productId');
+    const [product]: Array<{ active: boolean; deleted_at: Date | null }> =
+      await this.dataSource.query(
+        `select active, deleted_at from products where id = $1`,
+        [productId],
+      );
+    if (!product) {
+      throw new BadRequestException(`El producto ${productId} no existe`);
+    }
+    if (!product.active || product.deleted_at !== null) {
+      throw new BadRequestException(`El producto ${productId} no está activo`);
+    }
+    return productId;
+  }
+
   // --- Mapeo snake_case -> DTO --------------------------------------------
 
   private toAdminPromotionDto(row: PromotionRow): AdminPromotionDto {
@@ -798,6 +838,7 @@ export class PromotionsAdminController {
       active: row.active,
       imageUrl: row.image_url,
       imageThumbUrl: row.image_thumb_url,
+      productId: row.product_id,
     };
   }
 

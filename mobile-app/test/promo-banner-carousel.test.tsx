@@ -5,6 +5,11 @@ jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),
 }));
 
+const mockUseCart = jest.fn();
+jest.mock('@/store/cart', () => ({
+  useCart: () => mockUseCart(),
+}));
+
 // eslint-disable-next-line import/first
 import { PromoBannerCarousel } from '@/components/promotions/promo-banner-carousel';
 // eslint-disable-next-line import/first
@@ -19,6 +24,7 @@ const PERCENT_CON_FOTO: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: 'https://cdn.test/promo-20-off.webp',
   imageThumbUrl: 'https://cdn.test/promo-20-off-thumb.webp',
+  productId: null,
 };
 
 const ENVIO_GRATIS_CON_FOTO: ActivePromotionDto = {
@@ -30,6 +36,7 @@ const ENVIO_GRATIS_CON_FOTO: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: 'https://cdn.test/promo-envio-gratis.webp',
   imageThumbUrl: 'https://cdn.test/promo-envio-gratis-thumb.webp',
+  productId: null,
 };
 
 const SIN_FOTO: ActivePromotionDto = {
@@ -41,9 +48,26 @@ const SIN_FOTO: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: null,
   imageThumbUrl: null,
+  productId: null,
+};
+
+const CON_PRODUCTO: ActivePromotionDto = {
+  id: 'promo-combo-muzza',
+  name: 'Combo Muzza',
+  discountType: 'fixed',
+  discountPercent: null,
+  discountAmountCents: 20000,
+  maxDiscountAmountCents: null,
+  imageUrl: 'https://cdn.test/promo-combo-muzza.webp',
+  imageThumbUrl: 'https://cdn.test/promo-combo-muzza-thumb.webp',
+  productId: 'prod-muzza',
 };
 
 describe('PromoBannerCarousel', () => {
+  beforeEach(() => {
+    mockUseCart.mockReturnValue({ cart: { items: [], comboIds: [], zoneId: 'zone-centro' } });
+  });
+
   afterEach(() => {
     mockPush.mockClear();
   });
@@ -60,10 +84,28 @@ describe('PromoBannerCarousel', () => {
     expect(screen.queryByTestId('promo-banner-promo-sin-foto-image')).toBeNull();
   });
 
-  it('al tocar un banner, navega al catálogo', async () => {
+  it('con zona ya elegida, al tocar un banner sin producto navega al catálogo', async () => {
     await render(<PromoBannerCarousel promotions={[PERCENT_CON_FOTO]} />);
     fireEvent.press(screen.getByTestId('promo-banner-promo-20-off'));
     expect(mockPush).toHaveBeenCalledWith('/(customer)/catalog');
+  });
+
+  it('con zona ya elegida, al tocar un banner con producto navega directo a ese producto', async () => {
+    await render(<PromoBannerCarousel promotions={[CON_PRODUCTO]} />);
+    fireEvent.press(screen.getByTestId('promo-banner-promo-combo-muzza'));
+    expect(mockPush).toHaveBeenCalledWith('/(customer)/product/prod-muzza/customize');
+  });
+
+  it('sin zona elegida, al tocar un banner primero manda a elegir zona con el destino real en returnTo', async () => {
+    mockUseCart.mockReturnValue({ cart: { items: [], comboIds: [], zoneId: null } });
+
+    await render(<PromoBannerCarousel promotions={[CON_PRODUCTO]} />);
+    fireEvent.press(screen.getByTestId('promo-banner-promo-combo-muzza'));
+
+    expect(mockPush).toHaveBeenCalledWith({
+      pathname: '/(customer)/zone',
+      params: { returnTo: '/(customer)/product/prod-muzza/customize' },
+    });
   });
 
   it('con una sola promoción con foto, no muestra indicadores de página', async () => {

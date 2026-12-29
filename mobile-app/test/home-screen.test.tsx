@@ -88,17 +88,19 @@ const FREE_DELIVERY_PROMO: ActivePromotionDto = {
   maxDiscountAmountCents: null,
   imageUrl: null,
   imageThumbUrl: null,
+  productId: null,
 };
 
-const PERCENT_PROMO: ActivePromotionDto = {
+const PERCENT_PROMO_CON_FOTO: ActivePromotionDto = {
   id: 'promo-20-off',
   name: '20% off en combos',
   discountType: 'percent',
   discountPercent: 20,
   discountAmountCents: null,
   maxDiscountAmountCents: 200000,
-  imageUrl: null,
-  imageThumbUrl: null,
+  imageUrl: 'https://cdn.test/promo-20-off.webp',
+  imageThumbUrl: 'https://cdn.test/promo-20-off-thumb.webp',
+  productId: null,
 };
 
 function mockStoreStatus(status: StoreStatusResponse = OPEN_STATUS) {
@@ -236,16 +238,26 @@ describe('HomeScreen', () => {
     expect(menuButton.props.accessibilityState?.disabled).not.toBe(true);
   });
 
-  it('las promociones vigentes se muestran como líneas de aviso con su nombre, sin foto', async () => {
+  it('una promoción con foto se muestra como banner del carrusel, no como línea de aviso', async () => {
     mockStoreStatus(OPEN_STATUS);
-    mockPromotions([PERCENT_PROMO]);
+    mockPromotions([PERCENT_PROMO_CON_FOTO]);
 
-    const { findByText, queryByRole } = await render(<HomeScreen />);
+    const { findByTestId, queryByText } = await render(<HomeScreen />);
 
-    await findByText(PERCENT_PROMO.name);
-    // `ActivePromotionDto` no tiene campo de imagen — no debería haber
-    // ninguna imagen en pantalla relacionada a la promo.
-    expect(queryByRole('image')).toBeNull();
+    await findByTestId(`promo-banner-${PERCENT_PROMO_CON_FOTO.id}-image`);
+    // El inicio ya no tiene el aviso de texto plano de promos (se sacó al
+    // mover el carrusel acá) — el nombre de la promo no debería aparecer
+    // como texto suelto, sólo como `accessibilityLabel` del banner.
+    expect(queryByText(PERCENT_PROMO_CON_FOTO.name)).toBeNull();
+  });
+
+  it('muestra el botón de cuenta, que lleva a "Mi cuenta"', async () => {
+    mockStoreStatus(OPEN_STATUS);
+
+    const { getByTestId } = await render(<HomeScreen />);
+
+    await fireEvent.press(getByTestId('home-account-button'));
+    expect(mockPush).toHaveBeenCalledWith('/(customer)/account');
   });
 
   it('con el local cerrado, el acceso al menú sigue disponible', async () => {

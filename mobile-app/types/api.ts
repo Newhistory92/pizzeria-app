@@ -56,6 +56,8 @@ export interface ActivePromotionDto {
   /** Foto del banner, cargada desde el admin. `null` sin foto cargada. */
   imageUrl: string | null;
   imageThumbUrl: string | null;
+  /** Producto al que lleva el banner. `null` = lleva al menú general. */
+  productId: string | null;
 }
 
 // ---------------------------------------------------------------------------
