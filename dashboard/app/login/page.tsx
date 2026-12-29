@@ -79,7 +79,12 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <div ref={buttonContainerRef} aria-label="Iniciar sesión con Google" />
+        <div
+          ref={buttonContainerRef}
+          aria-label="Iniciar sesión con Google"
+          aria-busy={isLoading}
+          className={isLoading ? 'pointer-events-none opacity-50' : undefined}
+        />
 
         {isLoading && (
           <p role="status" className="text-[length:var(--font-size-sm)] text-[color:var(--color-text-muted)]">
