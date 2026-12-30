@@ -4,14 +4,14 @@
     "slug": "pizzeria-app",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/marca.png",
+    "icon": "./assets/images/icono.png",
     "scheme": "pizzeria",
     "userInterfaceStyle": "automatic",
     "android": {
       "package": "com.pizzerialagaleria.app",
       "adaptiveIcon": {
         "backgroundColor": "#2F3021",
-        "foregroundImage": "./assets/images/android-icon-foreground.png",
+        "foregroundImage": "./assets/images/icono.png",
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
