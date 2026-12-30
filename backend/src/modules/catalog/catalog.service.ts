@@ -265,6 +265,17 @@ export interface AdminCategoryDto {
   active: boolean;
 }
 
+export interface CreateCategoryInput {
+  name: string;
+  sortOrder?: number;
+}
+
+export interface UpdateCategoryInput {
+  name?: string;
+  sortOrder?: number;
+  active?: boolean;
+}
+
 export interface CreateCrustInput {
   name: string;
 }
@@ -1655,6 +1666,84 @@ export class CatalogService {
       sortOrder: Number(row.sort_order),
       active: row.active,
     }));
+  }
+
+  async createCategory(input: CreateCategoryInput): Promise<AdminCategoryDto> {
+    const [row] = await this.dataSource.query(
+      `insert into categories (name, sort_order) values ($1, $2)
+       returning id, name, sort_order, active`,
+      [input.name, input.sortOrder ?? 0],
+    );
+    return {
+      id: row.id,
+      name: row.name,
+      sortOrder: row.sort_order,
+      active: row.active,
+    };
+  }
+
+  async updateCategory(
+    id: string,
+    input: UpdateCategoryInput,
+  ): Promise<AdminCategoryDto> {
+    const sets: string[] = [];
+    const values: unknown[] = [];
+    let idx = 1;
+    if (input.name !== undefined) {
+      sets.push(`name = $${idx++}`);
+      values.push(input.name);
+    }
+    if (input.sortOrder !== undefined) {
+      sets.push(`sort_order = $${idx++}`);
+      values.push(input.sortOrder);
+    }
+    if (input.active !== undefined) {
+      sets.push(`active = $${idx++}`);
+      values.push(input.active);
+    }
+    if (sets.length === 0) {
+      const [row] = await this.dataSource.query(
+        `select id, name, sort_order, active from categories where id = $1`,
+        [id],
+      );
+      if (!row) throw new NotFoundException(`Categoría ${id} no encontrada`);
+      return {
+        id: row.id,
+        name: row.name,
+        sortOrder: row.sort_order,
+        active: row.active,
+      };
+    }
+    values.push(id);
+    // Misma salvedad que `updateSize`: `dataSource.query()` crudo envuelve
+    // el resultado de `UPDATE` en `[rows, rowCount]`.
+    const [rows]: [
+      Array<{ id: string; name: string; sort_order: number; active: boolean }>,
+      number,
+    ] = await this.dataSource.query(
+      `update categories set ${sets.join(', ')} where id = $${idx}
+       returning id, name, sort_order, active`,
+      values,
+    );
+    if (rows.length === 0) {
+      throw new NotFoundException(`Categoría ${id} no encontrada`);
+    }
+    return {
+      id: rows[0].id,
+      name: rows[0].name,
+      sortOrder: rows[0].sort_order,
+      active: rows[0].active,
+    };
+  }
+
+  /**
+   * Borrado real (sin `deleted_at` en `categories`): si la categoría está en
+   * uso (`products.category_id`, sin `ON DELETE CASCADE`), Postgres rechaza
+   * el `DELETE` con `23503` y `deleteById` lo traduce a 409. Por eso el
+   * dashboard ofrece desactivar (`active: false`) como alternativa a borrar.
+   */
+  async deleteCategory(id: string): Promise<void> {
+    await this.deleteById('categories', id, 'Categoría');
   }
 
   /**

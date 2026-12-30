@@ -34,12 +34,14 @@ import {
   AdminProductListItem,
   AdminSizeDto,
   CatalogService,
+  CreateCategoryInput,
   CreateCrustInput,
   CreateIngredientInput,
   CreateModifierGroupInput,
   CreateModifierOptionInput,
   CreateProductInput,
   CreateSizeInput,
+  UpdateCategoryInput,
   UpdateCrustInput,
   UpdateIngredientInput,
   UpdateModifierGroupInput,
@@ -275,6 +277,28 @@ export class CatalogAdminController {
   @Get('ingredients')
   listIngredients(): Promise<AdminIngredientOptionDto[]> {
     return this.catalogService.listIngredientsForAdmin();
+  }
+
+  // --- Categories --------------------------------------------------------
+
+  @Post('categories')
+  createCategory(@Body() body: CreateCategoryInput): Promise<AdminCategoryDto> {
+    return this.catalogService.createCategory(body);
+  }
+
+  @Patch('categories/:id')
+  updateCategory(
+    @Param('id') id: string,
+    @Body() body: UpdateCategoryInput,
+  ): Promise<AdminCategoryDto> {
+    return this.catalogService.updateCategory(id, body);
+  }
+
+  @Delete('categories/:id')
+  @HttpCode(200)
+  async deleteCategory(@Param('id') id: string): Promise<{ ok: true }> {
+    await this.catalogService.deleteCategory(id);
+    return { ok: true };
   }
 
   // --- Sizes -----------------------------------------------------------

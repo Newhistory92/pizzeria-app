@@ -530,4 +530,82 @@ describe('ABM de catálogo para admin (e2e)', () => {
 
     expect(res.status).toBe(404);
   });
+
+  it('POST /admin/categories crea una categoría activa por default', async () => {
+    const res = await request(server)
+      .post('/admin/categories')
+      .set(auth(adminToken))
+      .send({ name: 'Postres admin test', sortOrder: 3 });
+
+    expect(res.status).toBe(201);
+    expect(res.body.name).toBe('Postres admin test');
+    expect(res.body.sortOrder).toBe(3);
+    expect(res.body.active).toBe(true);
+    seededCategoryIds.push(res.body.id);
+  });
+
+  it('PATCH /admin/categories/:id devuelve la categoría actualizada', async () => {
+    const categoryId = await seedCategory();
+
+    const res = await request(server)
+      .patch(`/admin/categories/${categoryId}`)
+      .set(auth(adminToken))
+      .send({ name: 'Categoría renombrada', sortOrder: 9, active: false });
+
+    expect(res.status).toBe(200);
+    expect(res.body.id).toBe(categoryId);
+    expect(res.body.name).toBe('Categoría renombrada');
+    expect(res.body.sortOrder).toBe(9);
+    expect(res.body.active).toBe(false);
+  });
+
+  it('PATCH /admin/categories/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .patch('/admin/categories/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken))
+      .send({ name: 'No existe' });
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/categories/:id borra una categoría sin productos', async () => {
+    const categoryId = await seedCategory();
+
+    const res = await request(server)
+      .delete(`/admin/categories/${categoryId}`)
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(200);
+    const rows = await dataSource.query(
+      `select id from categories where id = $1`,
+      [categoryId],
+    );
+    expect(rows.length).toBe(0);
+  });
+
+  it('DELETE /admin/categories/:id con id inexistente es 404', async () => {
+    const res = await request(server)
+      .delete('/admin/categories/00000000-0000-0000-0000-000000000000')
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(404);
+  });
+
+  it('DELETE /admin/categories/:id en uso por un producto es 409, no 500', async () => {
+    const p = await seedProduct({ name: 'Producto con categoría en uso' });
+
+    const res = await request(server)
+      .delete(`/admin/categories/${p.categoryId}`)
+      .set(auth(adminToken));
+
+    expect(res.status).toBe(409);
+  });
+
+  it('un cliente no puede crear categorías', async () => {
+    await request(server)
+      .post('/admin/categories')
+      .set(auth(customerToken))
+      .send({ name: 'No debería crearse' })
+      .expect(403);
+  });
 });
