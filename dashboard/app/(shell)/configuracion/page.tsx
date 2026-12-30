@@ -9,12 +9,13 @@ import { ZoneMap } from '../../../components/config/zone-map';
 import { ZoneList } from '../../../components/config/zone-list';
 import { ZoneEditor } from '../../../components/config/zone-editor';
 import { StaffTab } from '../../../components/config/staff-tab';
+import { CatalogLookupsTab } from '../../../components/config/catalog-lookups-tab';
 import { useZones } from '../../../lib/config/use-config';
 import type { AdminZone } from '../../../lib/config/types';
 import { SURFACE_RAISED } from '../../../lib/ui/surface';
 import { BUTTON_BASE } from '../../../components/stock/movement-form';
 
-type ConfigTab = 'local' | 'zonas' | 'personal';
+type ConfigTab = 'local' | 'zonas' | 'personal' | 'catalogo';
 
 /** `null` = editor cerrado (se ve la lista); `{ zone: null }` = alta; `{ zone: AdminZone }` = edición de ESA zona. */
 type ZoneEditorTarget = { zone: AdminZone | null } | null;
@@ -48,7 +49,7 @@ const TAB_BUTTON_CLASS = (active: boolean) =>
  * null` recién DESPUÉS de todos ellos — mismo patrón que las otras dos
  * pantallas.
  *
- * Tres pestañas (Local / Zonas / Personal), arranca en Local:
+ * Cuatro pestañas (Local / Zonas / Personal / Catálogo), arranca en Local:
  * - **Local**: `StoreStatusCard` (Task 9) + `HoursEditor` (Task 10) +
  *   `GeneralSettings` (Task 11).
  * - **Zonas**: `ZoneList` (Task 13) y `ZoneMap` (Task 12) juntos, compartiendo
@@ -62,6 +63,10 @@ const TAB_BUTTON_CLASS = (active: boolean) =>
  * - **Personal**: `StaffTab` (Task 15), con el email de la sesión actual
  *   (`currentEmail`) para que nunca pueda desactivarse ni cambiar su propio
  *   rol.
+ * - **Catálogo**: `CatalogLookupsTab` — alta/edición/baja de categorías y
+ *   tamaños, los dos selectores que el editor de productos necesita
+ *   poblados y que antes sólo se podían cargar escribiendo directo en la
+ *   base.
  *
  * La API key de Google Maps se lee de `NEXT_PUBLIC_GOOGLE_MAPS_API_KEY`
  * (decisión del dueño, ver el comentario grande de `zone-map.tsx`: este
@@ -136,6 +141,15 @@ function ConfiguracionScreen() {
         >
           Personal
         </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={tab === 'catalogo'}
+          onClick={() => setTab('catalogo')}
+          className={TAB_BUTTON_CLASS(tab === 'catalogo')}
+        >
+          Catálogo
+        </button>
       </div>
 
       {tab === 'local' && (
@@ -188,6 +202,8 @@ function ConfiguracionScreen() {
         ))}
 
       {tab === 'personal' && <StaffTab token={token} currentEmail={currentEmail} />}
+
+      {tab === 'catalogo' && <CatalogLookupsTab token={token} />}
     </div>
   );
 }

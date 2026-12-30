@@ -2,6 +2,9 @@
 
 import { useQuery, type UseQueryResult } from '@tanstack/react-query';
 import { fetchBusinessHours, fetchStaffEmails, fetchStoreSettings, fetchZones } from './api';
+import { fetchCategories, fetchSizes } from '../products/api';
+import { CATEGORIES_KEY, SIZES_KEY } from '../products/keys';
+import type { CategoryOption, SizeOption } from '../products/types';
 import type { AdminZone, BusinessHoursEntry, StaffAllowedEmail, StoreSettings } from './types';
 
 /**
@@ -61,5 +64,26 @@ export function useStaffEmails(token: string): UseQueryResult<StaffAllowedEmail[
   return useQuery({
     queryKey: STAFF_EMAILS_KEY,
     queryFn: () => fetchStaffEmails(token),
+  });
+}
+
+/**
+ * Categorías y tamaños del catálogo (Pestaña "Catálogo" de Configuración).
+ * Mismas claves (`CATEGORIES_KEY`/`SIZES_KEY`, de `lib/products/keys.ts`)
+ * que usa el editor de productos para sus selectores — crear/editar acá
+ * invalida esa misma caché, así que el editor ve la categoría/tamaño nuevo
+ * sin un reload manual.
+ */
+export function useCategories(token: string): UseQueryResult<CategoryOption[]> {
+  return useQuery({
+    queryKey: CATEGORIES_KEY,
+    queryFn: () => fetchCategories(token),
+  });
+}
+
+export function useSizes(token: string): UseQueryResult<SizeOption[]> {
+  return useQuery({
+    queryKey: SIZES_KEY,
+    queryFn: () => fetchSizes(token),
   });
 }

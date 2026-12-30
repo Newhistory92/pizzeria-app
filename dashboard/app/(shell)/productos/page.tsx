@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { useGateSession } from '../../../components/session/session-gate';
 import { useProducts } from '../../../lib/products/use-products';
 import { fetchCategories, fetchIngredients, fetchSizes } from '../../../lib/products/api';
+import { CATEGORIES_KEY, SIZES_KEY } from '../../../lib/products/keys';
 import { ProductGrid } from '../../../components/products/product-grid';
 import { ProductEditor } from '../../../components/products/product-editor';
 
@@ -47,12 +48,12 @@ export default function ProductosPage() {
   const isAdmin = session?.user.role === 'admin';
 
   const categoriesQuery = useQuery({
-    queryKey: ['categories'],
+    queryKey: CATEGORIES_KEY,
     queryFn: () => fetchCategories(token),
     enabled: isAdmin,
   });
   const sizesQuery = useQuery({
-    queryKey: ['sizes'],
+    queryKey: SIZES_KEY,
     queryFn: () => fetchSizes(token),
     enabled: isAdmin,
   });

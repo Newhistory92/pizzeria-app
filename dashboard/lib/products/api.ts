@@ -39,6 +39,44 @@ export function fetchSizes(token: string): Promise<SizeOption[]> {
   return apiFetch<SizeOption[]>('/admin/sizes', { token });
 }
 
+export function createCategory(
+  token: string,
+  input: { name: string; sortOrder?: number },
+): Promise<CategoryOption> {
+  return sendJson<CategoryOption>('POST', '/admin/categories', token, input);
+}
+
+export function updateCategory(
+  token: string,
+  id: string,
+  input: Partial<{ name: string; sortOrder: number; active: boolean }>,
+): Promise<CategoryOption> {
+  return sendJson<CategoryOption>('PATCH', `/admin/categories/${id}`, token, input);
+}
+
+export async function deleteCategory(token: string, id: string): Promise<void> {
+  await apiFetch<{ ok: true }>(`/admin/categories/${id}`, { method: 'DELETE', token });
+}
+
+export function createSize(
+  token: string,
+  input: { name: string; sortOrder?: number },
+): Promise<SizeOption> {
+  return sendJson<SizeOption>('POST', '/admin/sizes', token, input);
+}
+
+export function updateSize(
+  token: string,
+  id: string,
+  input: Partial<{ name: string; sortOrder: number }>,
+): Promise<SizeOption> {
+  return sendJson<SizeOption>('PATCH', `/admin/sizes/${id}`, token, input);
+}
+
+export async function deleteSize(token: string, id: string): Promise<void> {
+  await apiFetch<{ ok: true }>(`/admin/sizes/${id}`, { method: 'DELETE', token });
+}
+
 export function fetchIngredients(token: string): Promise<IngredientOption[]> {
   return apiFetch<IngredientOption[]>('/admin/ingredients', { token });
 }
