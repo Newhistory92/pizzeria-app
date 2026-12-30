@@ -1,10 +1,10 @@
 {
   "expo": {
-    "name": "Pizzería",
+    "name": "La Galería",
     "slug": "pizzeria-app",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/images/icon.png",
+    "icon": "./assets/images/marca.png",
     "scheme": "pizzeria",
     "userInterfaceStyle": "automatic",
     "android": {
@@ -30,7 +30,7 @@
         "expo-splash-screen",
         {
           "backgroundColor": "#2F3021",
-          "image": "./assets/images/splash-icon.png",
+          "image": "./assets/images/marca.png",
           "imageWidth": 220
         }
       ],
